@@ -1,15 +1,20 @@
 //! Pure-Rust, zero-`unsafe` storage and authentication primitives for Workdeck.
 //!
-//! This crate provides five self-contained, clean-room building blocks dual-licensed
+//! This crate provides six self-contained, clean-room building blocks dual-licensed
 //! under `MIT OR Apache-2.0`:
 //!
 //! - [`error`]: Unified [`StorageError`] and [`StorageResult`] types.
 //! - [`auth`]: Constant-time PBKDF2-HMAC-SHA256 [`PasswordHasher`] and post-quantum-safe
 //!   symmetric HMAC-SHA256 [`SessionAuthority`] / [`SessionSecret`] cookie tokens.
+//! - [`totp`]: Pure-Rust RFC 4648 Base32 codec, RFC 6238 HMAC-SHA1 TOTP 2FA ([`TotpSecret`],
+//!   [`generate_totp_code`], [`verify_totp_code`], [`build_otpauth_uri`]), and single-use
+//!   SHA-256 recovery codes.
 //! - [`snapshot`]: Cross-platform crash-safe [`AtomicJsonStore`], [`FileLockGuard`],
-//!   append-only JSONL event journal, and [`VerifiedBackupBundle`] export.
-//! - [`blobs`]: Content-addressed [`BlobStore`] (`blobs/<sha256>`) with strict path
-//!   traversal rejection, filename sanitization, and safe MIME / `Content-Disposition` policy.
+//!   append-only JSONL event journal with compaction and [`StorageStats`], and
+//!   [`VerifiedBackupBundle`] export.
+//! - [`blobs`]: Content-addressed [`BlobStore`] (`blobs/<sha256>`) with streaming uploads,
+//!   RFC 9110 byte-range downloads ([`parse_single_byte_range`]), strict path traversal
+//!   rejection, filename sanitization, and safe MIME / `Content-Disposition` policy.
 //! - [`search`]: Lightweight CJK + English full-text ranking via [`search_documents`].
 //!
 //! # Quick Start
@@ -47,6 +52,7 @@ pub mod blobs;
 pub mod error;
 pub mod search;
 pub mod snapshot;
+pub mod totp;
 
 pub use auth::{
     PasswordHasher, SessionAuthority, SessionClaims, SessionSecret, DEFAULT_PBKDF2_ROUNDS,
@@ -54,11 +60,19 @@ pub use auth::{
 };
 pub use blobs::{
     content_disposition_for, is_safe_inline_mime, is_valid_sha256_hex, normalize_content_type,
-    sanitize_filename, BlobStore, StoredBlobMeta, MAX_BLOB_BYTES,
+    parse_single_byte_range, sanitize_filename, BlobStore, StoredBlobMeta, MAX_BLOB_BYTES,
+    MAX_STREAM_BLOB_BYTES,
 };
 pub use error::{StorageError, StorageResult};
 pub use search::{search_documents, SearchDocument, SearchHit};
-pub use snapshot::{AtomicJsonStore, FileLockGuard, VerifiedBackupBundle, DEFAULT_LOCK_TIMEOUT};
+pub use snapshot::{
+    AtomicJsonStore, FileLockGuard, StorageStats, VerifiedBackupBundle, DEFAULT_LOCK_TIMEOUT,
+};
+pub use totp::{
+    base32_decode, base32_encode, build_otpauth_uri, generate_recovery_codes, generate_totp_code,
+    verify_and_consume_recovery_code, verify_totp_code, TotpSecret, TOTP_DIGITS, TOTP_PERIOD_SECS,
+    TOTP_SECRET_BYTES,
+};
 
 #[cfg(test)]
 pub(crate) mod test_support {

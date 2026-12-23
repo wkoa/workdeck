@@ -144,6 +144,19 @@ pub struct VerifiedBackupBundle {
     pub snapshot_json: String,
 }
 
+/// Storage footprint and journal depth metrics for an [`AtomicJsonStore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageStats {
+    /// Whether `<root>/state.json` currently exists on disk.
+    pub snapshot_exists: bool,
+    /// Byte length of `<root>/state.json` (`0` when no snapshot exists).
+    pub snapshot_bytes: u64,
+    /// Byte length of `<root>/events.jsonl` (`0` when no journal exists or after compaction).
+    pub journal_bytes: u64,
+    /// Number of non-empty JSONL event records currently in `<root>/events.jsonl`.
+    pub journal_entries: usize,
+}
+
 impl VerifiedBackupBundle {
     /// Verifies that `sha256_hex` matches the SHA-256 digest of `snapshot_json`
     /// using constant-time byte comparison.
@@ -392,6 +405,76 @@ impl AtomicJsonStore {
             snapshot_json,
         })
     }
+
+    /// Atomically writes a fresh `<root>/state.json` snapshot, resets `<root>/events.jsonl`
+    /// to an empty journal, and returns the updated [`StorageStats`].
+    ///
+    /// Both operations execute under the exclusive [`FileLockGuard`]. The snapshot is
+    /// atomically replaced and synced *before* resetting the journal so an unexpected crash
+    /// never discards uncompacted events.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::LockTimeout`], [`StorageError::Json`], or [`StorageError::Io`].
+    pub fn compact_snapshot<T: Serialize>(
+        &self,
+        payload: &T,
+    ) -> Result<StorageStats, StorageError> {
+        let _lock = FileLockGuard::acquire(self.lock_path(), self.lock_timeout)?;
+        let mut bytes = serde_json::to_vec_pretty(payload)?;
+        bytes.push(b'\n');
+        atomic_write_file(&self.snapshot_path(), &bytes)?;
+
+        let journal_path = self.journal_path();
+        if journal_path.exists() {
+            atomic_write_file(&journal_path, b"")?;
+        }
+
+        self.collect_stats_unlocked()
+    }
+
+    /// Inspects `<root>/state.json` and `<root>/events.jsonl` under the exclusive store lock
+    /// and returns their current [`StorageStats`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::LockTimeout`] or [`StorageError::Io`].
+    pub fn stats(&self) -> Result<StorageStats, StorageError> {
+        let _lock = FileLockGuard::acquire(self.lock_path(), self.lock_timeout)?;
+        self.collect_stats_unlocked()
+    }
+
+    fn collect_stats_unlocked(&self) -> Result<StorageStats, StorageError> {
+        let (snapshot_exists, snapshot_bytes) = match fs::metadata(self.snapshot_path()) {
+            Ok(meta) => (true, meta.len()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (false, 0),
+            Err(err) => return Err(StorageError::Io(err)),
+        };
+
+        let (journal_bytes, journal_entries) = match File::open(self.journal_path()) {
+            Ok(file) => {
+                let bytes = file.metadata()?.len();
+                let reader = BufReader::new(file);
+                let mut entries = 0usize;
+                for line_res in reader.lines() {
+                    let line = line_res?;
+                    if !line.trim().is_empty() {
+                        entries += 1;
+                    }
+                }
+                (bytes, entries)
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (0, 0),
+            Err(err) => return Err(StorageError::Io(err)),
+        };
+
+        Ok(StorageStats {
+            snapshot_exists,
+            snapshot_bytes,
+            journal_bytes,
+            journal_entries,
+        })
+    }
 }
 
 /// Atomically writes `bytes` to `target` using a unique sibling `.tmp` file,
@@ -457,7 +540,7 @@ pub(crate) fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), Stora
 }
 
 #[cfg(unix)]
-fn sync_parent_dir(parent: &Path) -> Result<(), StorageError> {
+pub(crate) fn sync_parent_dir(parent: &Path) -> Result<(), StorageError> {
     let dir_path = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
@@ -741,6 +824,99 @@ mod tests {
         let events: Vec<JournalEvent> = store.read_journal_events()?;
         assert_eq!(events.len(), workers * iterations);
         assert!(!store.lock_path().exists(), "lockfile must be released");
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_stats_and_journal_compaction_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempTestDir::new("snap-compact")?;
+        let store = AtomicJsonStore::open(dir.path())?;
+
+        // Fresh store reports empty snapshot & journal metrics.
+        let initial = store.stats()?;
+        assert_eq!(
+            initial,
+            StorageStats {
+                snapshot_exists: false,
+                snapshot_bytes: 0,
+                journal_bytes: 0,
+                journal_entries: 0,
+            }
+        );
+
+        // Save initial snapshot and append three journal entries.
+        let v1 = WorkspaceSnapshot {
+            workspace_id: "ws-compact".to_owned(),
+            revision: 1,
+            notes: vec!["first".to_owned()],
+        };
+        store.save_snapshot(&v1)?;
+        for seq in 1..=3 {
+            store.append_journal_event(&JournalEvent {
+                worker: 1,
+                seq,
+                action: format!("op-{seq}"),
+            })?;
+        }
+
+        let before = store.stats()?;
+        assert!(before.snapshot_exists);
+        assert!(before.snapshot_bytes > 0);
+        assert!(before.journal_bytes > 0);
+        assert_eq!(before.journal_entries, 3);
+
+        // Compact snapshot with updated payload and confirm journal truncation.
+        let v2 = WorkspaceSnapshot {
+            workspace_id: "ws-compact".to_owned(),
+            revision: 4,
+            notes: vec!["first".to_owned(), "compacted".to_owned()],
+        };
+        let after = store.compact_snapshot(&v2)?;
+        assert!(after.snapshot_exists);
+        assert!(after.snapshot_bytes > before.snapshot_bytes);
+        assert_eq!(after.journal_bytes, 0);
+        assert_eq!(after.journal_entries, 0);
+        assert_eq!(store.stats()?, after);
+
+        // Snapshot reflects compacted payload and journal replay is empty.
+        assert_eq!(store.load_snapshot::<WorkspaceSnapshot>()?, Some(v2));
+        assert!(store.read_journal_events::<JournalEvent>()?.is_empty());
+
+        // Subsequent journal appends work cleanly after compaction.
+        store.append_journal_event(&JournalEvent {
+            worker: 2,
+            seq: 5,
+            action: "post-compact".to_owned(),
+        })?;
+        let post_append = store.stats()?;
+        assert_eq!(post_append.journal_entries, 1);
+        assert!(post_append.journal_bytes > 0);
+        assert_eq!(store.read_journal_events::<JournalEvent>()?.len(), 1);
+
+        // StorageStats round-trips cleanly via JSON.
+        let stats_json = serde_json::to_string(&post_append)?;
+        let decoded: StorageStats = serde_json::from_str(&stats_json)?;
+        assert_eq!(decoded, post_append);
+        assert!(!store.lock_path().exists(), "lockfile must be released");
+        Ok(())
+    }
+
+    #[test]
+    fn compact_snapshot_without_prior_journal_succeeds() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempTestDir::new("snap-compact-no-journal")?;
+        let store = AtomicJsonStore::open(dir.path())?;
+
+        let snap = WorkspaceSnapshot {
+            workspace_id: "ws-fresh".to_owned(),
+            revision: 10,
+            notes: vec!["clean".to_owned()],
+        };
+        let stats = store.compact_snapshot(&snap)?;
+        assert!(stats.snapshot_exists);
+        assert!(stats.snapshot_bytes > 0);
+        assert_eq!(stats.journal_bytes, 0);
+        assert_eq!(stats.journal_entries, 0);
+        assert_eq!(store.load_snapshot::<WorkspaceSnapshot>()?, Some(snap));
         Ok(())
     }
 }

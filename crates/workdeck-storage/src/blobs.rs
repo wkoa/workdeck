@@ -2,10 +2,13 @@
 //! filename sanitization, path traversal rejection, and safe MIME / Content-Disposition policy.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -14,10 +17,16 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::snapshot::atomic_write_file;
+#[cfg(unix)]
+use crate::snapshot::sync_parent_dir;
 
-/// Hard maximum blob upload size (10 MiB).
+/// Hard maximum blob upload size for legacy JSON Base64 uploads (10 MiB).
 pub const MAX_BLOB_BYTES: usize = 10 * 1024 * 1024;
 
+/// Hard maximum blob upload size for streaming uploads and byte-range slices (64 MiB).
+pub const MAX_STREAM_BLOB_BYTES: usize = 64 * 1024 * 1024;
+
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_FILENAME_CHARS: usize = 128;
 const MAX_UPLOADER_CHARS: usize = 128;
 const MAX_EXTENSION_PRESERVE_CHARS: usize = 16;
@@ -31,7 +40,7 @@ pub struct StoredBlobMeta {
     pub filename: String,
     /// Normalized safe MIME type (`application/octet-stream` for active/untrusted formats).
     pub content_type: String,
-    /// Exact byte size of the stored payload (`1..=MAX_BLOB_BYTES`).
+    /// Exact byte size of the stored payload (`1..=max_bytes`).
     pub size_bytes: u64,
     /// Content-addressed lowercase SHA-256 hex digest (64 hex chars).
     pub sha256_hex: String,
@@ -110,28 +119,48 @@ impl BlobStore {
         uploaded_by: &str,
         data: &[u8],
     ) -> Result<StoredBlobMeta, StorageError> {
-        if data.is_empty() {
+        self.put_bytes_with_limit(filename, content_type, uploaded_by, data, MAX_BLOB_BYTES)
+    }
+
+    /// Stores `bytes` under its SHA-256 digest using a caller-specified maximum byte limit
+    /// (for example [`MAX_BLOB_BYTES`] or [`MAX_STREAM_BLOB_BYTES`]).
+    ///
+    /// # Errors
+    ///
+    /// - [`StorageError::BlobTooLarge`] if `bytes.len() > max_bytes`
+    /// - [`StorageError::InvalidIdentifier`] if `bytes` is empty, `filename` is unsafe/empty,
+    ///   or `uploaded_by` is empty/invalid
+    /// - [`StorageError::Io`] on underlying filesystem errors
+    pub fn put_bytes_with_limit(
+        &self,
+        filename: &str,
+        content_type: &str,
+        uploaded_by: &str,
+        bytes: &[u8],
+        max_bytes: usize,
+    ) -> Result<StoredBlobMeta, StorageError> {
+        if bytes.is_empty() {
             return Err(StorageError::InvalidIdentifier(
                 "blob payload must not be empty".to_owned(),
             ));
         }
-        if data.len() > MAX_BLOB_BYTES {
+        if bytes.len() > max_bytes {
             return Err(StorageError::BlobTooLarge {
-                size: data.len(),
-                max: MAX_BLOB_BYTES,
+                size: bytes.len(),
+                max: max_bytes,
             });
         }
 
         let safe_filename = sanitize_filename(filename)?;
         validate_uploaded_by(uploaded_by)?;
         let safe_content_type = classify_safe_content_type(&safe_filename, content_type);
-        let sha256_hex = hex::encode(Sha256::digest(data));
+        let sha256_hex = hex::encode(Sha256::digest(bytes));
 
         match &self.backend {
             BlobBackend::Disk { blobs_dir } => {
                 let target = blobs_dir.join(&sha256_hex);
                 if !target.exists() {
-                    atomic_write_file(&target, data)?;
+                    atomic_write_file(&target, bytes)?;
                 }
             }
             BlobBackend::Memory { blobs } => {
@@ -140,13 +169,13 @@ impl BlobStore {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard
                     .entry(sha256_hex.clone())
-                    .or_insert_with(|| data.to_vec());
+                    .or_insert_with(|| bytes.to_vec());
             }
         }
 
-        let size_bytes = u64::try_from(data.len()).map_err(|_| StorageError::BlobTooLarge {
-            size: data.len(),
-            max: MAX_BLOB_BYTES,
+        let size_bytes = u64::try_from(bytes.len()).map_err(|_| StorageError::BlobTooLarge {
+            size: bytes.len(),
+            max: max_bytes,
         })?;
 
         Ok(StoredBlobMeta {
@@ -158,6 +187,255 @@ impl BlobStore {
             uploaded_by: uploaded_by.to_owned(),
             uploaded_at: Utc::now(),
         })
+    }
+
+    /// Streams a blob payload from `reader` in fixed-size chunks, computing its SHA-256 digest
+    /// incrementally and enforcing `1..=max_bytes` without buffering the whole payload in RAM
+    /// when disk-backed.
+    ///
+    /// On disk-backed stores, incoming chunks are written to a unique temporary file inside
+    /// `<root>/blobs`, flushed via `sync_all()`, and atomically moved to `<sha256>`. Any
+    /// temporary file is guaranteed to be cleaned up on overflow, empty input, I/O error, or
+    /// content deduplication.
+    ///
+    /// # Errors
+    ///
+    /// - [`StorageError::BlobTooLarge`] if the stream exceeds `max_bytes`
+    /// - [`StorageError::InvalidIdentifier`] if the stream is empty, `filename` is unsafe/empty,
+    ///   or `uploaded_by` is empty/invalid
+    /// - [`StorageError::Io`] on underlying read or filesystem errors
+    pub fn put_from_reader<R: Read>(
+        &self,
+        filename: &str,
+        content_type: &str,
+        uploaded_by: &str,
+        mut reader: R,
+        max_bytes: usize,
+    ) -> Result<StoredBlobMeta, StorageError> {
+        let safe_filename = sanitize_filename(filename)?;
+        validate_uploaded_by(uploaded_by)?;
+        let safe_content_type = classify_safe_content_type(&safe_filename, content_type);
+
+        let mut chunk = vec![0u8; STREAM_CHUNK_BYTES];
+        let mut hasher = Sha256::new();
+        let mut total_bytes: usize = 0;
+
+        let sha256_hex = match &self.backend {
+            BlobBackend::Disk { blobs_dir } => {
+                fs::create_dir_all(blobs_dir)?;
+                let tmp_path = blobs_dir.join(format!(".upload-{}.tmp", Uuid::new_v4()));
+                let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
+
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    opts.mode(0o600);
+                }
+                let mut file = opts.open(&tmp_path)?;
+
+                loop {
+                    let n = match reader.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(err) => return Err(StorageError::Io(err)),
+                    };
+                    let next_total = total_bytes.checked_add(n);
+                    if next_total.is_none_or(|t| t > max_bytes) {
+                        return Err(StorageError::BlobTooLarge {
+                            size: next_total.unwrap_or(usize::MAX),
+                            max: max_bytes,
+                        });
+                    }
+                    total_bytes = next_total.unwrap_or(usize::MAX);
+                    let slice = chunk.get(..n).ok_or_else(|| {
+                        StorageError::Io(io::Error::other("stream read exceeded chunk buffer"))
+                    })?;
+                    hasher.update(slice);
+                    file.write_all(slice)?;
+                }
+
+                if total_bytes == 0 {
+                    return Err(StorageError::InvalidIdentifier(
+                        "blob payload must not be empty".to_owned(),
+                    ));
+                }
+
+                file.sync_all()?;
+                drop(file);
+
+                let digest = hex::encode(hasher.finalize());
+                let target = blobs_dir.join(&digest);
+                if !target.exists() {
+                    match fs::rename(&tmp_path, &target) {
+                        Ok(()) => {
+                            tmp_guard.disarm();
+                            #[cfg(unix)]
+                            sync_parent_dir(blobs_dir)?;
+                        }
+                        Err(_) if target.exists() => {
+                            // Concurrent deduplication win: retain the existing immutable blob
+                            // and allow `tmp_guard` to remove the redundant temporary file.
+                        }
+                        Err(err) => return Err(StorageError::Io(err)),
+                    }
+                }
+                digest
+            }
+            BlobBackend::Memory { blobs } => {
+                let mut buf = Vec::new();
+                loop {
+                    let n = match reader.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(err) => return Err(StorageError::Io(err)),
+                    };
+                    let next_total = total_bytes.checked_add(n);
+                    if next_total.is_none_or(|t| t > max_bytes) {
+                        return Err(StorageError::BlobTooLarge {
+                            size: next_total.unwrap_or(usize::MAX),
+                            max: max_bytes,
+                        });
+                    }
+                    total_bytes = next_total.unwrap_or(usize::MAX);
+                    let slice = chunk.get(..n).ok_or_else(|| {
+                        StorageError::Io(io::Error::other("stream read exceeded chunk buffer"))
+                    })?;
+                    hasher.update(slice);
+                    buf.extend_from_slice(slice);
+                }
+
+                if total_bytes == 0 {
+                    return Err(StorageError::InvalidIdentifier(
+                        "blob payload must not be empty".to_owned(),
+                    ));
+                }
+
+                let digest = hex::encode(hasher.finalize());
+                let mut guard = blobs
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.entry(digest.clone()).or_insert(buf);
+                digest
+            }
+        };
+
+        let size_bytes = u64::try_from(total_bytes).map_err(|_| StorageError::BlobTooLarge {
+            size: total_bytes,
+            max: max_bytes,
+        })?;
+
+        Ok(StoredBlobMeta {
+            blob_id: Uuid::new_v4().to_string(),
+            filename: safe_filename,
+            content_type: safe_content_type,
+            size_bytes,
+            sha256_hex,
+            uploaded_by: uploaded_by.to_owned(),
+            uploaded_at: Utc::now(),
+        })
+    }
+
+    /// Reads an inclusive byte range `[start, end_inclusive]` from a stored blob identified by
+    /// its validated 64-char lowercase `sha256_hex`, returning `(slice, total_len)`.
+    ///
+    /// Disk-backed stores seek directly to `start` and use [`Read::take`] without loading the
+    /// whole file into memory. Requested end offsets beyond `total_len - 1` are clamped to
+    /// `total_len - 1`, and returned slice lengths are bounded by [`MAX_STREAM_BLOB_BYTES`].
+    ///
+    /// # Errors
+    ///
+    /// - [`StorageError::InvalidIdentifier`] if `sha256_hex` is invalid, `start > end_inclusive`,
+    ///   or `start >= total_len`
+    /// - [`StorageError::BlobNotFound`] if the blob does not exist in storage
+    /// - [`StorageError::Io`] on underlying filesystem errors
+    pub fn get_range(
+        &self,
+        sha256_hex: &str,
+        start: u64,
+        end_inclusive: u64,
+    ) -> Result<(Vec<u8>, u64), StorageError> {
+        if !is_valid_sha256_hex(sha256_hex) {
+            return Err(StorageError::InvalidIdentifier(
+                "sha256_hex must be exactly 64 lowercase hexadecimal characters".to_owned(),
+            ));
+        }
+        if start > end_inclusive {
+            return Err(StorageError::InvalidIdentifier(format!(
+                "invalid byte range: start ({start}) exceeds end ({end_inclusive})"
+            )));
+        }
+
+        let max_slice_u64 = u64::try_from(MAX_STREAM_BLOB_BYTES).unwrap_or(u64::MAX);
+
+        match &self.backend {
+            BlobBackend::Disk { blobs_dir } => {
+                let target = blobs_dir.join(sha256_hex);
+                let mut file = match File::open(&target) {
+                    Ok(file) => file,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        return Err(StorageError::BlobNotFound(sha256_hex.to_owned()));
+                    }
+                    Err(err) => return Err(StorageError::Io(err)),
+                };
+
+                let total_len = file.metadata()?.len();
+                if total_len == 0 || start >= total_len {
+                    return Err(StorageError::InvalidIdentifier(format!(
+                        "byte range start {start} out of bounds for {total_len}-byte blob"
+                    )));
+                }
+
+                let effective_end = end_inclusive.min(total_len - 1);
+                let slice_len = (effective_end - start + 1).min(max_slice_u64);
+
+                file.seek(io::SeekFrom::Start(start))?;
+                let initial_cap = usize::try_from(slice_len).unwrap_or(0).min(1024 * 1024);
+                let mut buf = Vec::with_capacity(initial_cap);
+                file.take(slice_len).read_to_end(&mut buf)?;
+                Ok((buf, total_len))
+            }
+            BlobBackend::Memory { blobs } => {
+                let guard = blobs
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Some(data) = guard.get(sha256_hex) else {
+                    return Err(StorageError::BlobNotFound(sha256_hex.to_owned()));
+                };
+
+                let total_len = u64::try_from(data.len()).map_err(|_| {
+                    StorageError::InvalidIdentifier("blob length exceeds u64".to_owned())
+                })?;
+                if total_len == 0 || start >= total_len {
+                    return Err(StorageError::InvalidIdentifier(format!(
+                        "byte range start {start} out of bounds for {total_len}-byte blob"
+                    )));
+                }
+
+                let effective_end = end_inclusive.min(total_len - 1);
+                let slice_len = (effective_end - start + 1).min(max_slice_u64);
+
+                let start_idx = usize::try_from(start).map_err(|_| {
+                    StorageError::InvalidIdentifier(
+                        "byte range start exceeds platform usize".to_owned(),
+                    )
+                })?;
+                let len_idx = usize::try_from(slice_len).map_err(|_| {
+                    StorageError::InvalidIdentifier(
+                        "byte range length exceeds platform usize".to_owned(),
+                    )
+                })?;
+                let end_exclusive = start_idx.checked_add(len_idx).ok_or_else(|| {
+                    StorageError::InvalidIdentifier("byte range overflows usize".to_owned())
+                })?;
+                let slice = data.get(start_idx..end_exclusive).ok_or_else(|| {
+                    StorageError::InvalidIdentifier("byte range out of bounds".to_owned())
+                })?;
+                Ok((slice.to_vec(), total_len))
+            }
+        }
     }
 
     /// Retrieves raw blob bytes by content-addressed `sha256_hex`.
@@ -214,6 +492,94 @@ impl BlobStore {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 Ok(guard.contains_key(sha256_hex))
             }
+        }
+    }
+}
+
+/// Parses a single RFC 9110 HTTP `Range` header value against a representation of length
+/// `total_len` and returns the inclusive `(start, end_inclusive)` byte bounds.
+///
+/// Supports the three RFC 9110 §14.1.2 single-range forms:
+/// - `bytes=<start>-<end>` (clamps `end` to `total_len - 1` when `end >= total_len`)
+/// - `bytes=<start>-` (open-ended through `total_len - 1`)
+/// - `bytes=-<suffix>` (last `suffix` bytes, clamped to the whole blob when `suffix >= total_len`)
+///
+/// Returns `None` for empty representations (`total_len == 0`), multi-range headers (containing
+/// `,`), non-`bytes` units, malformed syntax, zero-length suffixes (`bytes=-0`), or unsatisfiable
+/// ranges (`start > end` or `start >= total_len`).
+#[must_use]
+pub fn parse_single_byte_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+
+    let trimmed = header.trim();
+    let (unit, spec) = trimmed.split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") || spec.contains(',') {
+        return None;
+    }
+
+    let range = spec.trim();
+    let (start_str, end_str) = range.split_once('-')?;
+
+    match (start_str.is_empty(), end_str.is_empty()) {
+        // Invalid bare "-"
+        (true, true) => None,
+        // Suffix range: bytes=-<suffix>
+        (true, false) => {
+            let suffix = parse_ascii_u64(end_str)?;
+            if suffix == 0 {
+                return None;
+            }
+            let start = total_len.saturating_sub(suffix);
+            Some((start, total_len - 1))
+        }
+        // Open-ended range: bytes=<start>-
+        (false, true) => {
+            let start = parse_ascii_u64(start_str)?;
+            if start >= total_len {
+                return None;
+            }
+            Some((start, total_len - 1))
+        }
+        // Explicit range: bytes=<start>-<end>
+        (false, false) => {
+            let start = parse_ascii_u64(start_str)?;
+            let end = parse_ascii_u64(end_str)?;
+            if start > end || start >= total_len {
+                return None;
+            }
+            Some((start, end.min(total_len - 1)))
+        }
+    }
+}
+
+fn parse_ascii_u64(raw: &str) -> Option<u64> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u64>().ok()
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, active: true }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
@@ -792,6 +1158,325 @@ mod tests {
         let cd = content_disposition_for(&pdf.filename, &pdf.content_type);
         assert!(cd.starts_with("attachment;"));
         assert!(cd.contains("filename*=UTF-8''"));
+        Ok(())
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        step: usize,
+        inject_interrupt: bool,
+        fail_after: Option<usize>,
+    }
+
+    impl<'a> Read for ChunkedReader<'a> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.inject_interrupt {
+                self.inject_interrupt = false;
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "simulated EINTR",
+                ));
+            }
+            if let Some(limit) = self.fail_after {
+                if self.pos >= limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated stream drop",
+                    ));
+                }
+            }
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let remaining = self.data.len() - self.pos;
+            let count = remaining.min(self.step).min(buf.len());
+            buf[..count].copy_from_slice(&self.data[self.pos..self.pos + count]);
+            self.pos += count;
+            Ok(count)
+        }
+    }
+
+    fn list_dir_names(dir: &Path) -> Result<Vec<String>, io::Error> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    #[test]
+    fn put_bytes_with_limit_and_stream_constant() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(MAX_BLOB_BYTES, 10 * 1024 * 1024);
+        assert_eq!(MAX_STREAM_BLOB_BYTES, 64 * 1024 * 1024);
+
+        let store = BlobStore::in_memory();
+        let data = vec![0x5Au8; 256];
+        let meta = store.put_bytes_with_limit(
+            "small.bin",
+            "application/octet-stream",
+            "alice@example.com",
+            &data,
+            256,
+        )?;
+        assert_eq!(meta.size_bytes, 256);
+
+        assert!(matches!(
+            store.put_bytes_with_limit(
+                "too-big.bin",
+                "application/octet-stream",
+                "alice@example.com",
+                &data,
+                255,
+            ),
+            Err(StorageError::BlobTooLarge {
+                size: 256,
+                max: 255
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn put_from_reader_streaming_disk_memory_dedup_and_cleanup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempTestDir::new("blobs-stream")?;
+        let disk_store = BlobStore::open(dir.path())?;
+        let mem_store = BlobStore::in_memory();
+        let blobs_dir = dir.path().join("blobs");
+
+        // 192 KiB payload spanning multiple 64 KiB stream chunks and small partial reads.
+        let payload: Vec<u8> = (0..(192 * 1024))
+            .map(|i| u8::try_from(i % 251).unwrap_or(0))
+            .collect();
+        let expected_sha = hex::encode(Sha256::digest(&payload));
+
+        // Disk streaming upload with simulated EINTR and small chunk reads.
+        let reader1 = ChunkedReader {
+            data: &payload,
+            pos: 0,
+            step: 4093,
+            inject_interrupt: true,
+            fail_after: None,
+        };
+        let m1 = disk_store.put_from_reader(
+            "recording.mp4",
+            "video/mp4",
+            "alice@example.com",
+            reader1,
+            MAX_STREAM_BLOB_BYTES,
+        )?;
+        assert_eq!(m1.sha256_hex, expected_sha);
+        assert_eq!(m1.size_bytes, u64::try_from(payload.len())?);
+        assert_eq!(disk_store.get_bytes(&m1.sha256_hex)?, Some(payload.clone()));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(blobs_dir.join(&m1.sha256_hex))?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Duplicate streaming upload deduplicates and leaves zero leftover temp files.
+        let m2 = disk_store.put_from_reader(
+            "recording-copy.mp4",
+            "video/mp4",
+            "bob@example.com",
+            io::Cursor::new(&payload),
+            MAX_STREAM_BLOB_BYTES,
+        )?;
+        assert_eq!(m2.sha256_hex, m1.sha256_hex);
+        assert_ne!(m2.blob_id, m1.blob_id);
+        assert_eq!(list_dir_names(&blobs_dir)?, vec![expected_sha.clone()]);
+
+        // Exceeding max_bytes fails with BlobTooLarge and cleans up temp file.
+        let over_err = disk_store.put_from_reader(
+            "oversized.bin",
+            "application/octet-stream",
+            "alice@example.com",
+            io::Cursor::new(&payload),
+            100 * 1024,
+        );
+        assert!(matches!(
+            over_err,
+            Err(StorageError::BlobTooLarge { size, max: 102_400 }) if size > 102_400
+        ));
+        assert_eq!(list_dir_names(&blobs_dir)?, vec![expected_sha.clone()]);
+
+        // Empty stream fails cleanly and cleans up temp file.
+        let empty_err = disk_store.put_from_reader(
+            "empty.bin",
+            "application/octet-stream",
+            "alice@example.com",
+            io::empty(),
+            MAX_STREAM_BLOB_BYTES,
+        );
+        assert!(matches!(empty_err, Err(StorageError::InvalidIdentifier(_))));
+        assert_eq!(list_dir_names(&blobs_dir)?, vec![expected_sha.clone()]);
+
+        // Mid-stream I/O error fails cleanly and cleans up temp file.
+        let failing_reader = ChunkedReader {
+            data: &payload,
+            pos: 0,
+            step: 8192,
+            inject_interrupt: false,
+            fail_after: Some(24 * 1024),
+        };
+        let io_err = disk_store.put_from_reader(
+            "dropped.bin",
+            "application/octet-stream",
+            "alice@example.com",
+            failing_reader,
+            MAX_STREAM_BLOB_BYTES,
+        );
+        assert!(matches!(io_err, Err(StorageError::Io(_))));
+        assert_eq!(list_dir_names(&blobs_dir)?, vec![expected_sha]);
+
+        // In-memory streaming upload, exact boundary, overflow, and empty checks.
+        let mem_meta = mem_store.put_from_reader(
+            "recording.mp4",
+            "video/mp4",
+            "alice@example.com",
+            io::Cursor::new(&payload),
+            payload.len(),
+        )?;
+        assert_eq!(mem_meta.sha256_hex, m1.sha256_hex);
+        assert_eq!(
+            mem_store.get_bytes(&mem_meta.sha256_hex)?,
+            Some(payload.clone())
+        );
+
+        assert!(matches!(
+            mem_store.put_from_reader(
+                "too-large.bin",
+                "application/octet-stream",
+                "alice@example.com",
+                io::Cursor::new(&payload),
+                payload.len() - 1,
+            ),
+            Err(StorageError::BlobTooLarge { .. })
+        ));
+        assert!(matches!(
+            mem_store.put_from_reader(
+                "empty.bin",
+                "application/octet-stream",
+                "alice@example.com",
+                io::empty(),
+                1024,
+            ),
+            Err(StorageError::InvalidIdentifier(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn get_range_and_parse_single_byte_range_behave_per_rfc9110(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Exact, open-ended, suffix, and clamped valid ranges on 10-byte resource.
+        assert_eq!(parse_single_byte_range("bytes=0-0", 10), Some((0, 0)));
+        assert_eq!(parse_single_byte_range("bytes=2-5", 10), Some((2, 5)));
+        assert_eq!(parse_single_byte_range("bytes=0-999", 10), Some((0, 9)));
+        assert_eq!(parse_single_byte_range("bytes=6-", 10), Some((6, 9)));
+        assert_eq!(parse_single_byte_range("bytes=-4", 10), Some((6, 9)));
+        assert_eq!(parse_single_byte_range("bytes=-500", 10), Some((0, 9)));
+        assert_eq!(parse_single_byte_range("  BYTES=1-3  ", 10), Some((1, 3)));
+
+        // Unsatisfiable, malformed, and multi-range headers rejected.
+        for bad in [
+            "",
+            "items=0-5",
+            "bytes=",
+            "bytes=-",
+            "bytes=-0",
+            "bytes=10-",
+            "bytes=10-12",
+            "bytes=5-2",
+            "bytes=0-1, 2-3",
+            "bytes=+0-5",
+            "bytes=0-1-2",
+            "bytes=abc-def",
+            "bytes =0-5",
+            "bytes=99999999999999999999999999-1",
+            "bytes=0-99999999999999999999999999",
+        ] {
+            assert_eq!(
+                parse_single_byte_range(bad, 10),
+                None,
+                "expected None for header: {bad:?}"
+            );
+        }
+        assert_eq!(parse_single_byte_range("bytes=0-0", 0), None);
+
+        // Verify disk and in-memory get_range behavior end-to-end.
+        let dir = TempTestDir::new("blobs-range")?;
+        let disk_store = BlobStore::open(dir.path())?;
+        let mem_store = BlobStore::in_memory();
+        let data = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        let total = u64::try_from(data.len())?;
+
+        let disk_meta = disk_store.put_from_reader(
+            "alphabet.txt",
+            "text/plain",
+            "alice@example.com",
+            io::Cursor::new(data),
+            MAX_STREAM_BLOB_BYTES,
+        )?;
+        let mem_meta = mem_store.put_bytes_with_limit(
+            "alphabet.txt",
+            "text/plain",
+            "alice@example.com",
+            data,
+            MAX_STREAM_BLOB_BYTES,
+        )?;
+
+        for (store, sha) in [
+            (&disk_store, &disk_meta.sha256_hex),
+            (&mem_store, &mem_meta.sha256_hex),
+        ] {
+            let (slice, len) = store.get_range(sha, 0, 9)?;
+            assert_eq!(slice, b"0123456789");
+            assert_eq!(len, total);
+
+            let (start, end) =
+                parse_single_byte_range("bytes=10-15", total).ok_or("valid range should parse")?;
+            let (slice, len) = store.get_range(sha, start, end)?;
+            assert_eq!(slice, b"abcdef");
+            assert_eq!(len, total);
+
+            let (start, end) =
+                parse_single_byte_range("bytes=-6", total).ok_or("suffix range should parse")?;
+            let (slice, len) = store.get_range(sha, start, end)?;
+            assert_eq!(slice, b"uvwxyz");
+            assert_eq!(len, total);
+
+            // End beyond total_len clamps cleanly to EOF.
+            let (slice, len) = store.get_range(sha, total - 3, total + 100)?;
+            assert_eq!(slice, b"xyz");
+            assert_eq!(len, total);
+
+            // Invalid bounds rejected.
+            assert!(matches!(
+                store.get_range(sha, 10, 5),
+                Err(StorageError::InvalidIdentifier(_))
+            ));
+            assert!(matches!(
+                store.get_range(sha, total, total + 1),
+                Err(StorageError::InvalidIdentifier(_))
+            ));
+            assert!(matches!(
+                store.get_range("../secret.txt", 0, 5),
+                Err(StorageError::InvalidIdentifier(_))
+            ));
+            assert!(matches!(
+                store.get_range(&"f".repeat(64), 0, 5),
+                Err(StorageError::BlobNotFound(_))
+            ));
+        }
         Ok(())
     }
 }
