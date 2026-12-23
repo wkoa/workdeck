@@ -2,6 +2,23 @@
 
 All notable changes to Workdeck are documented in this file.
 
+## [0.3.0] - 2026-12-23
+
+Three-platform release-ready milestone (**Server + Web/PWA**, **Native Desktop Tauri 2**, and **Android Conference Panel Agent APK**) under `MIT OR Apache-2.0`:
+
+- **Single-Binary Server & Hardening (`workdeck-server`, `workdeck-core`)**:
+  - Compiled-in embedded Web UI fallback (`index.html`, `styles.css`, `app.js`, `manifest.webmanifest`, `icon.svg`) with 3-tier resolution (`--web-dir` -> `<exe_dir>/web` -> embedded), deterministic SHA-256 `ETag` / `304 Not Modified`, and `GET /api/version` runtime diagnostics.
+  - Pure-Rust bounded-memory sliding-window `AuthRateLimiter` returning `429 Too Many Requests` + `Retry-After` on `/api/auth/{login,register,setup}`.
+  - Channel rename/topic update (`PATCH /api/channels/{id}`) and calendar meeting reschedule (`PATCH /api/calendar/events/{id}`) with `409 Conflict` room double-booking guard and live `/ws/workspace` broadcasts.
+- **Web & Mobile PWA Upgrades (`web/`)**:
+  - Installable PWA manifest + vector icon (`/manifest.webmanifest`, `/icon.svg`) and accessible `< 960px` off-canvas mobile navigation drawer (`inert`, focus return, 44px touch targets).
+  - Native HTML5 Kanban drag-and-drop alongside accessible keyboard controls, pure-DOM safe rich message formatting (inline code, bold, `@mentions`, validated `http/https` links with zero `innerHTML`), opt-in browser notifications, `Cmd/Ctrl+Enter` shortcuts, inline channel/meeting editors, and bounded exponential WebSocket reconnect backoff.
+- **Native Desktop Application (`desktop-tauri/`)**:
+  - Full standalone **Tauri 2** desktop client (`workdeck-desktop`, `unsafe_code = "forbid"`) for macOS (Apple Silicon & Intel), Windows, and Linux with bilingual launcher, system tray menu, saved self-hosted server profiles, live reachability probe, and bundled local `workdeck-server` sidecar launcher.
+- **Android Conference Panel Agent & 3-Platform Release Pipeline (`android-agent/`, `.github/workflows/`)**:
+  - Bumped `org.workdeck.panelagent` to `v0.3.0` (`versionCode = 3`), optional CI env-var release signing config, and Gradle CI verification (`testDebugUnitTest`, `assembleDebug`, `assembleRelease`).
+  - Added automated unified 3-platform release workflow (`.github/workflows/release.yml`) assembling Server+Web archives, Tauri 2 Desktop installers with bundled sidecars, Android APKs, and unified `SHA256SUMS.txt`.
+
 ## [0.2.0] - 2026-12-23
 
 Complete out-of-the-box Agent-Native office workspace release (`MIT OR Apache-2.0`):

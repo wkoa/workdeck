@@ -1,0 +1,310 @@
+name: Release (Server + Desktop + Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag label (e.g. v0.3.0)"
+        required: true
+        default: "v0.3.0"
+      publish_release:
+        description: "Create/update GitHub Release (set false for dry-run artifacts only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preflight:
+    name: Release Preflight & License Firewall
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            echo "should_publish=${{ inputs.publish_release }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Clean-room, license, and public-readiness checks
+        run: |
+          python3 scripts/check_leaks.py
+          python3 scripts/check_licenses.py
+          python3 scripts/check_public_readiness.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check JS syntax
+        run: |
+          node --check web/app.js
+          node --check desktop-tauri/launcher/app.js
+
+  server:
+    name: Build Server + Web (${{ matrix.label }})
+    needs: [preflight]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+          - label: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+            archive: tar.gz
+          - label: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            ext: ""
+            archive: tar.gz
+          - label: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure optional private Trestle read token
+        env:
+          TRESTLE_READ_TOKEN: ${{ secrets.TRESTLE_READ_TOKEN }}
+        shell: bash
+        run: |
+          if [ -n "$TRESTLE_READ_TOKEN" ]; then
+            git config --global url."https://x-access-token:${TRESTLE_READ_TOKEN}@github.com/wkoa/trestle".insteadOf "https://github.com/wkoa/trestle"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build single-binary workdeck-server
+        shell: bash
+        run: cargo build --release -p workdeck-server --target "${{ matrix.target }}"
+      - name: Package Server + Web release bundle & sidecar
+        shell: bash
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          LABEL: ${{ matrix.label }}
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          BIN="target/${TARGET}/release/workdeck-server${EXT}"
+          STAGE="dist/workdeck-server-${TAG}-${LABEL}"
+          mkdir -p "$STAGE" dist/out dist/sidecar
+          cp "$BIN" "$STAGE/workdeck-server${EXT}"
+          cp "$BIN" "dist/sidecar/workdeck-server-${TARGET}${EXT}"
+          cp -R deploy docs README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$STAGE/"
+          if [ "$ARCHIVE" = "tar.gz" ]; then
+            tar -czf "dist/out/workdeck-server-${TAG}-${LABEL}.tar.gz" -C dist "workdeck-server-${TAG}-${LABEL}"
+          else
+            pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE}' -DestinationPath 'dist/out/workdeck-server-${TAG}-${LABEL}.zip'"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-server-${{ matrix.label }}
+          path: dist/out/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sidecar-${{ matrix.target }}
+          path: dist/sidecar/*
+
+  desktop:
+    name: Build Desktop Tauri 2 (${{ matrix.label }})
+    needs: [preflight, server]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+          - label: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+          - label: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            ext: ""
+          - label: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Tauri 2 build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            file
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-tauri/src-tauri -> target
+      - name: Download matching workdeck-server sidecar
+        uses: actions/download-artifact@v4
+        with:
+          name: sidecar-${{ matrix.target }}
+          path: desktop-tauri/src-tauri/binaries
+      - name: Ensure sidecar executable permission
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: chmod +x desktop-tauri/src-tauri/binaries/workdeck-server-*
+      - name: Install Tauri CLI v2
+        shell: bash
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Build native Desktop installers
+        working-directory: desktop-tauri
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        shell: bash
+        run: cargo tauri build --config src-tauri/tauri.release.conf.json --target "${{ matrix.target }}"
+      - name: Collect Desktop release artifacts
+        shell: bash
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          LABEL: ${{ matrix.label }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-desktop
+          BUNDLE_DIR="desktop-tauri/src-tauri/target/${TARGET}/release/bundle"
+          find "$BUNDLE_DIR" -maxdepth 3 -type f \( -name "*.dmg" -o -name "*.msi" -o -name "*.exe" -o -name "*.deb" -o -name "*.AppImage" \) -print0 | while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            cp "$f" "dist-desktop/workdeck-desktop-${TAG}-${LABEL}-${base}"
+          done
+          ls -la dist-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-${{ matrix.label }}
+          path: dist-desktop/*
+
+  android:
+    name: Build Android Conference Panel Agent APK
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Decode optional release signing keystore
+        env:
+          WORKDECK_ANDROID_KEYSTORE_B64: ${{ secrets.WORKDECK_ANDROID_KEYSTORE_B64 }}
+        shell: bash
+        run: |
+          if [ -n "$WORKDECK_ANDROID_KEYSTORE_B64" ]; then
+            echo "$WORKDECK_ANDROID_KEYSTORE_B64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            echo "WORKDECK_ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Test and build Android APKs
+        working-directory: android-agent
+        env:
+          WORKDECK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.WORKDECK_ANDROID_KEYSTORE_PASSWORD }}
+          WORKDECK_ANDROID_KEY_ALIAS: ${{ secrets.WORKDECK_ANDROID_KEY_ALIAS }}
+          WORKDECK_ANDROID_KEY_PASSWORD: ${{ secrets.WORKDECK_ANDROID_KEY_PASSWORD }}
+        run: gradle testDebugUnitTest assembleDebug assembleRelease --stacktrace
+      - name: Collect Android APK release artifacts
+        shell: bash
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-android
+          cp android-agent/app/build/outputs/apk/debug/app-debug.apk "dist-android/workdeck-panel-agent-${TAG}-debug.apk"
+          if [ -f android-agent/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android-agent/app/build/outputs/apk/release/app-release.apk "dist-android/workdeck-panel-agent-${TAG}-release.apk"
+          elif [ -f android-agent/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp android-agent/app/build/outputs/apk/release/app-release-unsigned.apk "dist-android/workdeck-panel-agent-${TAG}-release-unsigned.apk"
+          fi
+          ls -la dist-android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist-android/*
+
+  publish:
+    name: Assemble SHA256SUMS & Publish 3-Platform Release
+    needs: [preflight, server, desktop, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all 3-platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workdeck-complete-3-platform-release
+          path: release-assets/*
+      - name: Publish GitHub Release
+        if: needs.preflight.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed 's/^          //' > release-notes.md <<EOF
+          # Workdeck ${TAG} — Three-Platform Release (Server/Web + Desktop + Android)
+
+          Clean-room, permissively dual-licensed (**\`MIT OR Apache-2.0\`**) Agent-Native open-source office suite, WebRTC meeting server, wireless casting hub, and Android conference panel operations platform.
+
+          ## Included Platforms
+          1. **Server + Web / PWA (\`workdeck-server-${TAG}-*\`)**: True single-binary server with compiled-in bilingual Web UI, embedded crash-safe storage (\`--data-dir\`), WebRTC meeting signaling, MCP gateway (\`/api/mcp\`), and Docker/Caddy HTTPS deployment templates.
+          2. **Native Desktop App (\`workdeck-desktop-${TAG}-*\`)**: Tauri 2 native client for macOS (Apple Silicon & Intel), Windows, and Linux with system tray, remote team server profile switcher, and bundled local \`workdeck-server\` sidecar.
+          3. **Android Conference Panel Agent (\`workdeck-panel-agent-${TAG}-*.apk\`)**: Device Owner MDM, permission-free 6-digit wireless casting receiver, AccessibilityService remote touch, OS MediaCodec screen capture, and Weir signed OTA verification.
+
+          Verify downloads against \`SHA256SUMS.txt\`.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-assets/* --title "Workdeck ${TAG}" --notes-file release-notes.md
+          fi

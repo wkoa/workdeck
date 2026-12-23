@@ -52,10 +52,11 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [android-agent/README.md](android-
 | `crates/workdeck-core` | Office collaboration engine (Org/RBAC, Messenger, Docs, Kanban, Multi-Stage OA Approvals, Calendar, Copilot) + Conference Panel Actions, Waybook SOPs, Weir OTA (`unsafe_code = "forbid"`) |
 | `crates/workdeck-server` | Self-hostable `axum` HTTP + WebSocket server (`/ws/workspace`, `/ws/meeting/{id}`, `/ws/agent/{id}`, `/ws/console/{id}`, `/api/mcp`) with per-request CSP nonces and CSWSH Origin protection |
 | `crates/workdeck-android-core` | Pure-Rust (`rlib` + `cdylib`, `unsafe_code = "forbid"`) Android Agent core ready for `cargo-ndk` |
-| `web/` | Zero-build bilingual (`中文` / `English`) modern Web Workspace & Operations Console (vanilla HTML/CSS/ES modules, native `<dialog>`, WebRTC meeting room, zero `innerHTML`) |
-| `android-agent/` | Clean-room Gradle Kotlin Android Conference Panel Agent (`org.workdeck.panelagent`, Device Owner MDM + Cast Receiver + Accessibility + MediaProjection) |
-| `desktop-tauri/` | Tauri 2 native desktop shell blueprint (`MIT OR Apache-2.0`) |
+| `web/` | Zero-build bilingual (`中文` / `English`) PWA Web Workspace & Operations Console (also compiled into `workdeck-server` for single-binary runs; vanilla HTML/CSS/ES modules, mobile drawer, Kanban DnD, WebRTC meeting room, zero `innerHTML`) |
+| `android-agent/` | Clean-room Gradle Kotlin Android Conference Panel Agent (`org.workdeck.panelagent` `v0.3.0`, Device Owner MDM + Cast Receiver + Accessibility + MediaProjection + CI APK build) |
+| `desktop-tauri/` | Real Tauri 2 native desktop application (`workdeck-desktop` `v0.3.0`, macOS/Windows/Linux installers, system tray, remote team server profiles, and local `workdeck-server` sidecar launcher) |
 | `deploy/` | Turnkey Docker Compose + Caddy automatic HTTPS production deployment config |
+| `.github/workflows/release.yml` | Automated 3-platform release pipeline publishing Server+Web archives, Desktop installers, Android APKs, and unified `SHA256SUMS.txt` |
 
 ---
 

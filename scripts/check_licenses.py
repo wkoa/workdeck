@@ -55,18 +55,18 @@ def check_gradle_deps() -> list[str]:
 
 def check_web_hygiene() -> list[str]:
     issues: list[str] = []
-    web_dir = ROOT / "web"
-    if not web_dir.is_dir():
-        return issues
-    for path in sorted(web_dir.rglob("*")):
-        if not path.is_file() or path.suffix not in {".html", ".js", ".mjs", ".css"}:
+    for web_dir in (ROOT / "web", ROOT / "desktop-tauri" / "launcher"):
+        if not web_dir.is_dir():
             continue
-        rel = path.relative_to(ROOT).as_posix()
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            for name, pat in FORBIDDEN_WEB_PATTERNS:
-                if pat.search(line):
-                    issues.append(f"{rel}:{line_no}: forbidden web pattern '{name}'")
+        for path in sorted(web_dir.rglob("*")):
+            if not path.is_file() or path.suffix not in {".html", ".js", ".mjs", ".css"}:
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                for name, pat in FORBIDDEN_WEB_PATTERNS:
+                    if pat.search(line):
+                        issues.append(f"{rel}:{line_no}: forbidden web pattern '{name}'")
     return issues
 
 
@@ -79,6 +79,14 @@ def check_rust_manifests() -> list[str]:
             issues.append(f"{rel}: must inherit license.workspace = true")
         if "[lints]" not in text or "workspace = true" not in text.split("[lints]", 1)[-1]:
             issues.append(f"{rel}: must inherit [lints] workspace = true")
+    desktop_manifest = ROOT / "desktop-tauri" / "src-tauri" / "Cargo.toml"
+    if desktop_manifest.is_file():
+        rel = desktop_manifest.relative_to(ROOT).as_posix()
+        text = desktop_manifest.read_text(encoding="utf-8", errors="replace")
+        if 'license = "MIT OR Apache-2.0"' not in text:
+            issues.append(f"{rel}: must declare license = \"MIT OR Apache-2.0\"")
+        if 'unsafe_code = "forbid"' not in text:
+            issues.append(f"{rel}: must enforce unsafe_code = \"forbid\"")
     return issues
 
 
