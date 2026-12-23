@@ -13,8 +13,8 @@ android {
         applicationId = "org.workdeck.panelagent"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -23,13 +23,28 @@ android {
         }
     }
 
+    val releaseKeystorePath = System.getenv("WORKDECK_ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (releaseKeystorePath != null) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = System.getenv("WORKDECK_ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("WORKDECK_ANDROID_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("WORKDECK_ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
         }
         release {
-            // Configure release signing strictly via CI secrets or local Gradle properties.
+            // Configure release signing strictly via CI secrets or local env vars.
             // Never commit signing keystores (*.jks / *.keystore) into the repository.
+            if (releaseKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -37,6 +52,12 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+        disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
     }
 
     compileOptions {

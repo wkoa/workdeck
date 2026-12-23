@@ -3,6 +3,7 @@ package org.workdeck.panelagent.bridge
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import org.workdeck.panelagent.BuildConfig
 import org.workdeck.panelagent.protocol.WeirOtaManifest
 import org.workdeck.panelagent.protocol.WireJson
 import java.security.KeyFactory
@@ -80,7 +81,7 @@ object RustBridge {
         if (isNativeLoaded) {
             return runCatching { nativeCoreVersion() }.getOrElse { "native-error" }
         }
-        return "kotlin-fallback-0.1.0"
+        return "kotlin-fallback-${BuildConfig.VERSION_NAME}"
     }
 
     fun checkConsentWindow(
