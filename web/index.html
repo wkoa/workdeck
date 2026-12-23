@@ -2,9 +2,12 @@
 <html lang="en" data-lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#2563eb">
   <title>Workdeck — Agent-Native Office Workspace &amp; Conference Panel Console</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" nonce="{{CSP_NONCE}}" src="/app.js"></script>
 </head>
@@ -13,7 +16,7 @@
 
   <div class="workspace-frame">
     <!-- LEFT NAVIGATION RAIL -->
-    <aside class="nav-rail" aria-label="Workspace navigation">
+    <aside id="workspace-nav-rail" class="nav-rail" aria-label="Workspace navigation">
       <div class="rail-brand">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -27,6 +30,7 @@
           <span id="org-name-label" class="brand-name">Workdeck</span>
           <span class="brand-tagline" data-i18n="brandTagline">Agent-Native Office Suite</span>
         </div>
+        <button type="button" id="mobile-nav-close" class="btn btn-secondary btn-xs mobile-nav-close" aria-label="Close workspace navigation">&times;</button>
       </div>
 
       <nav class="rail-nav" aria-label="Workspace modules">
@@ -99,14 +103,28 @@
             <span id="rail-user-role" class="rail-user-sub mono">alice@example.com</span>
           </div>
         </div>
+
+        <div class="rail-meta-row">
+          <span id="server-version-pill" class="version-pill mono tabular" hidden></span>
+        </div>
       </div>
     </aside>
 
+    <div id="mobile-nav-backdrop" class="mobile-nav-backdrop" hidden></div>
+
     <!-- RIGHT WORKSPACE COLUMN -->
-    <div class="workspace-column">
+    <div id="workspace-column" class="workspace-column">
       <!-- TOP COMMAND BAR -->
       <header class="topbar" aria-label="Workspace command bar">
         <div class="topbar-left">
+          <button type="button" id="mobile-nav-toggle" class="btn btn-secondary btn-sm mobile-nav-toggle" aria-label="Open workspace navigation" aria-controls="workspace-nav-rail" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+          </button>
+
           <button type="button" id="open-search-btn" class="search-trigger" aria-label="Open global workspace search">
             <span class="search-trigger-icon" aria-hidden="true">&#128269;</span>
             <span class="search-trigger-text" data-i18n="topbar.searchPlaceholder">Search messages, docs, tasks, meetings, panels...</span>
@@ -139,6 +157,11 @@
             <label class="visually-hidden" for="demo-persona-select" data-i18n="topbar.switchPersona">Switch demo persona</label>
             <select id="demo-persona-select" class="select-compact" aria-label="Switch demo persona"></select>
           </div>
+
+          <button type="button" id="notify-toggle-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle browser notifications for background messages &amp; L2 approvals">
+            <span aria-hidden="true">&#128276;</span>
+            <span id="notify-toggle-label" data-i18n="topbar.notifyOff">Alerts</span>
+          </button>
 
           <button type="button" id="lang-toggle-btn" class="btn btn-secondary btn-sm" aria-label="Toggle language">
             中文 / EN
@@ -245,8 +268,26 @@
                   </div>
                   <div class="btn-group">
                     <span id="active-channel-kind-pill" class="badge-neutral">public</span>
+                    <button type="button" id="edit-channel-btn" class="btn btn-secondary btn-xs" hidden data-i18n="messenger.editChannelBtn">Edit Topic</button>
                   </div>
                 </div>
+
+                <form id="edit-channel-form" class="compact-form inline-edit-form stack-xs" hidden>
+                  <div class="form-row-2">
+                    <div class="field">
+                      <label for="edit-channel-name" data-i18n="messenger.channelName">Channel Name</label>
+                      <input id="edit-channel-name" type="text" required autocomplete="off">
+                    </div>
+                    <div class="field">
+                      <label for="edit-channel-topic" data-i18n="messenger.channelTopic">Topic</label>
+                      <input id="edit-channel-topic" type="text" autocomplete="off">
+                    </div>
+                  </div>
+                  <div class="btn-group">
+                    <button type="submit" class="btn btn-primary btn-xs" data-i18n="common.save">Save</button>
+                    <button type="button" id="cancel-edit-channel-btn" class="btn btn-secondary btn-xs" data-i18n="common.cancel">Cancel</button>
+                  </div>
+                </form>
 
                 <div id="messenger-stream" class="message-stream" aria-live="polite"></div>
 
@@ -267,7 +308,10 @@
                       <input id="msg-file-input" type="file" class="visually-hidden">
                       <span id="composer-status" class="muted-text" role="status"></span>
                     </div>
-                    <button type="submit" class="btn btn-primary btn-sm" data-i18n="messenger.sendBtn">Send Message</button>
+                    <div class="btn-group">
+                      <span class="kbd-inline-hint" data-i18n="messenger.sendShortcutHint">&#8984;/Ctrl + Enter to send</span>
+                      <button type="submit" class="btn btn-primary btn-sm" data-i18n="messenger.sendBtn">Send Message</button>
+                    </div>
                   </div>
                 </form>
               </div>

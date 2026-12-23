@@ -266,6 +266,10 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-padding-top: calc(4.25rem + env(safe-area-inset-top, 0px));
+}
+
 html,
 body {
   margin: 0;
@@ -276,6 +280,7 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -379,6 +384,7 @@ a:focus-visible,
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
   min-block-size: 100dvh;
+  overflow-x: clip;
 }
 
 .nav-rail {
@@ -418,8 +424,27 @@ a:focus-visible,
 .brand-copy {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-inline-size: 0;
   line-height: 1.2;
+}
+
+.mobile-nav-toggle,
+.mobile-nav-close {
+  display: none;
+}
+
+.mobile-nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgb(7 11 18 / 0.56);
+  backdrop-filter: blur(2px);
+  overscroll-behavior: contain;
+}
+
+.mobile-nav-backdrop[hidden] {
+  display: none;
 }
 
 .brand-name {
@@ -584,6 +609,43 @@ a:focus-visible,
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding-inline: 0.25rem;
+}
+
+.version-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.version-pill[hidden] {
+  display: none;
+}
+
+#notify-toggle-btn[aria-pressed="true"] {
+  background: var(--l0-bg);
+  color: var(--l0-fg);
+  border-color: var(--l0-border);
+}
+
+.kbd-inline-hint {
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 
@@ -1261,6 +1323,42 @@ textarea {
   font-size: 0.88rem;
 }
 
+.inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  padding: 0.1rem 0.34rem;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+
+.mention-chip {
+  display: inline-block;
+  padding: 0 0.36rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--l1-border);
+  font-weight: 600;
+  font-size: 0.84em;
+}
+
+.msg-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.msg-link:hover {
+  color: var(--accent-hover);
+}
+
+.inline-edit-form {
+  margin-block: 0;
+}
+
 .message-attachments,
 .attachment-tray {
   display: flex;
@@ -1645,6 +1743,14 @@ textarea {
   flex-direction: column;
   gap: 0.65rem;
   min-block-size: 320px;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.kanban-column.drop-target-active {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .kanban-col-header {
@@ -1676,8 +1782,10 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
+  flex: 1;
 }
 
+.kanban-card,
 .task-card {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -1686,6 +1794,28 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 0.42rem;
+  cursor: grab;
+  transition: border-color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+}
+
+.kanban-card:active {
+  cursor: grabbing;
+}
+
+.kanban-card.is-dragging {
+  opacity: 0.48;
+  border-color: var(--accent);
+  cursor: grabbing;
+}
+
+.kanban-drag-grip {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1;
+  flex-shrink: 0;
+  padding-inline-end: 0.25rem;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .task-card.is-highlighted {
@@ -2041,6 +2171,16 @@ textarea {
   gap: 0.5rem;
   padding-block-start: 0.45rem;
   border-block-start: 1px solid var(--border-subtle);
+}
+
+.event-reschedule-form {
+  padding: 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
 /* =========================================================================
@@ -2916,45 +3056,11 @@ dialog::backdrop {
 }
 
 /* =========================================================================
-   RESPONSIVE BREAKPOINTS
+   RESPONSIVE BREAKPOINTS (Desktop >= 960px, Mobile/Tablet Drawer < 960px)
    ========================================================================= */
-@media (max-width: 1120px) {
-  .workspace-frame {
-    grid-template-columns: 1fr;
-  }
-
-  .nav-rail {
-    position: static;
-    block-size: auto;
-    border-inline-end: 0;
-    border-block-end: 1px solid var(--border-subtle);
-    padding: 0.65rem 0.9rem;
-  }
-
-  .rail-nav {
-    flex-direction: row;
-    overflow-x: auto;
-    padding-block-end: 0.2rem;
-  }
-
-  .nav-item {
-    width: auto;
-    flex: none;
-  }
-
-  .rail-footer {
-    display: none;
-  }
-
-  .messenger-layout,
-  .docs-layout,
-  .approvals-grid,
-  .calendar-grid,
-  .panels-layout,
-  .copilot-top-grid,
-  .directory-grid,
-  .meeting-room-body {
-    grid-template-columns: 1fr;
+@media (max-width: 1180px) {
+  .kanban-board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .messenger-stage-wrap {
@@ -2965,33 +3071,111 @@ dialog::backdrop {
     flex: none;
     width: 100%;
   }
+}
+
+@media (max-width: 959px) {
+  .workspace-frame {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-x: hidden;
+  }
+
+  .workspace-column {
+    overflow-x: hidden;
+  }
+
+  .mobile-nav-toggle,
+  .mobile-nav-close {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .nav-rail {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: 60;
+    inline-size: min(296px, 84vw);
+    block-size: 100svh;
+    border-inline-end: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md);
+    transform: translateX(-105%);
+    visibility: hidden;
+    overscroll-behavior: contain;
+    padding-block-start: max(0.85rem, env(safe-area-inset-top, 0px));
+    padding-block-end: max(0.85rem, env(safe-area-inset-bottom, 0px));
+    transition: transform 220ms ease, visibility 220ms ease;
+  }
+
+  .nav-rail.is-open {
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .topbar {
+    padding-block-start: max(0.55rem, env(safe-area-inset-top, 0px));
+    padding-inline: max(0.75rem, env(safe-area-inset-left, 0px)) max(0.75rem, env(safe-area-inset-right, 0px));
+  }
+
+  .topbar-left,
+  .topbar-right {
+    width: 100%;
+  }
+
+  .search-trigger {
+    flex: 1 1 160px;
+    min-inline-size: 0;
+    max-inline-size: none;
+  }
+
+  .workspace-main {
+    padding: 0.85rem 0.75rem 2rem;
+  }
+
+  .messenger-layout,
+  .docs-layout,
+  .docs-secondary-grid,
+  .approvals-grid,
+  .calendar-grid,
+  .panels-layout,
+  .panels-bottom-grid,
+  .copilot-top-grid,
+  .sops-grid,
+  .directory-grid,
+  .meeting-room-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
   .kanban-board {
-    grid-template-columns: repeat(2, minmax(220px, 1fr));
+    grid-template-columns: minmax(0, 1fr);
+    overflow-x: visible;
+  }
+
+  .kanban-column {
+    min-block-size: auto;
+  }
+
+  .kbd-inline-hint {
+    display: none;
   }
 }
 
 @media (max-width: 680px) {
-  .workspace-main {
-    padding-inline: 0.75rem;
-  }
-
-  .kanban-board {
-    grid-template-columns: 1fr;
-  }
-
   .detail-row {
     grid-template-columns: 1fr;
   }
 
-  .panels-bottom-grid,
-  .sops-grid,
-  .docs-secondary-grid {
-    grid-template-columns: 1fr;
+  .input-compact {
+    width: 100%;
   }
+}
 
-  .search-trigger {
-    min-inline-size: 160px;
+/* Touch ergonomics for coarse pointers (phones & tablets) */
+@media (pointer: coarse) {
+  .mobile-nav-toggle,
+  .mobile-nav-close,
+  .nav-item,
+  .channel-btn {
+    min-block-size: 44px;
   }
 }
 
@@ -3004,6 +3188,7 @@ dialog::backdrop {
   .cap-badge,
   .fleet-card,
   .doc-list-btn,
+  .kanban-card,
   .task-card,
   dialog,
   .toast-item {
@@ -3012,6 +3197,10 @@ dialog::backdrop {
 
   .nav-item[aria-current="page"] {
     border-color: Highlight;
+  }
+
+  .kanban-column.drop-target-active {
+    border: 2px dashed Highlight;
   }
 }
 

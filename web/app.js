@@ -62,6 +62,11 @@ const I18N = {
     'topbar.switchPersona': 'Switch demo persona',
     'topbar.signOut': 'Sign Out',
     'topbar.signIn': 'Sign In',
+    'topbar.menuOpen': 'Open workspace navigation',
+    'topbar.menuClose': 'Close workspace navigation',
+    'topbar.notifyOn': 'Alerts On',
+    'topbar.notifyOff': 'Alerts',
+    'topbar.notifyTooltip': 'Toggle browser notifications for background messages & L2 approvals',
     'status.connecting': 'Connecting...',
     'status.demoMode': 'Demo Mode',
     'status.persistentMode': 'Persistent Mode',
@@ -72,6 +77,7 @@ const I18N = {
     'theme.dark': 'Dark',
     'common.refresh': 'Refresh',
     'common.create': 'Create',
+    'common.save': 'Save',
     'common.cancel': 'Cancel',
     'common.close': 'Close',
     'common.send': 'Send',
@@ -79,6 +85,10 @@ const I18N = {
     'common.all': 'All',
     'common.copy': 'Copy',
     'common.copied': 'Copied',
+    'notify.enabled': 'Browser notifications enabled for background messages & L2 approvals.',
+    'notify.disabled': 'Browser notifications muted.',
+    'notify.blocked': 'Browser notifications are blocked in site permissions.',
+    'notify.unsupported': 'This browser does not support desktop notifications.',
     'messenger.title': 'Messenger',
     'messenger.subtitle': 'Real-time channels, direct messages, threaded discussions, emoji reactions, file attachments, and interactive Workgraph cards.',
     'messenger.sync': 'Sync Messages',
@@ -98,6 +108,9 @@ const I18N = {
     'messenger.composerPlaceholder': 'Write a message, @mention a teammate, or reference workgraph://...',
     'messenger.attachFile': 'Attach File',
     'messenger.sendBtn': 'Send Message',
+    'messenger.sendShortcutHint': '⌘/Ctrl + Enter to send',
+    'messenger.editChannelBtn': 'Edit Topic',
+    'messenger.channelUpdated': 'Channel updated.',
     'messenger.threadTitle': 'Thread Replies',
     'messenger.replyPlaceholder': 'Reply in thread...',
     'messenger.replyBtn': 'Reply',
@@ -161,6 +174,7 @@ const I18N = {
     'tasks.colInReview': 'In Review',
     'tasks.colDone': 'Done',
     'tasks.emptyCol': 'No tasks here',
+    'tasks.dragHint': 'Drag card to another column or use arrow buttons',
     'approvals.title': 'Approvals Center',
     'approvals.subtitle': 'Multi-stage enterprise OA workflows (Leave, Expense, Procurement, Access) unified with Cordon L2 Ed25519 human consent.',
     'approvals.tabOa': 'OA Business Approvals',
@@ -209,6 +223,10 @@ const I18N = {
     'calendar.rsvpAccepted': 'Accept',
     'calendar.rsvpTentative': 'Tentative',
     'calendar.rsvpDeclined': 'Decline',
+    'calendar.rescheduleBtn': 'Reschedule',
+    'calendar.saveReschedule': 'Save Schedule',
+    'calendar.rescheduled': 'Meeting rescheduled.',
+    'calendar.invalidRange': 'End time must be after start time.',
     'meeting.copyCode': 'Copy Room Code',
     'meeting.leave': 'Leave Meeting',
     'meeting.micOn': 'Mic On',
@@ -379,6 +397,11 @@ const I18N = {
     'topbar.switchPersona': '切换演示身份',
     'topbar.signOut': '退出登录',
     'topbar.signIn': '登录',
+    'topbar.menuOpen': '打开工作区导航',
+    'topbar.menuClose': '关闭工作区导航',
+    'topbar.notifyOn': '通知已开',
+    'topbar.notifyOff': '桌面通知',
+    'topbar.notifyTooltip': '切换后台消息与 L2 签批的浏览器桌面通知',
     'status.connecting': '连接中...',
     'status.demoMode': '演示模式',
     'status.persistentMode': '持久化模式',
@@ -389,6 +412,7 @@ const I18N = {
     'theme.dark': '深色',
     'common.refresh': '刷新',
     'common.create': '创建',
+    'common.save': '保存',
     'common.cancel': '取消',
     'common.close': '关闭',
     'common.send': '发送',
@@ -396,6 +420,10 @@ const I18N = {
     'common.all': '全部',
     'common.copy': '复制',
     'common.copied': '已复制',
+    'notify.enabled': '已开启后台消息与 L2 签批浏览器通知。',
+    'notify.disabled': '已关闭浏览器桌面通知。',
+    'notify.blocked': '浏览器通知权限已被站点设置拦截。',
+    'notify.unsupported': '当前浏览器不支持桌面通知。',
     'messenger.title': '团队消息',
     'messenger.subtitle': '实时群组频道、私信、话题回复抽屉、表情回应、安全文件附件与交互式 Workgraph 卡片。',
     'messenger.sync': '同步消息',
@@ -415,6 +443,9 @@ const I18N = {
     'messenger.composerPlaceholder': '输入消息，@提及同事，或引用 workgraph:// 实体...',
     'messenger.attachFile': '上传附件',
     'messenger.sendBtn': '发送消息',
+    'messenger.sendShortcutHint': '⌘/Ctrl + Enter 快捷发送',
+    'messenger.editChannelBtn': '编辑主题',
+    'messenger.channelUpdated': '频道信息已更新。',
     'messenger.threadTitle': '话题回复',
     'messenger.replyPlaceholder': '回复此话题...',
     'messenger.replyBtn': '回复',
@@ -478,6 +509,7 @@ const I18N = {
     'tasks.colInReview': '评审中',
     'tasks.colDone': '已完成',
     'tasks.emptyCol': '暂无任务',
+    'tasks.dragHint': '拖动卡片跨列流转，或使用左右按钮',
     'approvals.title': '统一审批中心',
     'approvals.subtitle': '企业多级 OA 审批（请假、报销、采购、权限）与 Cordon L2 Ed25519 技术签批统一治理。',
     'approvals.tabOa': 'OA 业务审批',
@@ -526,6 +558,10 @@ const I18N = {
     'calendar.rsvpAccepted': '接受',
     'calendar.rsvpTentative': '待定',
     'calendar.rsvpDeclined': '谢绝',
+    'calendar.rescheduleBtn': '改期',
+    'calendar.saveReschedule': '保存改期',
+    'calendar.rescheduled': '会议时间已更新。',
+    'calendar.invalidRange': '结束时间必须晚于开始时间。',
     'meeting.copyCode': '复制会议码',
     'meeting.leave': '离开会议',
     'meeting.micOn': '麦克风已开',
@@ -827,6 +863,89 @@ function byId(id) {
   return document.getElementById(id);
 }
 
+const RICH_TEXT_TOKEN_RE =
+  /`([^`\n]+)`|\*\*([^*\n]+?)\*\*|(https?:\/\/[^\s<>"'`]+)|(^|[\s(\[（【,，:：;；])(@[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}|@[\u4e00-\u9fff]{1,16})/g;
+
+function parseSafeHttpUrl(raw) {
+  let candidate = String(raw || '');
+  let trailing = '';
+  while (candidate.length > 0 && /[.,;:!?)]$/.test(candidate)) {
+    if (candidate.endsWith(')')) {
+      const opens = (candidate.match(/\(/g) || []).length;
+      const closes = (candidate.match(/\)/g) || []).length;
+      if (closes <= opens) break;
+    }
+    trailing = candidate.slice(-1) + trailing;
+    candidate = candidate.slice(0, -1);
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return { href: parsed.href, label: candidate, trailing };
+    }
+  } catch {
+    // Malformed or disallowed URL scheme; fall back to plain text node
+  }
+  return null;
+}
+
+function renderFormattedText(container, text) {
+  container.replaceChildren();
+  const str = String(text ?? '');
+  if (!str) return container;
+
+  RICH_TEXT_TOKEN_RE.lastIndex = 0;
+  let lastIndex = 0;
+  let match;
+
+  while ((match = RICH_TEXT_TOKEN_RE.exec(str)) !== null) {
+    if (match.index > lastIndex) {
+      container.appendChild(document.createTextNode(str.slice(lastIndex, match.index)));
+    }
+    const [, codeText, boldText, rawUrl, mentionPrefix, mentionHandle] = match;
+    if (codeText !== undefined) {
+      const codeEl = document.createElement('code');
+      codeEl.className = 'inline-code';
+      codeEl.textContent = codeText;
+      container.appendChild(codeEl);
+    } else if (boldText !== undefined) {
+      const strongEl = document.createElement('strong');
+      strongEl.textContent = boldText;
+      container.appendChild(strongEl);
+    } else if (rawUrl !== undefined) {
+      const safe = parseSafeHttpUrl(rawUrl);
+      if (safe) {
+        const link = document.createElement('a');
+        link.className = 'msg-link';
+        link.href = safe.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = safe.label;
+        container.appendChild(link);
+        if (safe.trailing) {
+          container.appendChild(document.createTextNode(safe.trailing));
+        }
+      } else {
+        container.appendChild(document.createTextNode(rawUrl));
+      }
+    } else if (mentionHandle !== undefined) {
+      if (mentionPrefix) {
+        container.appendChild(document.createTextNode(mentionPrefix));
+      }
+      const chip = document.createElement('span');
+      chip.className = 'mention-chip';
+      chip.textContent = mentionHandle;
+      container.appendChild(chip);
+    }
+    lastIndex = RICH_TEXT_TOKEN_RE.lastIndex;
+  }
+
+  if (lastIndex < str.length) {
+    container.appendChild(document.createTextNode(str.slice(lastIndex)));
+  }
+  return container;
+}
+
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
@@ -852,6 +971,10 @@ function formatBytes(size) {
 const state = {
   lang: 'en',
   activeView: 'panels',
+  mobileNavOpen: false,
+  serverVersion: null,
+  serverVersionMeta: '',
+  desktopNotificationsEnabled: false,
   auth: {
     initialized: true,
     demo: true,
@@ -871,6 +994,7 @@ const state = {
   workspaceWs: null,
   workspaceWsStatus: 'disconnected',
   workspaceWsReconnectTimer: null,
+  workspaceWsReconnectAttempt: 0,
   workspaceWsPingTimer: null,
   onlineUsers: [],
   typingPeers: new Map(), // key: `${channel}:${userId}` -> { displayName, channel, expiresAt }
@@ -898,6 +1022,7 @@ const state = {
   taskFilterPriority: '',
   taskFilterAssignee: '',
   highlightedTaskId: null,
+  draggingTaskId: null,
 
   // Approvals
   approvalTab: 'oa', // oa | cordon
@@ -908,6 +1033,7 @@ const state = {
 
   // Calendar & WebRTC Meeting Room
   calendarEvents: [],
+  editingEventId: null,
   meeting: {
     active: false,
     meetingId: null,
@@ -996,6 +1122,16 @@ function applyI18n() {
     langBtn.textContent = state.lang === 'zh' ? 'English' : '中文';
   }
 
+  const navToggleBtn = byId('mobile-nav-toggle');
+  if (navToggleBtn) {
+    navToggleBtn.setAttribute('aria-label', t('topbar.menuOpen'));
+  }
+  const navCloseBtn = byId('mobile-nav-close');
+  if (navCloseBtn) {
+    navCloseBtn.setAttribute('aria-label', t('topbar.menuClose'));
+  }
+  renderNotifyToggle();
+
   renderHeaderAndRail();
   renderMessengerView();
   renderDocsView();
@@ -1054,6 +1190,7 @@ async function apiRequest(path, options = {}) {
   if (!resp.ok) {
     if (resp.status === 401 && !path.startsWith('/api/auth/')) {
       state.auth.authenticated = false;
+      disconnectWorkspaceWebSocket(true);
       openAuthDialog();
     }
     const message =
@@ -1435,8 +1572,215 @@ function applyTheme(choice) {
 }
 
 // ============================================================================
-// Navigation & View Switching (8 Workspace Modules)
+// Navigation, Mobile Responsive Drawer & View Switching (8 Workspace Modules)
 // ============================================================================
+
+const MOBILE_NAV_MQ = window.matchMedia('(max-width: 959px)');
+
+function openMobileNavDrawer() {
+  if (!MOBILE_NAV_MQ.matches) return;
+  const rail = byId('workspace-nav-rail');
+  const backdrop = byId('mobile-nav-backdrop');
+  const toggleBtn = byId('mobile-nav-toggle');
+  const column = byId('workspace-column');
+  if (!rail || !backdrop || !toggleBtn) return;
+
+  state.mobileNavOpen = true;
+  rail.classList.add('is-open');
+  rail.setAttribute('role', 'dialog');
+  rail.setAttribute('aria-modal', 'true');
+  backdrop.hidden = false;
+  toggleBtn.setAttribute('aria-expanded', 'true');
+  if (column) column.inert = true;
+
+  const closeBtn = byId('mobile-nav-close');
+  if (closeBtn) {
+    closeBtn.focus({ preventScroll: true });
+  }
+}
+
+function closeMobileNavDrawer(restoreFocus = true) {
+  const rail = byId('workspace-nav-rail');
+  const backdrop = byId('mobile-nav-backdrop');
+  const toggleBtn = byId('mobile-nav-toggle');
+  const column = byId('workspace-column');
+  const wasOpen = state.mobileNavOpen;
+
+  state.mobileNavOpen = false;
+  if (rail) {
+    rail.classList.remove('is-open');
+    rail.removeAttribute('role');
+    rail.removeAttribute('aria-modal');
+  }
+  if (backdrop) backdrop.hidden = true;
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+  if (column) column.inert = false;
+
+  if (wasOpen && restoreFocus && toggleBtn && MOBILE_NAV_MQ.matches) {
+    toggleBtn.focus({ preventScroll: true });
+  }
+}
+
+function initMobileNavDrawer() {
+  const toggleBtn = byId('mobile-nav-toggle');
+  const closeBtn = byId('mobile-nav-close');
+  const backdrop = byId('mobile-nav-backdrop');
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', () => {
+      if (state.mobileNavOpen) {
+        closeMobileNavDrawer(true);
+      } else {
+        openMobileNavDrawer();
+      }
+    });
+  }
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => closeMobileNavDrawer(true));
+  }
+  if (backdrop) {
+    backdrop.addEventListener('click', () => closeMobileNavDrawer(true));
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.mobileNavOpen && !anyModalDialogOpen()) {
+      e.preventDefault();
+      closeMobileNavDrawer(true);
+    }
+  });
+
+  const handleViewportChange = (ev) => {
+    if (!ev.matches && state.mobileNavOpen) {
+      closeMobileNavDrawer(false);
+    }
+  };
+  if (typeof MOBILE_NAV_MQ.addEventListener === 'function') {
+    MOBILE_NAV_MQ.addEventListener('change', handleViewportChange);
+  } else if (typeof MOBILE_NAV_MQ.addListener === 'function') {
+    MOBILE_NAV_MQ.addListener(handleViewportChange);
+  }
+}
+
+// ============================================================================
+// Live Server Version Pill & Opt-In Browser Desktop Notifications
+// ============================================================================
+
+async function loadServerVersion() {
+  try {
+    const resp = await fetch(`${window.location.origin}/api/version`, {
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const rawVer =
+      (data && (data.version || data.app_version || data.server_version)) || '';
+    const cleanVer = String(rawVer).trim();
+    if (!cleanVer) return;
+    state.serverVersion = cleanVer.startsWith('v') ? cleanVer : `v${cleanVer}`;
+    const extras = [];
+    if (data.git_sha) extras.push(String(data.git_sha).slice(0, 8));
+    if (data.name) extras.push(String(data.name));
+    state.serverVersionMeta = extras.join(' · ');
+    renderServerVersionPill();
+  } catch {
+    // Gracefully ignored if /api/version is unavailable
+  }
+}
+
+function renderServerVersionPill() {
+  const pill = byId('server-version-pill');
+  if (!pill) return;
+  if (!state.serverVersion) {
+    pill.hidden = true;
+    return;
+  }
+  pill.hidden = false;
+  pill.textContent = state.serverVersion;
+  pill.title = state.serverVersionMeta
+    ? `${state.serverVersion} (${state.serverVersionMeta})`
+    : state.serverVersion;
+}
+
+const NOTIFY_STORAGE_KEY = 'workdeck-desktop-notify';
+
+function renderNotifyToggle() {
+  const btn = byId('notify-toggle-btn');
+  const lbl = byId('notify-toggle-label');
+  if (!btn || !lbl) return;
+  const active =
+    state.desktopNotificationsEnabled &&
+    'Notification' in window &&
+    window.Notification.permission === 'granted';
+  btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  btn.title = t('topbar.notifyTooltip');
+  lbl.textContent = active ? t('topbar.notifyOn') : t('topbar.notifyOff');
+}
+
+function initDesktopNotifications() {
+  const saved = window.localStorage.getItem(NOTIFY_STORAGE_KEY) === '1';
+  state.desktopNotificationsEnabled =
+    saved && 'Notification' in window && window.Notification.permission === 'granted';
+  renderNotifyToggle();
+
+  const btn = byId('notify-toggle-btn');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    if (!('Notification' in window)) {
+      showToast(t('notify.unsupported'), 'warn');
+      return;
+    }
+
+    if (state.desktopNotificationsEnabled) {
+      state.desktopNotificationsEnabled = false;
+      window.localStorage.setItem(NOTIFY_STORAGE_KEY, '0');
+      renderNotifyToggle();
+      showToast(t('notify.disabled'), 'info');
+      return;
+    }
+
+    let permission = window.Notification.permission;
+    if (permission === 'default') {
+      try {
+        permission = await window.Notification.requestPermission();
+      } catch {
+        permission = 'denied';
+      }
+    }
+
+    if (permission === 'granted') {
+      state.desktopNotificationsEnabled = true;
+      window.localStorage.setItem(NOTIFY_STORAGE_KEY, '1');
+      renderNotifyToggle();
+      showToast(t('notify.enabled'), 'ok');
+    } else {
+      state.desktopNotificationsEnabled = false;
+      window.localStorage.setItem(NOTIFY_STORAGE_KEY, '0');
+      renderNotifyToggle();
+      showToast(t('notify.blocked'), 'warn');
+    }
+  });
+}
+
+function maybeSendDesktopNotification(title, body, tag, onActivate = null) {
+  if (!state.desktopNotificationsEnabled) return;
+  if (!document.hidden) return;
+  if (!('Notification' in window) || window.Notification.permission !== 'granted') return;
+  try {
+    const n = new window.Notification(title, {
+      body: String(body || '').slice(0, 180),
+      icon: '/icon.svg',
+      tag,
+    });
+    n.addEventListener('click', () => {
+      window.focus();
+      if (typeof onActivate === 'function') onActivate();
+      n.close();
+    });
+  } catch {
+    // Ignore platform Notification constructor errors
+  }
+}
 
 function switchView(viewId, updateHash = true) {
   if (!VALID_VIEWS.includes(viewId)) return;
@@ -1460,8 +1804,12 @@ function switchView(viewId, updateHash = true) {
 }
 
 function initNavigation() {
+  initMobileNavDrawer();
   for (const btn of document.querySelectorAll('.nav-item')) {
-    btn.addEventListener('click', () => switchView(btn.dataset.view));
+    btn.addEventListener('click', () => {
+      switchView(btn.dataset.view);
+      closeMobileNavDrawer(false);
+    });
   }
   window.addEventListener('hashchange', () => {
     const hash = window.location.hash.replace(/^#/, '');
@@ -1791,7 +2139,9 @@ function initAuthHandlers() {
 // Real-Time Workspace WebSocket (/ws/workspace)
 // ============================================================================
 
-function disconnectWorkspaceWebSocket() {
+const WORKSPACE_WS_MAX_BACKOFF_MS = 15000;
+
+function disconnectWorkspaceWebSocket(resetBackoff = true) {
   if (state.workspaceWsReconnectTimer) {
     window.clearTimeout(state.workspaceWsReconnectTimer);
     state.workspaceWsReconnectTimer = null;
@@ -1800,22 +2150,47 @@ function disconnectWorkspaceWebSocket() {
     window.clearInterval(state.workspaceWsPingTimer);
     state.workspaceWsPingTimer = null;
   }
+  if (resetBackoff) {
+    state.workspaceWsReconnectAttempt = 0;
+  }
   if (state.workspaceWs) {
+    const oldWs = state.workspaceWs;
+    state.workspaceWs = null;
     try {
-      state.workspaceWs.onclose = null;
-      state.workspaceWs.close();
+      oldWs.close();
     } catch {
       // Ignore close error
     }
-    state.workspaceWs = null;
   }
   state.workspaceWsStatus = 'disconnected';
   renderHeaderAndRail();
 }
 
+async function verifySessionBeforeWsReconnect() {
+  try {
+    const resp = await fetch(`${window.location.origin}/api/auth/status`, {
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+    });
+    if (resp.status === 401) {
+      return false;
+    }
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && data.authenticated === false) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    // Transient network error while server restarts; allow bounded backoff retry
+    return true;
+  }
+}
+
 function connectWorkspaceWebSocket() {
   if (!state.auth.authenticated) return;
-  disconnectWorkspaceWebSocket();
+  disconnectWorkspaceWebSocket(false);
 
   state.workspaceWsStatus = 'connecting';
   renderHeaderAndRail();
@@ -1823,10 +2198,13 @@ function connectWorkspaceWebSocket() {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${window.location.host}/ws/workspace`);
   state.workspaceWs = ws;
+  let wasOpened = false;
 
   ws.addEventListener('open', () => {
     if (state.workspaceWs !== ws) return;
+    wasOpened = true;
     state.workspaceWsStatus = 'connected';
+    state.workspaceWsReconnectAttempt = 0;
     renderHeaderAndRail();
     state.workspaceWsPingTimer = window.setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -1846,21 +2224,56 @@ function connectWorkspaceWebSocket() {
     handleWorkspaceRealtimeEvent(msg);
   });
 
-  ws.addEventListener('close', () => {
+  ws.addEventListener('close', async (closeEvent) => {
     if (state.workspaceWs !== ws) return;
+    state.workspaceWs = null;
     state.workspaceWsStatus = 'disconnected';
     if (state.workspaceWsPingTimer) {
       window.clearInterval(state.workspaceWsPingTimer);
       state.workspaceWsPingTimer = null;
     }
     renderHeaderAndRail();
-    if (state.auth.authenticated) {
-      state.workspaceWsReconnectTimer = window.setTimeout(() => {
-        if (state.auth.authenticated && state.workspaceWsStatus === 'disconnected') {
-          connectWorkspaceWebSocket();
-        }
-      }, 3000);
+
+    if (!state.auth.authenticated) {
+      state.workspaceWsReconnectAttempt = 0;
+      return;
     }
+
+    // Stop retrying immediately if server closed for auth/policy or upgrade failed due to 401
+    if (closeEvent.code === 4401 || closeEvent.code === 1008) {
+      state.auth.authenticated = false;
+      state.workspaceWsReconnectAttempt = 0;
+      renderHeaderAndRail();
+      openAuthDialog();
+      return;
+    }
+
+    if (!wasOpened) {
+      const stillAuthenticated = await verifySessionBeforeWsReconnect();
+      if (!stillAuthenticated) {
+        state.auth.authenticated = false;
+        state.workspaceWsReconnectAttempt = 0;
+        renderHeaderAndRail();
+        openAuthDialog();
+        return;
+      }
+    }
+
+    if (!state.auth.authenticated || state.workspaceWs !== null) return;
+
+    // Bounded exponential backoff: 1s -> 2s -> 4s -> 8s -> max 15s
+    const delayMs = Math.min(
+      WORKSPACE_WS_MAX_BACKOFF_MS,
+      1000 * 2 ** state.workspaceWsReconnectAttempt,
+    );
+    state.workspaceWsReconnectAttempt = Math.min(state.workspaceWsReconnectAttempt + 1, 5);
+
+    state.workspaceWsReconnectTimer = window.setTimeout(() => {
+      state.workspaceWsReconnectTimer = null;
+      if (state.auth.authenticated && state.workspaceWsStatus === 'disconnected') {
+        connectWorkspaceWebSocket();
+      }
+    }, delayMs);
   });
 }
 
@@ -1893,9 +2306,35 @@ function handleWorkspaceRealtimeEvent(ev) {
       break;
     }
     case 'channel_created':
+    case 'channel_updated':
       loadChannels();
       break;
-    case 'message_created':
+    case 'message_created': {
+      loadMessages();
+      if (state.activeThreadRootId) {
+        loadThreadReplies(state.activeThreadRootId);
+      }
+      const msg = ev.message || {};
+      const me = currentUser();
+      const fromSelf = Boolean(me && (msg.author_id === me.id || msg.author === me.email));
+      if (!fromSelf && msg.body) {
+        const sender = resolveUserName(msg.author_id || msg.author);
+        const channelName = ev.channel || msg.channel || 'general';
+        maybeSendDesktopNotification(
+          state.lang === 'zh'
+            ? `Workdeck · ${sender} (${channelName})`
+            : `Workdeck · ${sender} in ${channelName}`,
+          msg.body,
+          `workdeck-msg-${msg.id || Date.now()}`,
+          () => {
+            state.selectedChannelKey = normalizeChannelSlug(channelName);
+            switchView('messenger');
+            loadMessages();
+          },
+        );
+      }
+      break;
+    }
     case 'message_updated':
     case 'reaction_updated':
       loadMessages();
@@ -1915,9 +2354,30 @@ function handleWorkspaceRealtimeEvent(ev) {
     case 'calendar_updated':
       loadCalendarEvents();
       break;
-    case 'consent_updated':
+    case 'consent_updated': {
       Promise.all([loadConsents(), loadSops(), loadAudit(), loadSummary()]);
+      if (ev.action === 'requested') {
+        const prompt = ev.outcome && ev.outcome.prompt;
+        const actionName = (prompt && prompt.action) || ev.panel_id || 'L2 action';
+        const summary =
+          (prompt && prompt.summary) ||
+          (state.lang === 'zh'
+            ? '需要人工审核并签发一次性 Ed25519 授权票据'
+            : 'Human consent required to mint a single-use Ed25519 ticket');
+        maybeSendDesktopNotification(
+          state.lang === 'zh'
+            ? `Workdeck L2 签批请求 · ${actionName}`
+            : `Workdeck L2 Consent Required · ${actionName}`,
+          summary,
+          `workdeck-consent-${(prompt && (prompt.requestId || prompt.request_id)) || Date.now()}`,
+          () => {
+            selectApprovalTab('cordon');
+            switchView('approvals');
+          },
+        );
+      }
       break;
+    }
     default:
       break;
   }
@@ -2080,6 +2540,7 @@ function initSearchDialog() {
 
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && state.searchHits.length > 0) {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       jumpToSearchHit(state.searchHits[0]);
     }
@@ -2494,6 +2955,13 @@ function renderMessageArticle(msg, isThreadReply = false) {
     );
   }
 
+  const bodyEl = el('p', { className: 'message-body' });
+  if (msg.deleted) {
+    bodyEl.textContent = t('messenger.deletedMsg');
+  } else {
+    renderFormattedText(bodyEl, msg.body || '');
+  }
+
   return el(
     'article',
     { className: `message-item${msg.deleted ? ' is-deleted' : ''}` },
@@ -2509,10 +2977,7 @@ function renderMessageArticle(msg, isThreadReply = false) {
       ),
       actionBtns.length > 0 ? el('div', { className: 'btn-group' }, actionBtns) : null,
     ),
-    el('p', {
-      className: 'message-body',
-      text: msg.deleted ? t('messenger.deletedMsg') : msg.body || '',
-    }),
+    bodyEl,
     attachmentsNode,
     !msg.deleted && msg.card ? renderInteractiveCard(msg.card) : null,
     !msg.deleted
@@ -2568,9 +3033,15 @@ function renderThreadDrawer() {
 
   const preview = byId('thread-root-preview');
   if (rootMsg) {
+    const rootBodyEl = el('p', { className: 'message-body' });
+    if (rootMsg.deleted) {
+      rootBodyEl.textContent = t('messenger.deletedMsg');
+    } else {
+      renderFormattedText(rootBodyEl, rootMsg.body || '');
+    }
     preview.replaceChildren(
       el('strong', { text: resolveUserName(rootMsg.author_id || rootMsg.author) }),
-      el('p', { className: 'message-body', text: rootMsg.deleted ? t('messenger.deletedMsg') : rootMsg.body }),
+      rootBodyEl,
     );
   } else {
     preview.replaceChildren(el('span', { className: 'muted-text', text: '—' }));
@@ -2587,6 +3058,13 @@ function renderThreadDrawer() {
   } else {
     list.replaceChildren(...state.threadReplies.map((r) => renderMessageArticle(r, true)));
   }
+}
+
+function canEditChannel(ch) {
+  if (!ch || ch.kind === 'direct') return false;
+  if (isAdminOrOwner()) return true;
+  const me = currentUser();
+  return Boolean(me && (ch.created_by === me.id || ch.created_by === me.email));
 }
 
 function renderMessengerView() {
@@ -2609,6 +3087,7 @@ function renderMessengerView() {
             state.selectedChannelKey = slug;
             state.activeThreadRootId = null;
             byId('thread-drawer').hidden = true;
+            byId('edit-channel-form').hidden = true;
             renderMessengerView();
           },
         },
@@ -2649,6 +3128,12 @@ function renderMessengerView() {
     : `# ${state.selectedChannelKey}`;
   byId('active-channel-topic').textContent = (activeCh && activeCh.topic) || '';
   byId('active-channel-kind-pill').textContent = (activeCh && activeCh.kind) || 'public';
+
+  const editable = canEditChannel(activeCh);
+  byId('edit-channel-btn').hidden = !editable;
+  if (!editable) {
+    byId('edit-channel-form').hidden = true;
+  }
 
   const filtered = state.messages.filter(
     (m) => normalizeChannelSlug(m.channel) === state.selectedChannelKey,
@@ -2770,6 +3255,54 @@ function initMessengerHandlers() {
     }
   });
 
+  byId('edit-channel-btn').addEventListener('click', () => {
+    const activeCh = getActiveChannelObj();
+    if (!canEditChannel(activeCh)) return;
+    const form = byId('edit-channel-form');
+    const opening = form.hidden;
+    form.hidden = !opening;
+    if (opening) {
+      byId('edit-channel-name').value = String(activeCh.name || activeCh.id).replace(/^#+/, '');
+      byId('edit-channel-topic').value = activeCh.topic || '';
+      byId('edit-channel-name').focus();
+    }
+  });
+
+  byId('cancel-edit-channel-btn').addEventListener('click', () => {
+    byId('edit-channel-form').hidden = true;
+  });
+
+  byId('edit-channel-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const activeCh = getActiveChannelObj();
+    if (!canEditChannel(activeCh)) return;
+    const name = byId('edit-channel-name').value.trim();
+    const topic = byId('edit-channel-topic').value.trim();
+    if (!name) return;
+    try {
+      const res = await apiRequest(`/api/channels/${encodeURIComponent(activeCh.id)}`, {
+        method: 'PATCH',
+        body: { name, topic },
+      });
+      byId('edit-channel-form').hidden = true;
+      await loadChannels();
+      if (res && res.channel && res.channel.id) {
+        state.selectedChannelKey = normalizeChannelSlug(res.channel.id);
+      }
+      renderMessengerView();
+      showToast(t('messenger.channelUpdated'), 'ok');
+    } catch (err) {
+      showToast(`Update channel failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('composer-body').addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      byId('message-composer-form').requestSubmit();
+    }
+  });
+
   byId('composer-body').addEventListener('input', () => {
     const now = Date.now();
     if (
@@ -2818,6 +3351,13 @@ function initMessengerHandlers() {
   byId('close-thread-btn').addEventListener('click', () => {
     state.activeThreadRootId = null;
     byId('thread-drawer').hidden = true;
+  });
+
+  byId('thread-reply-input').addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      byId('thread-reply-form').requestSubmit();
+    }
   });
 
   byId('thread-reply-form').addEventListener('submit', async (e) => {
@@ -3493,15 +4033,23 @@ function renderTasksView() {
           metaChips.push(el('span', { className: 'badge-neutral', text: lbl }));
         }
 
-        return el(
+        const cardEl = el(
           'article',
           {
-            className: `task-card${state.highlightedTaskId === tk.id ? ' is-highlighted' : ''}`,
+            className: `kanban-card task-card${state.highlightedTaskId === tk.id ? ' is-highlighted' : ''}`,
+            draggable: 'true',
+            dataset: { taskId: tk.id, taskStatus: tk.status },
+            title: t('tasks.dragHint'),
           },
           el(
             'div',
             { className: 'task-card-top' },
-            el('span', { className: 'task-card-title', text: tk.title }),
+            el(
+              'div',
+              { className: 'title-row' },
+              el('span', { className: 'kanban-drag-grip', 'aria-hidden': 'true', text: '⋮⋮' }),
+              el('span', { className: 'task-card-title', text: tk.title }),
+            ),
             renderTaskPriorityPill(tk.priority),
           ),
           tk.description ? el('p', { className: 'muted-text', text: tk.description }) : null,
@@ -3518,18 +4066,45 @@ function renderTasksView() {
             }),
           ),
         );
+
+        cardEl.addEventListener('dragstart', (event) => {
+          state.draggingTaskId = tk.id;
+          cardEl.classList.add('is-dragging');
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', tk.id);
+          }
+        });
+
+        cardEl.addEventListener('dragend', () => {
+          state.draggingTaskId = null;
+          cardEl.classList.remove('is-dragging');
+          for (const dropCol of document.querySelectorAll('.kanban-column.drop-target-active')) {
+            dropCol.classList.remove('drop-target-active');
+          }
+        });
+
+        return cardEl;
       }),
     );
   }
 }
 
 async function moveTaskStatus(taskId, status) {
+  const existing = state.tasks.find((item) => item.id === taskId);
   try {
     await apiRequest(`/api/tasks/${encodeURIComponent(taskId)}`, {
       method: 'PATCH',
       body: { status },
     });
     await loadTasks();
+    if (existing) {
+      announceToScreenReader(
+        state.lang === 'zh'
+          ? `已将任务「${existing.title}」移动至 ${status}`
+          : `Moved task "${existing.title}" to ${status}.`,
+      );
+    }
   } catch (err) {
     showToast(`Failed to update task: ${err.message}`, 'danger');
   }
@@ -3547,6 +4122,40 @@ async function deleteTask(taskId) {
 
 function initTasksHandlers() {
   byId('tasks-refresh-btn').addEventListener('click', loadTasks);
+
+  for (const colEl of document.querySelectorAll('.kanban-column')) {
+    colEl.addEventListener('dragover', (event) => {
+      const hasTask =
+        Boolean(state.draggingTaskId) ||
+        Boolean(event.dataTransfer && event.dataTransfer.types.includes('text/plain'));
+      if (!hasTask) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      colEl.classList.add('drop-target-active');
+    });
+
+    colEl.addEventListener('dragleave', (event) => {
+      if (!colEl.contains(event.relatedTarget)) {
+        colEl.classList.remove('drop-target-active');
+      }
+    });
+
+    colEl.addEventListener('drop', (event) => {
+      event.preventDefault();
+      for (const dropCol of document.querySelectorAll('.kanban-column.drop-target-active')) {
+        dropCol.classList.remove('drop-target-active');
+      }
+      const droppedId =
+        (event.dataTransfer && event.dataTransfer.getData('text/plain')) || state.draggingTaskId;
+      const targetStatus = colEl.dataset.colStatus;
+      state.draggingTaskId = null;
+      if (!droppedId || !KANBAN_COLUMNS.includes(targetStatus)) return;
+      const task = state.tasks.find((item) => item.id === droppedId);
+      if (task && task.status !== targetStatus) {
+        moveTaskStatus(droppedId, targetStatus);
+      }
+    });
+  }
   byId('task-filter-priority').addEventListener('change', (e) => {
     state.taskFilterPriority = e.target.value;
     renderTasksView();
@@ -4053,6 +4662,103 @@ function renderCalendarView() {
       const myRsvp = me
         ? attendees.find((a) => a.user_id === me.id || a.user_id === me.email)
         : null;
+      const canReschedule = Boolean(
+        me && (isAdminOrOwner() || ev.organizer_id === me.id || ev.organizer_id === me.email),
+      );
+      const isEditing = canReschedule && state.editingEventId === ev.id;
+
+      let rescheduleForm = null;
+      if (isEditing) {
+        const titleInput = el('input', {
+          type: 'text',
+          id: `resched-title-${ev.id}`,
+          value: ev.title || '',
+          required: true,
+          autocomplete: 'off',
+        });
+        const startInput = el('input', {
+          type: 'datetime-local',
+          id: `resched-start-${ev.id}`,
+          value: toDatetimeLocalValue(new Date(ev.start_at)),
+          required: true,
+        });
+        const endInput = el('input', {
+          type: 'datetime-local',
+          id: `resched-end-${ev.id}`,
+          value: toDatetimeLocalValue(new Date(ev.end_at)),
+          required: true,
+        });
+        const roomSel = el(
+          'select',
+          { id: `resched-room-${ev.id}` },
+          el('option', { value: '', selected: !ev.room_panel_id, text: t('calendar.noRoomPanel') }),
+          ...state.panels.map((p) =>
+            el('option', {
+              value: p.panel_id,
+              selected: p.panel_id === ev.room_panel_id,
+              text: `${p.room_name || p.panel_id} (${p.panel_id})`,
+            }),
+          ),
+        );
+
+        rescheduleForm = el(
+          'form',
+          {
+            className: 'event-reschedule-form',
+            onSubmit: async (e) => {
+              e.preventDefault();
+              await rescheduleCalendarEvent(ev.id, {
+                title: titleInput.value.trim(),
+                startVal: startInput.value,
+                endVal: endInput.value,
+                roomPanelId: roomSel.value || null,
+              });
+            },
+          },
+          el(
+            'div',
+            { className: 'field' },
+            el('label', { for: titleInput.id, text: t('calendar.eventTitle') }),
+            titleInput,
+          ),
+          el(
+            'div',
+            { className: 'form-row-2' },
+            el(
+              'div',
+              { className: 'field' },
+              el('label', { for: startInput.id, text: t('calendar.startTime') }),
+              startInput,
+            ),
+            el(
+              'div',
+              { className: 'field' },
+              el('label', { for: endInput.id, text: t('calendar.endTime') }),
+              endInput,
+            ),
+          ),
+          el(
+            'div',
+            { className: 'field' },
+            el('label', { for: roomSel.id, text: t('calendar.roomPanel') }),
+            roomSel,
+          ),
+          el(
+            'div',
+            { className: 'btn-group' },
+            el('button', { type: 'submit', className: 'btn btn-primary btn-xs', text: t('calendar.saveReschedule') }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              text: t('common.cancel'),
+              onClick: () => {
+                state.editingEventId = null;
+                renderCalendarView();
+              },
+            }),
+          ),
+        );
+      }
 
       return el(
         'article',
@@ -4097,6 +4803,7 @@ function renderCalendarView() {
             });
           }),
         ),
+        rescheduleForm,
         el(
           'div',
           { className: 'event-rsvp-row' },
@@ -4137,6 +4844,18 @@ function renderCalendarView() {
               text: `📺 ${t('calendar.castToPanel')}`,
               onClick: () => castMeetingToPanel(ev.room_panel_id),
             }),
+            canReschedule
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-xs',
+                  text: `🗓 ${t('calendar.rescheduleBtn')}`,
+                  onClick: () => {
+                    state.editingEventId = isEditing ? null : ev.id;
+                    setBanner('calendar-conflict-banner', '');
+                    renderCalendarView();
+                  },
+                })
+              : null,
             el('button', {
               type: 'button',
               className: 'btn btn-danger-outline btn-xs',
@@ -4148,6 +4867,49 @@ function renderCalendarView() {
       );
     }),
   );
+}
+
+async function rescheduleCalendarEvent(id, { title, startVal, endVal, roomPanelId }) {
+  setBanner('calendar-conflict-banner', '');
+  if (!title || !startVal || !endVal) return;
+
+  const startDate = new Date(startVal);
+  const endDate = new Date(endVal);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate <= startDate) {
+    setBanner('calendar-conflict-banner', `✕ ${t('calendar.invalidRange')}`, 'danger');
+    showToast(t('calendar.invalidRange'), 'danger');
+    return;
+  }
+
+  try {
+    await apiRequest(`/api/calendar/events/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: {
+        title,
+        start_at: startDate.toISOString(),
+        end_at: endDate.toISOString(),
+        room_panel_id: roomPanelId,
+      },
+    });
+    state.editingEventId = null;
+    await loadCalendarEvents();
+    showToast(t('calendar.rescheduled'), 'ok');
+  } catch (err) {
+    if (err.status === 409) {
+      setBanner(
+        'calendar-conflict-banner',
+        state.lang === 'zh'
+          ? `✕ 会议室时段冲突 (409 Conflict): ${err.message}`
+          : `✕ Room Booking Conflict (409 Conflict): ${err.message}`,
+        'danger',
+      );
+      const banner = byId('calendar-conflict-banner');
+      if (banner) banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else {
+      setBanner('calendar-conflict-banner', `✕ ${err.message}`, 'danger');
+    }
+    showToast(err.message, 'danger');
+  }
 }
 
 async function rsvpCalendarEvent(id, status) {
@@ -6454,6 +7216,13 @@ function exportAuditJsonl() {
 }
 
 function initCopilotAndSopsHandlers() {
+  byId('copilot-input').addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      byId('copilot-form').requestSubmit();
+    }
+  });
+
   byId('copilot-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = byId('copilot-input');
@@ -6818,6 +7587,7 @@ async function onAuthenticatedRefresh() {
 function bootstrap() {
   initThemeSwitcher();
   initLanguageToggle();
+  initDesktopNotifications();
   initNavigation();
   initAuthHandlers();
   initSearchDialog();
@@ -6860,6 +7630,7 @@ function bootstrap() {
 
   applyI18n();
   redrawPanelCanvas();
+  loadServerVersion();
   onAuthenticatedRefresh();
 }
 
