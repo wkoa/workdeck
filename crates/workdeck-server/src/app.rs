@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -29,11 +30,11 @@ use uuid::Uuid;
 use weir_manifest::{SemVer, SignedReleaseManifest};
 use workdeck_core::{
     parse_panel_semver, ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput, AttachmentRef,
-    BlobMetadata, ChannelKind, CreateCalendarEventInput, CreateTaskInput, PanelInvokeOutcome,
-    PersistedWorkspaceSnapshot, PostMessageInput, PublicUserView, RsvpStatus, SubmitApprovalInput,
-    TaskFilter, TaskPriority, TaskStatus, TaskUpdate, UserRole, WorkdeckConfig, WorkdeckError,
-    WorkdeckState, DEFAULT_OPS_CHANNEL, DEMO_ANDROID_ARCH, DEMO_ANDROID_CHANNEL,
-    DEMO_ANDROID_PACKAGE,
+    BlobMetadata, CalendarEventUpdate, ChannelKind, CreateCalendarEventInput, CreateTaskInput,
+    PanelInvokeOutcome, PersistedWorkspaceSnapshot, PostMessageInput, PublicUserView, RsvpStatus,
+    SubmitApprovalInput, TaskFilter, TaskPriority, TaskStatus, TaskUpdate, UserRole,
+    WorkdeckConfig, WorkdeckError, WorkdeckState, DEFAULT_OPS_CHANNEL, DEMO_ANDROID_ARCH,
+    DEMO_ANDROID_CHANNEL, DEMO_ANDROID_PACKAGE, WIRE_PROTOCOL_VERSION,
 };
 use workdeck_storage::{
     content_disposition_for, normalize_content_type, search_documents, AtomicJsonStore, BlobStore,
@@ -43,8 +44,9 @@ use workdeck_storage::{
 use workgraph_schema::{Document, DocumentPatch, EntityRef, SchemaError};
 
 use crate::auth::{
-    build_clear_session_cookie, build_session_set_cookie, ensure_demo_password_hashes,
-    extract_session_cookie, resolve_auth, AuthenticatedUser, SESSION_TTL_SECS,
+    auth_rate_limit_key, build_clear_session_cookie, build_session_set_cookie,
+    ensure_demo_password_hashes, extract_session_cookie, resolve_auth, AuthRateLimiter,
+    AuthenticatedUser, SESSION_TTL_SECS,
 };
 use crate::mcp::build_mcp_server;
 use crate::realtime::{
@@ -58,23 +60,11 @@ const MAX_FILE_UPLOAD_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_SEARCH_LIMIT: usize = 25;
 const MAX_SEARCH_LIMIT: usize = 100;
 
-const FALLBACK_INDEX_HTML: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>Workdeck Control Plane</title>
-</head>
-<body>
-  <main>
-    <h1>Workdeck Server Running</h1>
-    <p>Web console assets directory was not found. Start with <code>--web-dir web</code> or query <code>/api/health</code>.</p>
-  </main>
-  <script nonce="{{CSP_NONCE}}"></script>
-</body>
-</html>
-"#;
+const EMBEDDED_INDEX_HTML: &str = include_str!("../../../web/index.html");
+const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!("../../../web/styles.css");
+const EMBEDDED_APP_JS: &[u8] = include_bytes!("../../../web/app.js");
+const EMBEDDED_MANIFEST_WEBMANIFEST: &[u8] = include_bytes!("../../../web/manifest.webmanifest");
+const EMBEDDED_ICON_SVG: &[u8] = include_bytes!("../../../web/icon.svg");
 
 /// Configuration for running `workdeck-server`.
 #[derive(Debug, Clone)]
@@ -122,12 +112,16 @@ pub struct ServerState {
     pub blobs: Arc<BlobStore>,
     /// Tamper-proof HMAC-SHA256 session cookie authority.
     pub sessions: Arc<SessionAuthority>,
-    /// Static web asset directory.
+    /// Sliding-window rate limiter guarding authentication endpoints.
+    pub auth_rate_limiter: Arc<AuthRateLimiter>,
+    /// Static web asset directory (checked before `<exe_dir>/web` and compiled-in assets).
     pub web_dir: PathBuf,
     /// Explicitly configured allowed `Origin` header values for browser WebSockets.
     pub allowed_origins: Vec<String>,
     /// Bound port used for strict loopback CSWSH `Origin` validation (when known).
     pub bound_port: Option<u16>,
+    /// Monotonic server startup timestamp for `/api/version` uptime reporting.
+    pub started_at: Instant,
 }
 
 impl ServerState {
@@ -187,12 +181,14 @@ impl ServerState {
             snapshot_store,
             blobs,
             sessions,
+            auth_rate_limiter: Arc::new(AuthRateLimiter::default()),
             web_dir: config.web_dir.clone(),
             allowed_origins: config.allowed_origins.clone(),
             bound_port: bound_port.or_else(|| {
                 let p = config.bind_addr.port();
                 (p != 0).then_some(p)
             }),
+            started_at: Instant::now(),
         })
     }
 
@@ -221,13 +217,17 @@ pub fn build_router(state: ServerState) -> Router {
         .layer(DefaultBodyLimit::max(MAX_FILE_UPLOAD_BODY_BYTES));
 
     Router::new()
-        // Static Web Console assets (CSP nonce on HTML)
+        // Static Web Console assets (CSP nonce on HTML; disk -> <exe_dir>/web -> embedded)
         .route("/", get(serve_index))
         .route("/index.html", get(serve_index))
         .route("/styles.css", get(serve_styles))
         .route("/app.js", get(serve_app_js))
-        // Health & Authentication
+        .route("/manifest.webmanifest", get(serve_manifest))
+        .route("/icon.svg", get(serve_icon_svg))
+        .route("/favicon.ico", get(serve_favicon))
+        // Health, Version & Authentication
         .route("/api/health", get(api_health))
+        .route("/api/version", get(api_version))
         .route("/api/auth/status", get(api_auth_status))
         .route("/api/auth/setup", post(api_auth_setup))
         .route("/api/auth/login", post(api_auth_login))
@@ -259,6 +259,7 @@ pub fn build_router(state: ServerState) -> Router {
             get(api_list_channels).post(api_create_channel),
         )
         .route("/api/channels/dm", post(api_create_or_get_dm))
+        .route("/api/channels/{id}", patch(api_update_channel))
         .route(
             "/api/messages",
             get(api_list_messages).post(api_post_message),
@@ -315,7 +316,7 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route(
             "/api/calendar/events/{id}",
-            delete(api_delete_calendar_event),
+            patch(api_update_calendar_event).delete(api_delete_calendar_event),
         )
         // AI Copilot & External MCP Gateway
         .route("/api/copilot/chat", post(api_copilot_chat))
@@ -413,11 +414,89 @@ fn generate_csp_nonce() -> String {
     BASE64.encode(raw)
 }
 
+fn exe_web_asset_path(filename: &str) -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("web").join(filename)))
+}
+
+async fn resolve_web_asset_source(state: &ServerState) -> &'static str {
+    let primary = state.web_dir.join("index.html");
+    if tokio::fs::metadata(&primary)
+        .await
+        .is_ok_and(|m| m.is_file())
+    {
+        return "disk";
+    }
+    if let Some(exe_path) = exe_web_asset_path("index.html") {
+        if tokio::fs::metadata(&exe_path)
+            .await
+            .is_ok_and(|m| m.is_file())
+        {
+            return "disk";
+        }
+    }
+    "embedded"
+}
+
+async fn resolve_index_template(state: &ServerState) -> String {
+    if let Ok(content) = tokio::fs::read_to_string(state.web_dir.join("index.html")).await {
+        return content;
+    }
+    if let Some(exe_path) = exe_web_asset_path("index.html") {
+        if let Ok(content) = tokio::fs::read_to_string(exe_path).await {
+            return content;
+        }
+    }
+    EMBEDDED_INDEX_HTML.to_string()
+}
+
+async fn resolve_static_bytes(
+    state: &ServerState,
+    filename: &str,
+    embedded: &'static [u8],
+) -> Vec<u8> {
+    if let Ok(bytes) = tokio::fs::read(state.web_dir.join(filename)).await {
+        return bytes;
+    }
+    if let Some(exe_path) = exe_web_asset_path(filename) {
+        if let Ok(bytes) = tokio::fs::read(exe_path).await {
+            return bytes;
+        }
+    }
+    embedded.to_vec()
+}
+
+fn compute_asset_etag(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let prefix = hex::encode(&digest[..12]);
+    format!("\"{prefix}\"")
+}
+
+fn strip_weak_etag_prefix(tag: &str) -> &str {
+    let trimmed = tag.trim();
+    trimmed.strip_prefix("W/").unwrap_or(trimmed).trim()
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let target = strip_weak_etag_prefix(etag);
+    for raw in headers.get_all(header::IF_NONE_MATCH) {
+        let Ok(value) = raw.to_str() else {
+            continue;
+        };
+        for candidate in value.split(',') {
+            let trimmed = candidate.trim();
+            if trimmed == "*" || strip_weak_etag_prefix(trimmed) == target {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 async fn serve_index(State(state): State<ServerState>) -> Response {
     let nonce = generate_csp_nonce();
-    let template = tokio::fs::read_to_string(state.web_dir.join("index.html"))
-        .await
-        .unwrap_or_else(|_| FALLBACK_INDEX_HTML.to_string());
+    let template = resolve_index_template(&state).await;
     let rendered = template.replace("{{CSP_NONCE}}", &nonce);
 
     let csp = format!(
@@ -437,32 +516,90 @@ async fn serve_index(State(state): State<ServerState>) -> Response {
     resp
 }
 
-async fn serve_styles(State(state): State<ServerState>) -> Response {
-    serve_static_file(&state.web_dir.join("styles.css"), "text/css; charset=utf-8").await
-}
-
-async fn serve_app_js(State(state): State<ServerState>) -> Response {
-    serve_static_file(
-        &state.web_dir.join("app.js"),
-        "application/javascript; charset=utf-8",
+async fn serve_styles(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "styles.css",
+        "text/css; charset=utf-8",
+        EMBEDDED_STYLES_CSS,
     )
     .await
 }
 
-async fn serve_static_file(path: &std::path::Path, content_type: &'static str) -> Response {
-    match tokio::fs::read(path).await {
-        Ok(bytes) => {
-            let mut resp = (StatusCode::OK, bytes).into_response();
-            resp.headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-            resp
+async fn serve_app_js(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "app.js",
+        "application/javascript; charset=utf-8",
+        EMBEDDED_APP_JS,
+    )
+    .await
+}
+
+async fn serve_manifest(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "manifest.webmanifest",
+        "application/manifest+json; charset=utf-8",
+        EMBEDDED_MANIFEST_WEBMANIFEST,
+    )
+    .await
+}
+
+async fn serve_icon_svg(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "icon.svg",
+        "image/svg+xml; charset=utf-8",
+        EMBEDDED_ICON_SVG,
+    )
+    .await
+}
+
+async fn serve_favicon(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "icon.svg",
+        "image/svg+xml; charset=utf-8",
+        EMBEDDED_ICON_SVG,
+    )
+    .await
+}
+
+async fn serve_static_asset(
+    state: &ServerState,
+    req_headers: &HeaderMap,
+    filename: &str,
+    content_type: &'static str,
+    embedded: &'static [u8],
+) -> Response {
+    let bytes = resolve_static_bytes(state, filename, embedded).await;
+    let etag = compute_asset_etag(&bytes);
+    let cache_control = HeaderValue::from_static("public, max-age=300");
+
+    if if_none_match_matches(req_headers, &etag) {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, cache_control);
+        if let Ok(val) = HeaderValue::from_str(&etag) {
+            resp.headers_mut().insert(header::ETAG, val);
         }
-        Err(_) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "static asset not found" })),
-        )
-            .into_response(),
+        return resp;
     }
+
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CACHE_CONTROL, cache_control);
+    if let Ok(val) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, val);
+    }
+    resp
 }
 
 // ---------------------------------------------------------------------------
@@ -633,8 +770,34 @@ fn attach_session_cookie_response(
     resp
 }
 
+fn check_auth_rate_limit(
+    state: &ServerState,
+    headers: &HeaderMap,
+    route_bucket: &str,
+) -> Result<(), Response> {
+    let key = auth_rate_limit_key(headers, route_bucket);
+    if let Err(retry_after_secs) = state.auth_rate_limiter.check(&key) {
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": "rate_limited",
+                "message": "Too many authentication attempts. Please retry later.",
+                "retry_after_secs": retry_after_secs,
+            })),
+        )
+            .into_response();
+        if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, val);
+        }
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return Err(resp);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
-// Health & Authentication Endpoints
+// Health, Version & Authentication Endpoints
 // ---------------------------------------------------------------------------
 
 async fn api_health(State(state): State<ServerState>) -> impl IntoResponse {
@@ -645,6 +808,23 @@ async fn api_health(State(state): State<ServerState>) -> impl IntoResponse {
         "demo": state.core.is_demo(),
         "timestamp": Utc::now(),
     }))
+}
+
+async fn api_version(State(state): State<ServerState>) -> Response {
+    let web_asset_source = resolve_web_asset_source(&state).await;
+    let mut resp = Json(json!({
+        "name": "workdeck-server",
+        "version": env!("CARGO_PKG_VERSION"),
+        "wire_protocol_version": WIRE_PROTOCOL_VERSION,
+        "demo": state.core.is_demo(),
+        "persistent": state.snapshot_store.is_some(),
+        "web_asset_source": web_asset_source,
+        "uptime_secs": state.started_at.elapsed().as_secs(),
+    }))
+    .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 async fn api_auth_status(State(state): State<ServerState>, headers: HeaderMap) -> Response {
@@ -698,6 +878,10 @@ async fn api_auth_setup(
     headers: HeaderMap,
     Json(req): Json<AuthSetupRequest>,
 ) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "auth_setup") {
+        return resp;
+    }
+
     match state.core.is_initialized() {
         Ok(true) => {
             return api_error(
@@ -757,6 +941,10 @@ async fn api_auth_login(
     headers: HeaderMap,
     Json(req): Json<AuthLoginRequest>,
 ) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "auth_login") {
+        return resp;
+    }
+
     let email_trimmed = req.email.trim();
     if email_trimmed.is_empty() || req.password.is_empty() {
         return api_error(
@@ -816,6 +1004,10 @@ async fn api_auth_register(
     headers: HeaderMap,
     Json(req): Json<AuthRegisterRequest>,
 ) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "auth_register") {
+        return resp;
+    }
+
     let code_trimmed = req.invite_code.trim();
     if code_trimmed.is_empty() {
         return api_error(
@@ -1337,6 +1529,52 @@ async fn api_create_or_get_dm(
         Ok(channel) => {
             if let Err(err) = state.persist_snapshot() {
                 return map_workdeck_error(err);
+            }
+            Json(json!({ "channel": channel })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateChannelRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    topic: Option<String>,
+}
+
+async fn api_update_channel(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateChannelRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state.core.update_channel(
+        &id,
+        &auth.user.id,
+        auth.is_admin_or_owner(),
+        req.name,
+        req.topic,
+    ) {
+        Ok(channel) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            if channel.kind == ChannelKind::Public {
+                state.realtime.broadcast_event(&json!({
+                    "type": "channel_updated",
+                    "channel_id": channel.id,
+                    "channel": channel,
+                }));
             }
             Json(json!({ "channel": channel })).into_response()
         }
@@ -2604,6 +2842,62 @@ async fn api_rsvp_calendar_event(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct UpdateCalendarEventRequest {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    start_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    end_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    room_panel_id: Option<Option<String>>,
+}
+
+async fn api_update_calendar_event(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateCalendarEventRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let update = CalendarEventUpdate {
+        title: req.title,
+        description: req.description,
+        start_at: req.start_at,
+        end_at: req.end_at,
+        room_panel_id: req.room_panel_id,
+    };
+
+    match state
+        .core
+        .update_calendar_event(&id, &auth.user.id, auth.is_admin_or_owner(), update)
+    {
+        Ok(event) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "calendar_updated",
+                "action": "updated",
+                "event_id": event.id,
+                "event": event,
+            }));
+            Json(json!({ "event": event })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
 async fn api_delete_calendar_event(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -3511,5 +3805,42 @@ fn from_hex_digit(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn etag_computation_and_if_none_match_parsing_work() -> Result<(), Box<dyn std::error::Error>> {
+        let etag = compute_asset_etag(b"body { color: inherit; }");
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+        assert_eq!(etag.len(), 26); // 24 hex chars + 2 quotes
+
+        let mut headers = HeaderMap::new();
+        assert!(!if_none_match_matches(&headers, &etag));
+
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag)?);
+        assert!(if_none_match_matches(&headers, &etag));
+
+        // Weak ETag and multi-tag lists match per RFC 9110 weak comparison.
+        headers.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_str(&format!("\"stale\", W/{etag}"))?,
+        );
+        assert!(if_none_match_matches(&headers, &etag));
+
+        // Wildcard matches any asset.
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        assert!(if_none_match_matches(&headers, &etag));
+
+        // Non-matching ETag does not match.
+        headers.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("\"000000000000000000000000\""),
+        );
+        assert!(!if_none_match_matches(&headers, &etag));
+        Ok(())
     }
 }

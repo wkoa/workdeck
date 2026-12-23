@@ -45,6 +45,17 @@ pub struct Channel {
     pub created_at: DateTime<Utc>,
 }
 
+/// Partial update payload for modifying a [`Channel`]'s display name and/or topic.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelUpdate {
+    /// Optional replacement channel display name (normalized to `#slug` for non-DM channels).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional replacement channel topic summary.
+    #[serde(default)]
+    pub topic: Option<String>,
+}
+
 /// Content-addressed attachment reference attached to messages or OA approval requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRef {

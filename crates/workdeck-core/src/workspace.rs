@@ -20,7 +20,8 @@ use crate::approvals::{
     ApprovalTemplate, SubmitApprovalInput, DEFAULT_APPROVALS_CHANNEL,
 };
 use crate::calendar::{
-    generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CreateCalendarEventInput, RsvpStatus,
+    generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CalendarEventUpdate,
+    CreateCalendarEventInput, RsvpStatus,
 };
 use crate::error::WorkdeckError;
 use crate::messenger::{
@@ -1039,6 +1040,108 @@ impl WorkspaceStore {
         };
         self.channels.push(channel.clone());
         Ok(channel)
+    }
+
+    /// Updates an existing [`Channel`]'s display name and/or topic when invoked by the channel
+    /// creator or an administrator/owner.
+    pub fn update_channel(
+        &mut self,
+        channel_id: &str,
+        actor_id: &str,
+        is_admin: bool,
+        name: Option<String>,
+        topic: Option<String>,
+    ) -> Result<Channel, WorkdeckError> {
+        let trimmed_id = channel_id.trim();
+        let lookup_key = normalize_channel_key(trimmed_id);
+        let idx = self
+            .channels
+            .iter()
+            .position(|c| c.id == trimmed_id)
+            .or_else(|| {
+                if lookup_key.is_empty() {
+                    None
+                } else {
+                    self.channels.iter().position(|c| {
+                        normalize_channel_key(&c.id) == lookup_key
+                            || normalize_channel_key(&c.name) == lookup_key
+                    })
+                }
+            })
+            .ok_or_else(|| WorkdeckError::NotFound(format!("channel '{channel_id}' not found")))?;
+
+        let caller_user = self.get_user(actor_id);
+        if !can_modify_channel(
+            &self.channels[idx],
+            actor_id,
+            caller_user.as_ref(),
+            is_admin,
+        ) {
+            return Err(WorkdeckError::Forbidden(
+                "only the channel creator or an administrator can update this channel".into(),
+            ));
+        }
+
+        let kind = self.channels[idx].kind;
+        let old_name = self.channels[idx].name.clone();
+        let old_name_key = normalize_channel_key(&old_name);
+
+        let next_name = match name {
+            Some(raw_name) => {
+                if kind == ChannelKind::Direct {
+                    let trimmed = raw_name.trim();
+                    if trimmed.is_empty() {
+                        return Err(WorkdeckError::InvalidInput(
+                            "channel name must not be empty".into(),
+                        ));
+                    }
+                    trimmed.to_string()
+                } else {
+                    let slug = normalize_channel_key(&raw_name);
+                    if slug.is_empty() {
+                        return Err(WorkdeckError::InvalidInput(
+                            "channel name must not be empty".into(),
+                        ));
+                    }
+                    if self.channels.iter().enumerate().any(|(i, c)| {
+                        i != idx
+                            && c.kind != ChannelKind::Direct
+                            && (normalize_channel_key(&c.id) == slug
+                                || normalize_channel_key(&c.name) == slug)
+                    }) {
+                        return Err(WorkdeckError::Conflict(format!(
+                            "channel '{slug}' already exists"
+                        )));
+                    }
+                    format_channel_display_name(&slug, kind)
+                }
+            }
+            None => old_name.clone(),
+        };
+
+        let next_topic = match topic {
+            Some(raw_topic) => raw_topic.trim().to_string(),
+            None => self.channels[idx].topic.clone(),
+        };
+
+        self.channels[idx].name = next_name.clone();
+        self.channels[idx].topic = next_topic;
+
+        if next_name != old_name {
+            for msg in &mut self.messages {
+                if kind == ChannelKind::Direct {
+                    if msg.channel == old_name {
+                        msg.channel = next_name.clone();
+                    }
+                } else if msg.channel == old_name
+                    || normalize_channel_key(&msg.channel) == old_name_key
+                {
+                    msg.channel = next_name.clone();
+                }
+            }
+        }
+
+        Ok(self.channels[idx].clone())
     }
 
     /// Lists all channels visible to `user_id`: all [`ChannelKind::Public`] channels plus any
@@ -2212,6 +2315,94 @@ impl WorkspaceStore {
         Ok(event.clone())
     }
 
+    /// Updates fields on a scheduled [`CalendarEvent`] when invoked by the event organizer
+    /// or an administrator/owner, re-checking conference room panel overlap against all other
+    /// events (excluding `event_id` itself) and returning [`WorkdeckError::Conflict`] on overlap.
+    pub fn update_calendar_event(
+        &mut self,
+        event_id: &str,
+        actor_id: &str,
+        is_admin: bool,
+        update: CalendarEventUpdate,
+    ) -> Result<CalendarEvent, WorkdeckError> {
+        let caller_user = self.get_user(actor_id);
+        let idx = self
+            .calendar_events
+            .iter()
+            .position(|ev| ev.id == event_id)
+            .ok_or_else(|| {
+                WorkdeckError::NotFound(format!("calendar event '{event_id}' not found"))
+            })?;
+
+        if !can_modify_calendar_event(
+            &self.calendar_events[idx],
+            actor_id,
+            caller_user.as_ref(),
+            is_admin,
+        ) {
+            return Err(WorkdeckError::Forbidden(
+                "only the event organizer or an administrator can update this calendar event"
+                    .into(),
+            ));
+        }
+
+        let next_title = match update.title {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(WorkdeckError::InvalidInput(
+                        "calendar event title must not be empty".into(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => self.calendar_events[idx].title.clone(),
+        };
+
+        let next_description = match update.description {
+            Some(raw) => raw.trim().to_string(),
+            None => self.calendar_events[idx].description.clone(),
+        };
+
+        let next_start = update
+            .start_at
+            .unwrap_or(self.calendar_events[idx].start_at);
+        let next_end = update.end_at.unwrap_or(self.calendar_events[idx].end_at);
+        if next_end <= next_start {
+            return Err(WorkdeckError::InvalidInput(
+                "calendar event end_at must be strictly after start_at".into(),
+            ));
+        }
+
+        let next_room_panel_id = match update.room_panel_id {
+            Some(inner) => inner
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty()),
+            None => self.calendar_events[idx].room_panel_id.clone(),
+        };
+
+        if let Some(ref panel_id) = next_room_panel_id {
+            if let Some(conflict) = self.calendar_events.iter().find(|ev| {
+                ev.id != event_id
+                    && ev.room_panel_id.as_deref() == Some(panel_id.as_str())
+                    && ev.overlaps(next_start, next_end)
+            }) {
+                return Err(WorkdeckError::Conflict(format!(
+                    "conference panel '{panel_id}' is already booked by '{}' ({} to {})",
+                    conflict.title, conflict.start_at, conflict.end_at
+                )));
+            }
+        }
+
+        let event = &mut self.calendar_events[idx];
+        event.title = next_title;
+        event.description = next_description;
+        event.start_at = next_start;
+        event.end_at = next_end;
+        event.room_panel_id = next_room_panel_id;
+        Ok(event.clone())
+    }
+
     /// Cancels and removes a scheduled [`CalendarEvent`], releasing any bound conference room slot.
     pub fn cancel_calendar_event(
         &mut self,
@@ -2324,6 +2515,33 @@ impl WorkspaceStore {
     pub fn calendar_event_count(&self) -> usize {
         self.calendar_events.len()
     }
+}
+
+fn is_actor_match(owner: &str, actor_id: &str, caller_user: Option<&UserAccount>) -> bool {
+    owner == actor_id
+        || caller_user.is_some_and(|u| owner == u.id || owner.eq_ignore_ascii_case(&u.email))
+}
+
+fn can_modify_channel(
+    channel: &Channel,
+    actor_id: &str,
+    caller_user: Option<&UserAccount>,
+    is_admin: bool,
+) -> bool {
+    is_admin
+        || caller_user.is_some_and(|u| u.active && u.role.is_admin_or_owner())
+        || is_actor_match(&channel.created_by, actor_id, caller_user)
+}
+
+fn can_modify_calendar_event(
+    event: &CalendarEvent,
+    actor_id: &str,
+    caller_user: Option<&UserAccount>,
+    is_admin: bool,
+) -> bool {
+    is_admin
+        || caller_user.is_some_and(|u| u.active && u.role.is_admin_or_owner())
+        || is_actor_match(&event.organizer_id, actor_id, caller_user)
 }
 
 fn can_modify_message(

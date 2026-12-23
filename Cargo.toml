@@ -6,9 +6,10 @@ members = [
     "crates/workdeck-server",
     "crates/workdeck-android-core",
 ]
+exclude = ["desktop-tauri/src-tauri"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -61,5 +62,5 @@ telepane-session = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705
 workgraph-schema = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
 
 # Internal workspace crates
-workdeck-storage = { path = "crates/workdeck-storage", version = "0.2.0" }
-workdeck-core = { path = "crates/workdeck-core", version = "0.2.0" }
+workdeck-storage = { path = "crates/workdeck-storage", version = "0.3.0" }
+workdeck-core = { path = "crates/workdeck-core", version = "0.3.0" }

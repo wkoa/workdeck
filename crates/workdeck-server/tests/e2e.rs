@@ -2091,3 +2091,482 @@ async fn e2e_16_two_peer_webrtc_meeting_signaling_relay() -> Result<(), Box<dyn 
     assert_eq!(left_evt["peer_id"], peer_b);
     Ok(())
 }
+
+async fn http_request_with_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    json_body: Option<&Value>,
+) -> Result<RawHttpResponse, Box<dyn std::error::Error>> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let body_bytes = match json_body {
+        Some(v) => serde_json::to_vec(v)?,
+        None => Vec::new(),
+    };
+    let mut raw_req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body_bytes.len()
+    );
+    for (k, v) in extra_headers {
+        raw_req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if json_body.is_some() {
+        raw_req.push_str("Content-Type: application/json\r\n");
+    }
+    raw_req.push_str("\r\n");
+
+    stream.write_all(raw_req.as_bytes()).await?;
+    if !body_bytes.is_empty() {
+        stream.write_all(&body_bytes).await?;
+    }
+    stream.flush().await?;
+
+    let mut raw_resp = Vec::new();
+    stream.read_to_end(&mut raw_resp).await?;
+
+    let sep = raw_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("malformed HTTP response: missing header separator")?;
+    let head = String::from_utf8(raw_resp[..sep].to_vec())?;
+    let body = raw_resp[sep + 4..].to_vec();
+
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().ok_or("missing HTTP status line")?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or("missing HTTP status code")?
+        .parse()?;
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    Ok(RawHttpResponse {
+        status,
+        headers,
+        body_bytes: body,
+    })
+}
+
+async fn spawn_server_with_web_dir(
+    web_dir: PathBuf,
+    demo: bool,
+    data_dir: Option<PathBuf>,
+) -> Result<RunningServer, Box<dyn std::error::Error>> {
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        web_dir,
+        demo,
+        data_dir,
+        allowed_origins: Vec::new(),
+    };
+    let (addr, router, listener) = bind_and_prepare(config).await?;
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    Ok(RunningServer { addr, task })
+}
+
+#[tokio::test]
+async fn e2e_17_embedded_web_assets_etag_304_and_disk_override(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Nonexistent web_dir falls back cleanly to compiled-in single-binary embedded assets.
+    let server = spawn_test_server().await?;
+
+    let index = http_request_with_headers(server.addr, "GET", "/", &[], None).await?;
+    assert_eq!(index.status, 200);
+    assert_eq!(
+        index.headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    let index_html = String::from_utf8(index.body_bytes)?;
+    assert!(index_html.contains("Workdeck"));
+    assert!(!index_html.contains("{{CSP_NONCE}}"));
+
+    let assets = [
+        ("/styles.css", "text/css; charset=utf-8"),
+        ("/app.js", "application/javascript; charset=utf-8"),
+        (
+            "/manifest.webmanifest",
+            "application/manifest+json; charset=utf-8",
+        ),
+        ("/icon.svg", "image/svg+xml; charset=utf-8"),
+        ("/favicon.ico", "image/svg+xml; charset=utf-8"),
+    ];
+
+    for (path, expected_ct) in assets {
+        let resp = http_request_with_headers(server.addr, "GET", path, &[], None).await?;
+        assert_eq!(resp.status, 200, "expected 200 for {path}");
+        assert_eq!(
+            resp.headers.get("content-type").map(String::as_str),
+            Some(expected_ct),
+            "wrong content-type for {path}"
+        );
+        assert_eq!(
+            resp.headers.get("cache-control").map(String::as_str),
+            Some("public, max-age=300")
+        );
+        assert!(!resp.body_bytes.is_empty(), "empty body for {path}");
+
+        let etag = resp
+            .headers
+            .get("etag")
+            .ok_or_else(|| format!("missing ETag header for {path}"))?
+            .clone();
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+
+        // Exact If-None-Match returns 304 Not Modified with empty body.
+        let not_mod = http_request_with_headers(
+            server.addr,
+            "GET",
+            path,
+            &[("If-None-Match", etag.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(not_mod.status, 304, "expected 304 for {path}");
+        assert!(not_mod.body_bytes.is_empty());
+        assert_eq!(not_mod.headers.get("etag"), Some(&etag));
+
+        // Weak ETag variant also matches per RFC 9110.
+        let weak = format!("W/{etag}");
+        let weak_304 = http_request_with_headers(
+            server.addr,
+            "GET",
+            path,
+            &[("If-None-Match", weak.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(weak_304.status, 304, "expected weak 304 for {path}");
+    }
+
+    // 2. When web_dir exists on disk, disk assets override embedded assets cleanly.
+    let tmp_web = std::env::temp_dir().join(format!("workdeck-e2e-web-{}", Uuid::new_v4()));
+    tokio::fs::create_dir_all(&tmp_web).await?;
+    tokio::fs::write(
+        tmp_web.join("index.html"),
+        "<!doctype html><html><body>Disk Override<script nonce=\"{{CSP_NONCE}}\"></script></body></html>",
+    )
+    .await?;
+    tokio::fs::write(
+        tmp_web.join("icon.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><!-- disk-icon --></svg>",
+    )
+    .await?;
+
+    let disk_server = spawn_server_with_web_dir(tmp_web.clone(), true, None).await?;
+    let disk_index = http_request_with_headers(disk_server.addr, "GET", "/", &[], None).await?;
+    assert_eq!(disk_index.status, 200);
+    let disk_html = String::from_utf8(disk_index.body_bytes)?;
+    assert!(disk_html.contains("Disk Override"));
+    assert!(!disk_html.contains("{{CSP_NONCE}}"));
+
+    let disk_icon =
+        http_request_with_headers(disk_server.addr, "GET", "/icon.svg", &[], None).await?;
+    assert_eq!(disk_icon.status, 200);
+    assert!(String::from_utf8(disk_icon.body_bytes)?.contains("disk-icon"));
+
+    let disk_ver =
+        http_request_with_headers(disk_server.addr, "GET", "/api/version", &[], None).await?;
+    assert_eq!(disk_ver.status, 200);
+    assert_eq!(disk_ver.json()?["web_asset_source"], "disk");
+
+    let _ = tokio::fs::remove_dir_all(&tmp_web).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_18_version_diagnostics_endpoint() -> Result<(), Box<dyn std::error::Error>> {
+    // Public (no auth required) even in non-demo production mode.
+    let tmp_data = std::env::temp_dir().join(format!("workdeck-e2e-ver-{}", Uuid::new_v4()));
+    tokio::fs::create_dir_all(&tmp_data).await?;
+
+    let prod_server = spawn_server_with_web_dir(
+        PathBuf::from("nonexistent-web-dir-uses-embedded"),
+        false,
+        Some(tmp_data.clone()),
+    )
+    .await?;
+
+    let resp =
+        http_request_with_headers(prod_server.addr, "GET", "/api/version", &[], None).await?;
+    assert_eq!(resp.status, 200);
+    let body = resp.json()?;
+    assert_eq!(body["name"], "workdeck-server");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["wire_protocol_version"], WIRE_PROTOCOL_VERSION);
+    assert_eq!(body["demo"], false);
+    assert_eq!(body["persistent"], true);
+    assert_eq!(body["web_asset_source"], "embedded");
+    assert!(body["uptime_secs"].as_u64().is_some());
+
+    // Demo in-memory server reports demo=true, persistent=false.
+    let demo_server = spawn_test_server().await?;
+    let demo_resp =
+        http_request_with_headers(demo_server.addr, "GET", "/api/version", &[], None).await?;
+    assert_eq!(demo_resp.status, 200);
+    let demo_body = demo_resp.json()?;
+    assert_eq!(demo_body["demo"], true);
+    assert_eq!(demo_body["persistent"], false);
+    assert_eq!(demo_body["web_asset_source"], "embedded");
+
+    let _ = tokio::fs::remove_dir_all(&tmp_data).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_19_auth_rate_limiter_returns_429_with_retry_after(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+    let payload = json!({
+        "email": "nonexistent-rate-limit@example.com",
+        "password": "wrong-password"
+    });
+
+    // First 25 failed login attempts from TEST-NET-3 IP return 401 Unauthorized.
+    for attempt in 0..25 {
+        let resp = http_request_with_headers(
+            server.addr,
+            "POST",
+            "/api/auth/login",
+            &[("X-Forwarded-For", "203.0.113.55")],
+            Some(&payload),
+        )
+        .await?;
+        assert_eq!(
+            resp.status,
+            401,
+            "expected 401 before limit on attempt {}",
+            attempt + 1
+        );
+    }
+
+    // 26th attempt from the same client IP MUST return 429 Too Many Requests with Retry-After.
+    let throttled = http_request_with_headers(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        &[("X-Forwarded-For", "203.0.113.55")],
+        Some(&payload),
+    )
+    .await?;
+    assert_eq!(throttled.status, 429);
+    let retry_after: u64 = throttled
+        .headers
+        .get("retry-after")
+        .ok_or("missing Retry-After header on 429")?
+        .parse()?;
+    assert!(retry_after >= 1);
+
+    let err_json = throttled.json()?;
+    assert_eq!(err_json["error"], "rate_limited");
+    assert_eq!(
+        err_json["message"],
+        "Too many authentication attempts. Please retry later."
+    );
+    assert!(err_json["retry_after_secs"].as_u64().unwrap_or(0) >= 1);
+
+    // Distinct client IP (TEST-NET-2) is isolated and still receives 401 rather than 429.
+    let other_client = http_request_with_headers(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        &[("X-Forwarded-For", "198.51.100.99")],
+        Some(&payload),
+    )
+    .await?;
+    assert_eq!(other_client.status, 401);
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_20_patch_channel_and_calendar_event_with_conflict_and_ws_broadcast(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+
+    // Connect to /ws/workspace to verify live channel_updated and calendar_updated broadcasts.
+    let ws_url = format!("ws://{}/ws/workspace", server.addr);
+    let mut ws_req = ws_url.as_str().into_client_request()?;
+    ws_req.headers_mut().insert(
+        "Origin",
+        HeaderValue::from_str(&format!("http://{}", server.addr))?,
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await?;
+    let initial_presence = recv_ws_json(&mut ws).await?;
+    assert_eq!(initial_presence["type"], "presence_update");
+
+    // 1. Create a public channel as Bob, then test Carol (forbidden) vs Bob (allowed).
+    let bob_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "bob@example.com" })),
+    )
+    .await?;
+    let bob_cookie = extract_cookie_pair(&bob_switch)?;
+
+    let carol_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "carol@example.com" })),
+    )
+    .await?;
+    let carol_cookie = extract_cookie_pair(&carol_switch)?;
+
+    let created_ch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/channels",
+        Some(&bob_cookie),
+        Some(&json!({
+            "name": "launch-v03",
+            "topic": "Initial launch coordination",
+            "kind": "public"
+        })),
+    )
+    .await?;
+    assert_eq!(created_ch.status, 201);
+    let ch_id = created_ch.json()?["channel"]["id"]
+        .as_str()
+        .ok_or("missing channel id")?
+        .to_string();
+    let ws_created = recv_ws_json(&mut ws).await?;
+    assert_eq!(ws_created["type"], "channel_created");
+
+    // Carol (Member, non-creator) cannot PATCH Bob's channel.
+    let carol_patch = http_request_with_cookie(
+        server.addr,
+        "PATCH",
+        &format!("/api/channels/{ch_id}"),
+        Some(&carol_cookie),
+        Some(&json!({ "topic": "Unauthorized edit" })),
+    )
+    .await?;
+    assert_eq!(carol_patch.status, 403);
+
+    // Bob (creator) updates name & topic -> 200 OK + live `channel_updated` broadcast.
+    let bob_patch = http_request_with_cookie(
+        server.addr,
+        "PATCH",
+        &format!("/api/channels/{ch_id}"),
+        Some(&bob_cookie),
+        Some(&json!({
+            "name": "launch-v03-live",
+            "topic": "Production rollout checklist"
+        })),
+    )
+    .await?;
+    assert_eq!(bob_patch.status, 200);
+    let updated_ch = bob_patch.json()?["channel"].clone();
+    assert_eq!(updated_ch["name"], "#launch-v03-live");
+    assert_eq!(updated_ch["topic"], "Production rollout checklist");
+
+    let ws_ch_upd = recv_ws_json(&mut ws).await?;
+    assert_eq!(ws_ch_upd["type"], "channel_updated");
+    assert_eq!(ws_ch_upd["channel"]["name"], "#launch-v03-live");
+
+    // 2. Calendar event PATCH: self-resize succeeds, overlapping another event returns 409.
+    let base = Utc::now() + ChronoDuration::days(14);
+    let evt_a_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        Some(&bob_cookie),
+        Some(&json!({
+            "title": "Backend Release Review",
+            "description": "v0.3.0 checklist",
+            "start_at": base.to_rfc3339(),
+            "end_at": (base + ChronoDuration::hours(1)).to_rfc3339(),
+            "room_panel_id": DEMO_PANEL_ID
+        })),
+    )
+    .await?;
+    assert_eq!(evt_a_resp.status, 201);
+    let evt_a_id = evt_a_resp.json()?["event"]["id"]
+        .as_str()
+        .ok_or("missing evt_a id")?
+        .to_string();
+    let _ = recv_ws_json(&mut ws).await?; // calendar_updated created
+
+    let evt_b_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        None,
+        Some(&json!({
+            "title": "Panel Firmware Demo",
+            "description": "Android agent sync",
+            "start_at": (base + ChronoDuration::hours(2)).to_rfc3339(),
+            "end_at": (base + ChronoDuration::hours(3)).to_rfc3339(),
+            "room_panel_id": DEMO_PANEL_ID
+        })),
+    )
+    .await?;
+    assert_eq!(evt_b_resp.status, 201);
+    let _ = recv_ws_json(&mut ws).await?; // calendar_updated created
+
+    // Resizing evt_a across its own original time slot succeeds without self-conflict.
+    let resize_resp = http_request_with_cookie(
+        server.addr,
+        "PATCH",
+        &format!("/api/calendar/events/{evt_a_id}"),
+        Some(&bob_cookie),
+        Some(&json!({
+            "title": "Backend Release Review (Extended)",
+            "start_at": (base + ChronoDuration::minutes(30)).to_rfc3339(),
+            "end_at": (base + ChronoDuration::minutes(90)).to_rfc3339()
+        })),
+    )
+    .await?;
+    assert_eq!(resize_resp.status, 200);
+    assert_eq!(
+        resize_resp.json()?["event"]["title"],
+        "Backend Release Review (Extended)"
+    );
+
+    let ws_cal_upd = recv_ws_json(&mut ws).await?;
+    assert_eq!(ws_cal_upd["type"], "calendar_updated");
+    assert_eq!(ws_cal_upd["action"], "updated");
+    assert_eq!(ws_cal_upd["event_id"], evt_a_id);
+
+    // Shifting evt_a so it overlaps evt_b on panel-room-301 returns 409 Conflict!
+    let overlap_resp = http_request_with_cookie(
+        server.addr,
+        "PATCH",
+        &format!("/api/calendar/events/{evt_a_id}"),
+        Some(&bob_cookie),
+        Some(&json!({
+            "start_at": (base + ChronoDuration::minutes(150)).to_rfc3339(),
+            "end_at": (base + ChronoDuration::minutes(210)).to_rfc3339()
+        })),
+    )
+    .await?;
+    assert_eq!(overlap_resp.status, 409);
+
+    // Unbinding room_panel_id (null) allows moving into evt_b's slot cleanly.
+    let unbind_resp = http_request_with_cookie(
+        server.addr,
+        "PATCH",
+        &format!("/api/calendar/events/{evt_a_id}"),
+        Some(&bob_cookie),
+        Some(&json!({
+            "start_at": (base + ChronoDuration::hours(2)).to_rfc3339(),
+            "end_at": (base + ChronoDuration::hours(3)).to_rfc3339(),
+            "room_panel_id": null
+        })),
+    )
+    .await?;
+    assert_eq!(unbind_resp.status, 200);
+    assert!(unbind_resp.json()?["event"]["room_panel_id"].is_null());
+    Ok(())
+}

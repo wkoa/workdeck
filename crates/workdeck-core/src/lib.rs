@@ -65,13 +65,14 @@ pub use approvals::{
     ApprovalTemplate, SubmitApprovalInput, DEFAULT_APPROVALS_CHANNEL,
 };
 pub use calendar::{
-    generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CreateCalendarEventInput, RsvpStatus,
+    generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CalendarEventUpdate,
+    CreateCalendarEventInput, RsvpStatus,
 };
 pub use copilot::{CopilotReply, WorkdeckCopilot};
 pub use error::WorkdeckError;
 pub use messenger::{
-    extract_mentions, AttachmentRef, BlobMetadata, Channel, ChannelKind, PostMessageInput,
-    DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL,
+    extract_mentions, AttachmentRef, BlobMetadata, Channel, ChannelKind, ChannelUpdate,
+    PostMessageInput, DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL,
 };
 pub use org::{
     execution_context_for_user, generate_invite_code, Department, InviteToken, PublicUserView,
@@ -653,6 +654,22 @@ impl WorkdeckState {
         ws.create_channel(name, topic, kind, member_ids, created_by)
     }
 
+    /// Updates a messenger [`Channel`]'s name and/or topic when invoked by its creator or an Admin/Owner.
+    pub fn update_channel(
+        &self,
+        channel_id: &str,
+        actor_id: &str,
+        is_admin: bool,
+        name: Option<String>,
+        topic: Option<String>,
+    ) -> Result<Channel, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.update_channel(channel_id, actor_id, is_admin, name, topic)
+    }
+
     /// Lists messenger channels visible to `user_id`.
     pub fn list_channels_for_user(&self, user_id: &str) -> Result<Vec<Channel>, WorkdeckError> {
         let ws = self
@@ -1072,6 +1089,22 @@ impl WorkdeckState {
             .write()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
         ws.rsvp_calendar_event(event_id, user_id, status)
+    }
+
+    /// Updates an existing [`CalendarEvent`] when invoked by its organizer or an Admin/Owner,
+    /// re-running conference room overlap checks while excluding `event_id` itself.
+    pub fn update_calendar_event(
+        &self,
+        event_id: &str,
+        actor_id: &str,
+        is_admin: bool,
+        update: CalendarEventUpdate,
+    ) -> Result<CalendarEvent, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.update_calendar_event(event_id, actor_id, is_admin, update)
     }
 
     /// Cancels a scheduled [`CalendarEvent`], freeing any bound conference room slot.
@@ -2243,6 +2276,153 @@ mod tests {
 
         assert_eq!(state.list_panels()?.len(), 1);
         assert_eq!(state.list_actions().len(), 15);
+        Ok(())
+    }
+
+    #[test]
+    fn update_channel_enforces_creator_or_admin_and_duplicate_checks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let created = state.create_channel(
+            "release-ops".into(),
+            "Initial topic".into(),
+            ChannelKind::Public,
+            vec!["user-bob".into()],
+            "user-bob".into(),
+        )?;
+        let _ = state.post_message(
+            created.name.clone(),
+            "bob@example.com".into(),
+            "Release checklist posted".into(),
+            None,
+        )?;
+
+        // Carol (Member, non-creator) cannot update Bob's channel.
+        let denied = state.update_channel(
+            &created.id,
+            "user-carol",
+            false,
+            Some("hijacked".into()),
+            None,
+        );
+        assert!(matches!(denied, Err(WorkdeckError::Forbidden(_))));
+
+        // Bob (creator) can rename & update topic, migrating existing channel messages cleanly.
+        let updated = state.update_channel(
+            &created.id,
+            "user-bob",
+            false,
+            Some("release-v03".into()),
+            Some("v0.3.0 ship readiness".into()),
+        )?;
+        assert_eq!(updated.name, "#release-v03");
+        assert_eq!(updated.topic, "v0.3.0 ship readiness");
+        let msgs = state.list_messages(Some("#release-v03"))?;
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].body, "Release checklist posted");
+
+        // Admin (Alice) can also update topic, and duplicate rename returns Conflict.
+        let admin_updated = state.update_channel(
+            &created.id,
+            "user-alice",
+            true,
+            None,
+            Some("Updated by admin".into()),
+        )?;
+        assert_eq!(admin_updated.topic, "Updated by admin");
+
+        let dup = state.update_channel(
+            &created.id,
+            "user-alice",
+            true,
+            Some("#general".into()),
+            None,
+        );
+        assert!(matches!(dup, Err(WorkdeckError::Conflict(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn update_calendar_event_supports_self_resize_and_detects_room_overlap(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let base = Utc::now() + chrono::Duration::days(10);
+
+        let evt_a = state.create_calendar_event(CreateCalendarEventInput {
+            title: "Architecture Sync".into(),
+            description: "Review API".into(),
+            organizer_id: "user-bob".into(),
+            attendee_ids: vec!["user-carol".into()],
+            start_at: base,
+            end_at: base + chrono::Duration::hours(1),
+            room_panel_id: Some(DEMO_PANEL_ID.into()),
+            meeting_room_code: None,
+        })?;
+        let evt_b = state.create_calendar_event(CreateCalendarEventInput {
+            title: "Design Critique".into(),
+            description: "UI review".into(),
+            organizer_id: "user-alice".into(),
+            attendee_ids: vec![],
+            start_at: base + chrono::Duration::hours(2),
+            end_at: base + chrono::Duration::hours(3),
+            room_panel_id: Some(DEMO_PANEL_ID.into()),
+            meeting_room_code: None,
+        })?;
+
+        // Carol (not organizer, not admin) is forbidden from updating Bob's event.
+        let denied = state.update_calendar_event(
+            &evt_a.id,
+            "user-carol",
+            false,
+            CalendarEventUpdate {
+                title: Some("Unauthorized Rename".into()),
+                ..CalendarEventUpdate::default()
+            },
+        );
+        assert!(matches!(denied, Err(WorkdeckError::Forbidden(_))));
+
+        // Resizing evt_a into an adjacent window overlapping its own previous slot succeeds!
+        let resized = state.update_calendar_event(
+            &evt_a.id,
+            "user-bob",
+            false,
+            CalendarEventUpdate {
+                title: Some("Architecture Deep Dive".into()),
+                description: Some("Extended review".into()),
+                start_at: Some(base + chrono::Duration::minutes(30)),
+                end_at: Some(base + chrono::Duration::minutes(90)),
+                room_panel_id: None,
+            },
+        )?;
+        assert_eq!(resized.title, "Architecture Deep Dive");
+        assert_eq!(resized.room_panel_id.as_deref(), Some(DEMO_PANEL_ID));
+
+        // Shifting evt_a so it overlaps evt_b on the same room panel returns Conflict!
+        let conflict = state.update_calendar_event(
+            &evt_a.id,
+            "user-bob",
+            false,
+            CalendarEventUpdate {
+                start_at: Some(base + chrono::Duration::minutes(150)),
+                end_at: Some(base + chrono::Duration::minutes(210)),
+                ..CalendarEventUpdate::default()
+            },
+        );
+        assert!(matches!(conflict, Err(WorkdeckError::Conflict(_))));
+
+        // Clearing room_panel_id allows moving into the same time slot without conflict!
+        let unbooked = state.update_calendar_event(
+            &evt_a.id,
+            "user-alice",
+            true,
+            CalendarEventUpdate {
+                start_at: Some(evt_b.start_at),
+                end_at: Some(evt_b.end_at),
+                room_panel_id: Some(None),
+                ..CalendarEventUpdate::default()
+            },
+        )?;
+        assert!(unbooked.room_panel_id.is_none());
         Ok(())
     }
 }

@@ -95,6 +95,26 @@ pub struct CreateCalendarEventInput {
     pub meeting_room_code: Option<String>,
 }
 
+/// Partial update payload for modifying an existing [`CalendarEvent`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarEventUpdate {
+    /// Optional replacement meeting title (must be non-empty when provided).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Optional replacement meeting agenda or description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Optional replacement inclusive UTC start timestamp.
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
+    /// Optional replacement exclusive UTC end timestamp (must remain strictly after `start_at`).
+    #[serde(default)]
+    pub end_at: Option<DateTime<Utc>>,
+    /// Optional replacement conference room panel ID (`Some(Some(id))` binds; `Some(None)` clears).
+    #[serde(default)]
+    pub room_panel_id: Option<Option<String>>,
+}
+
 /// Generates a human-friendly WebRTC meeting room code (e.g., `"MTG-482-915"`) using OS randomness.
 pub fn generate_meeting_room_code() -> String {
     let mut bytes = [0u8; 4];

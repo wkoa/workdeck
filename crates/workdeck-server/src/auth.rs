@@ -1,7 +1,9 @@
 //! Session cookie authentication, PBKDF2 demo password bootstrapping, and RBAC
 //! `ExecutionContext` derivation for `workdeck-server`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use axum::http::{header, HeaderMap};
 use chrono::Utc;
@@ -27,6 +29,156 @@ pub const DEMO_USER_PASSWORD: &str = "workdeck-demo-2026";
 /// Faster PBKDF2 iteration count reserved exclusively for ephemeral `--demo` seed users
 /// so local demos and integration tests start quickly while still exercising real PBKDF2-SHA256.
 const DEMO_PBKDF2_ROUNDS: u32 = 10_000;
+
+/// Default maximum authentication requests permitted per client key within a single window.
+pub const DEFAULT_AUTH_RATE_LIMIT_MAX_REQUESTS: usize = 25;
+
+/// Default sliding-window duration in seconds for authentication rate limiting.
+pub const DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS: u64 = 60;
+
+/// Maximum number of distinct rate-limit bucket keys tracked simultaneously in memory.
+pub const MAX_AUTH_RATE_LIMIT_KEYS: usize = 4096;
+
+/// Thread-safe, bounded-memory sliding-window rate limiter protecting authentication endpoints
+/// (`/api/auth/login`, `/api/auth/register`, `/api/auth/setup`).
+#[derive(Debug)]
+pub struct AuthRateLimiter {
+    max_requests: usize,
+    window: Duration,
+    max_keys: usize,
+    buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl Default for AuthRateLimiter {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_AUTH_RATE_LIMIT_MAX_REQUESTS,
+            Duration::from_secs(DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS),
+        )
+    }
+}
+
+impl AuthRateLimiter {
+    /// Constructs a new [`AuthRateLimiter`] allowing up to `max_requests` per `window`
+    /// per key, capped at [`MAX_AUTH_RATE_LIMIT_KEYS`] tracked keys in memory.
+    pub fn new(max_requests: usize, window: Duration) -> Self {
+        Self::with_max_keys(max_requests, window, MAX_AUTH_RATE_LIMIT_KEYS)
+    }
+
+    /// Constructs a new [`AuthRateLimiter`] with an explicit key-cardinality cap.
+    pub fn with_max_keys(max_requests: usize, window: Duration, max_keys: usize) -> Self {
+        Self {
+            max_requests,
+            window,
+            max_keys,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Records and checks a request for `key` at the current monotonic instant.
+    ///
+    /// Returns `Ok(())` when within quota, or `Err(retry_after_secs)` when exceeded.
+    pub fn check(&self, key: &str) -> Result<(), u64> {
+        self.check_at(key, Instant::now())
+    }
+
+    /// Records and checks a request for `key` at an explicit monotonic instant `now`.
+    ///
+    /// Returns `Ok(())` when within quota, or `Err(retry_after_secs)` when exceeded.
+    pub fn check_at(&self, key: &str, now: Instant) -> Result<(), u64> {
+        let Ok(mut map) = self.buckets.lock() else {
+            return Ok(());
+        };
+
+        if let Some(queue) = map.get_mut(key) {
+            prune_expired(queue, now, self.window);
+            if queue.len() >= self.max_requests {
+                let retry_after = queue
+                    .front()
+                    .map(|oldest| remaining_retry_after_secs(*oldest, now, self.window))
+                    .unwrap_or(1);
+                return Err(retry_after);
+            }
+            queue.push_back(now);
+            return Ok(());
+        }
+
+        if self.max_requests == 0 || self.max_keys == 0 {
+            return Err(self.window.as_secs().max(1));
+        }
+
+        if map.len() >= self.max_keys {
+            map.retain(|_, queue| {
+                prune_expired(queue, now, self.window);
+                !queue.is_empty()
+            });
+        }
+
+        while map.len() >= self.max_keys {
+            let oldest_key = map
+                .iter()
+                .min_by_key(|(_, queue)| queue.back().copied())
+                .map(|(k, _)| k.clone());
+            if let Some(evict) = oldest_key {
+                map.remove(&evict);
+            } else {
+                break;
+            }
+        }
+
+        let mut queue = VecDeque::with_capacity(self.max_requests.min(32));
+        queue.push_back(now);
+        map.insert(key.to_string(), queue);
+        Ok(())
+    }
+
+    /// Returns the number of currently tracked client keys (bounded by `max_keys`).
+    pub fn tracked_key_count(&self) -> usize {
+        self.buckets.lock().map(|m| m.len()).unwrap_or(0)
+    }
+}
+
+fn prune_expired(queue: &mut VecDeque<Instant>, now: Instant, window: Duration) {
+    while let Some(&oldest) = queue.front() {
+        if now.saturating_duration_since(oldest) >= window {
+            queue.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
+fn remaining_retry_after_secs(oldest: Instant, now: Instant, window: Duration) -> u64 {
+    let elapsed = now.saturating_duration_since(oldest);
+    let remaining = window.saturating_sub(elapsed);
+    let secs = remaining.as_secs();
+    if remaining.subsec_nanos() > 0 {
+        secs.saturating_add(1)
+    } else {
+        secs.max(1)
+    }
+}
+
+/// Extracts the first client hop from `X-Forwarded-For` when present, falling back to `"direct"`.
+pub fn extract_client_key(headers: &HeaderMap) -> String {
+    let raw = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match raw {
+        Some(hop) => hop.chars().take(128).collect(),
+        None => "direct".to_string(),
+    }
+}
+
+/// Builds a composite rate-limit key combining `route_bucket` and the caller's client key.
+pub fn auth_rate_limit_key(headers: &HeaderMap, route_bucket: &str) -> String {
+    let client = extract_client_key(headers);
+    format!("{route_bucket}:{client}")
+}
 
 /// Authenticated caller resolved from a verified `workdeck_session` cookie (or demo fallback).
 #[derive(Debug, Clone)]
@@ -316,5 +468,59 @@ mod tests {
         let revoked = resolve_auth(&core, &sessions, &bob_headers);
         assert!(matches!(revoked, Err(AuthFailure::InvalidSession(_))));
         Ok(())
+    }
+
+    #[test]
+    fn auth_rate_limiter_enforces_sliding_window_and_bounded_keys() {
+        let limiter = AuthRateLimiter::with_max_keys(3, Duration::from_secs(60), 4);
+        let t0 = Instant::now();
+
+        // First 3 attempts within the 60s window succeed; 4th is rejected with Retry-After.
+        assert!(limiter.check_at("auth_login:203.0.113.10", t0).is_ok());
+        assert!(limiter
+            .check_at("auth_login:203.0.113.10", t0 + Duration::from_secs(5))
+            .is_ok());
+        assert!(limiter
+            .check_at("auth_login:203.0.113.10", t0 + Duration::from_secs(10))
+            .is_ok());
+        let blocked = limiter.check_at("auth_login:203.0.113.10", t0 + Duration::from_secs(12));
+        assert_eq!(blocked, Err(48));
+
+        // Different route bucket for the same client IP remains independent.
+        assert!(limiter
+            .check_at("auth_register:203.0.113.10", t0 + Duration::from_secs(12))
+            .is_ok());
+
+        // Once the oldest timestamp slides past the 60s window, quota reopens.
+        assert!(limiter
+            .check_at("auth_login:203.0.113.10", t0 + Duration::from_secs(61))
+            .is_ok());
+
+        // Bounded memory: inserting many distinct keys never exceeds max_keys (4).
+        for idx in 0..16 {
+            let key = format!("auth_login:198.51.100.{idx}");
+            assert!(limiter
+                .check_at(&key, t0 + Duration::from_secs(62 + idx))
+                .is_ok());
+            assert!(limiter.tracked_key_count() <= 4);
+        }
+    }
+
+    #[test]
+    fn auth_rate_limit_key_extracts_first_forwarded_hop_or_direct() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            auth_rate_limit_key(&headers, "auth_login"),
+            "auth_login:direct"
+        );
+
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.42, 203.0.113.7"),
+        );
+        assert_eq!(
+            auth_rate_limit_key(&headers, "auth_login"),
+            "auth_login:198.51.100.42"
+        );
     }
 }
