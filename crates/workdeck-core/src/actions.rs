@@ -6,19 +6,25 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
 use cordon_core::{ActionDescriptor, ActionHandler, ActionRegistry, ExecutionContext, RiskTier};
 use cordon_tauri_bridge::PendingConsent;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use uuid::Uuid;
 use weir_manifest::SignedReleaseManifest;
 use workgraph_schema::{
     ActionStyle, CardAction, CardPayload, EntityKind, EntityRef, InteractiveCard,
 };
 
 use crate::agent_wire::{ActionStatus, CastReceiverMode};
+use crate::calendar::CreateCalendarEventInput;
 use crate::error::WorkdeckError;
+use crate::messenger::PostMessageInput;
 use crate::ota::{parse_panel_semver, DemoOtaAuthority, DEMO_ANDROID_CHANNEL};
 use crate::panel::{generate_six_digit_cast_code, PanelRecord, SimulatedAndroidPanel};
+use crate::tasks::{CreateTaskInput, TaskPriority, TaskStatus};
+use crate::workspace::WorkspaceStore;
 
 /// Outcome returned by a live connected Android panel agent when executing an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +206,40 @@ pub fn register_default_actions(
             runtime: Arc::clone(&runtime),
         }),
         Arc::new(PanelFactoryResetAction),
+    ];
+
+    for handler in handlers {
+        registry.register(handler)?;
+    }
+    Ok(())
+}
+
+/// Registers the 5 clean-room Workdeck office collaboration actions (`office.*`) into `registry`:
+/// - `office.workspace.summary` (`L0ReadOnly`, scope `office:read`)
+/// - `office.task.create` (`L1ReversibleDraft`, scope `office:write`)
+/// - `office.doc.create` (`L1ReversibleDraft`, scope `office:write`)
+/// - `office.meeting.schedule` (`L1ReversibleDraft`, scope `office:write`)
+/// - `office.channel.post` (`L1ReversibleDraft`, scope `office:write`)
+pub fn register_office_actions(
+    registry: &mut ActionRegistry,
+    workspace: Arc<RwLock<WorkspaceStore>>,
+    runtime: Arc<PanelRuntime>,
+) -> Result<(), WorkdeckError> {
+    let handlers: Vec<Arc<dyn ActionHandler>> = vec![
+        Arc::new(OfficeWorkspaceSummaryAction {
+            workspace: Arc::clone(&workspace),
+            runtime,
+        }),
+        Arc::new(OfficeTaskCreateAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(OfficeDocCreateAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(OfficeMeetingScheduleAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(OfficeChannelPostAction { workspace }),
     ];
 
     for handler in handlers {
@@ -932,5 +972,428 @@ fn extract_or_demo_manifest(
             .map_err(|err| format!("invalid signed release manifest JSON: {err}"))
     } else {
         ota.demo_manifest().map_err(|e| e.to_string())
+    }
+}
+
+struct OfficeWorkspaceSummaryAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+    runtime: Arc<PanelRuntime>,
+}
+
+#[async_trait]
+impl ActionHandler for OfficeWorkspaceSummaryAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "office.workspace.summary".into(),
+            description:
+                "Inspect read-only office workspace counts (users, channels, docs, tasks, approvals, meetings, panels)".into(),
+            risk_tier: RiskTier::L0ReadOnly,
+            required_scopes: vec!["office:read".into()],
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ExecutionContext, _params: Value) -> Result<Value, String> {
+        let panels = self.runtime.list_panels().map_err(|e| e.to_string())?;
+        let online_panels = panels.iter().filter(|p| p.online).count();
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| "workspace lock poisoned".to_string())?;
+        Ok(json!({
+            "organization_name": ws.organization_name(),
+            "initialized": ws.is_initialized(),
+            "department_count": ws.department_count(),
+            "user_count": ws.user_count(),
+            "channel_count": ws.channel_count(),
+            "message_count": ws.message_count(),
+            "document_count": ws.document_count(),
+            "card_count": ws.card_count(),
+            "task_count": ws.task_count(),
+            "pending_approval_count": ws.pending_approval_count(),
+            "calendar_event_count": ws.calendar_event_count(),
+            "panel_count": panels.len(),
+            "online_panel_count": online_panels,
+        }))
+    }
+}
+
+struct OfficeTaskCreateAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for OfficeTaskCreateAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "office.task.create".into(),
+            description: "Create a reversible Kanban task in the Workdeck task board".into(),
+            risk_tier: RiskTier::L1ReversibleDraft,
+            required_scopes: vec!["office:write".into()],
+            input_schema: json!({
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "status": { "type": "string" },
+                    "priority": { "type": "string" },
+                    "assignee_id": { "type": "string" },
+                    "due_date": { "type": "string" },
+                    "labels": { "type": "array", "items": { "type": "string" } },
+                    "linked_entities": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let title = required_non_empty_string(&params, "title")?;
+        let description = params
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let status = match params.get("status").and_then(Value::as_str) {
+            Some("in_progress") => TaskStatus::InProgress,
+            Some("in_review") => TaskStatus::InReview,
+            Some("done") => TaskStatus::Done,
+            _ => TaskStatus::Backlog,
+        };
+        let priority = match params.get("priority").and_then(Value::as_str) {
+            Some("low") => TaskPriority::Low,
+            Some("high") => TaskPriority::High,
+            Some("urgent") => TaskPriority::Urgent,
+            _ => TaskPriority::Medium,
+        };
+        let assignee_id = params
+            .get("assignee_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let due_date = params
+            .get("due_date")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let labels: Vec<String> = params
+            .get("labels")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut linked_entities = Vec::new();
+        if let Some(arr) = params.get("linked_entities").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(uri) = item.as_str() {
+                    let parsed = EntityRef::parse_uri(uri)
+                        .map_err(|e| format!("invalid linked entity URI '{uri}': {e}"))?;
+                    linked_entities.push(parsed);
+                }
+            }
+        }
+
+        let task = {
+            let mut ws = self
+                .workspace
+                .write()
+                .map_err(|_| "workspace lock poisoned".to_string())?;
+            let creator_id = ws
+                .get_user(&ctx.principal.id)
+                .map(|u| u.id)
+                .unwrap_or_else(|| ctx.principal.id.clone());
+            ws.create_task(CreateTaskInput {
+                title,
+                description,
+                status,
+                priority,
+                assignee_id,
+                creator_id,
+                due_date,
+                labels,
+                linked_entities,
+            })
+            .map_err(|e| e.to_string())?
+        };
+        serde_json::to_value(&task).map_err(|e| e.to_string())
+    }
+}
+
+struct OfficeDocCreateAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for OfficeDocCreateAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "office.doc.create".into(),
+            description: "Create a collaborative dual-representation Workgraph document".into(),
+            risk_tier: RiskTier::L1ReversibleDraft,
+            required_scopes: vec!["office:write".into()],
+            input_schema: json!({
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "markdown": { "type": "string" },
+                    "summary": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let raw_title = required_non_empty_string(&params, "title")?;
+        let clean_title = raw_title.replace(['\n', '\r'], " ");
+        let doc_id = match params
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(explicit) => {
+                let _ = EntityRef::new(EntityKind::Document, explicit)
+                    .map_err(|e| format!("invalid document id '{explicit}': {e}"))?;
+                explicit.to_string()
+            }
+            None => slugify_doc_id(&clean_title),
+        };
+
+        let markdown = if let Some(md) = params
+            .get("markdown")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if md.starts_with("# ") {
+                md.to_string()
+            } else {
+                format!("# {clean_title}\n\n{md}")
+            }
+        } else if let Some(body) = params
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            format!("# {clean_title}\n\n{body}")
+        } else {
+            format!("# {clean_title}\n\nDraft document created via Workdeck Cordon bus.")
+        };
+
+        let summary = params
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Created via office.doc.create");
+
+        let doc = {
+            let mut ws = self
+                .workspace
+                .write()
+                .map_err(|_| "workspace lock poisoned".to_string())?;
+            ws.import_markdown_with_author(&doc_id, &markdown, &ctx.principal.id, summary)
+                .map_err(|e| e.to_string())?
+        };
+        serde_json::to_value(&doc).map_err(|e| e.to_string())
+    }
+}
+
+struct OfficeMeetingScheduleAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for OfficeMeetingScheduleAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "office.meeting.schedule".into(),
+            description:
+                "Schedule a calendar meeting with optional conflict-checked conference room booking"
+                    .into(),
+            risk_tier: RiskTier::L1ReversibleDraft,
+            required_scopes: vec!["office:write".into()],
+            input_schema: json!({
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "start_at": { "type": "string" },
+                    "end_at": { "type": "string" },
+                    "duration_minutes": { "type": "integer" },
+                    "attendees": { "type": "array", "items": { "type": "string" } },
+                    "room_panel_id": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let title = required_non_empty_string(&params, "title")?;
+        let description = params
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let duration_mins = params
+            .get("duration_minutes")
+            .and_then(Value::as_i64)
+            .filter(|&m| (5..=480).contains(&m))
+            .unwrap_or(30);
+
+        let start_at = match params.get("start_at").and_then(Value::as_str) {
+            Some(raw) => DateTime::parse_from_rfc3339(raw)
+                .map(|dt| dt.with_timezone(&Utc))
+                .map_err(|e| format!("invalid start_at RFC3339 timestamp: {e}"))?,
+            None => Utc::now() + Duration::minutes(15),
+        };
+        let end_at = match params.get("end_at").and_then(Value::as_str) {
+            Some(raw) => DateTime::parse_from_rfc3339(raw)
+                .map(|dt| dt.with_timezone(&Utc))
+                .map_err(|e| format!("invalid end_at RFC3339 timestamp: {e}"))?,
+            None => start_at + Duration::minutes(duration_mins),
+        };
+        let attendee_ids: Vec<String> = params
+            .get("attendees")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let room_panel_id = params
+            .get("room_panel_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let event = {
+            let mut ws = self
+                .workspace
+                .write()
+                .map_err(|_| "workspace lock poisoned".to_string())?;
+            let organizer_id = ws
+                .get_user(&ctx.principal.id)
+                .map(|u| u.id)
+                .unwrap_or_else(|| ctx.principal.id.clone());
+            ws.create_calendar_event(CreateCalendarEventInput {
+                title,
+                description,
+                organizer_id,
+                attendee_ids,
+                start_at,
+                end_at,
+                room_panel_id,
+                meeting_room_code: None,
+            })
+            .map_err(|e| e.to_string())?
+        };
+        serde_json::to_value(&event).map_err(|e| e.to_string())
+    }
+}
+
+struct OfficeChannelPostAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for OfficeChannelPostAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "office.channel.post".into(),
+            description: "Post a message or threaded reply to a workspace messenger channel".into(),
+            risk_tier: RiskTier::L1ReversibleDraft,
+            required_scopes: vec!["office:write".into()],
+            input_schema: json!({
+                "type": "object",
+                "required": ["channel", "body"],
+                "properties": {
+                    "channel": { "type": "string" },
+                    "body": { "type": "string" },
+                    "thread_root_id": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let channel = required_non_empty_string(&params, "channel")?;
+        let body = required_non_empty_string(&params, "body")?;
+        let thread_root_id = params
+            .get("thread_root_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let msg = {
+            let mut ws = self
+                .workspace
+                .write()
+                .map_err(|_| "workspace lock poisoned".to_string())?;
+            let author_id = ws.get_user(&ctx.principal.id).map(|u| u.id);
+            ws.post_message_full(PostMessageInput {
+                channel,
+                author: ctx.principal.id.clone(),
+                author_id,
+                body,
+                thread_root_id,
+                attachments: Vec::new(),
+                card: None,
+            })
+            .map_err(|e| e.to_string())?
+        };
+        serde_json::to_value(&msg).map_err(|e| e.to_string())
+    }
+}
+
+fn required_non_empty_string(params: &Value, field: &str) -> Result<String, String> {
+    params
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing required non-empty string parameter '{field}'"))
+}
+
+fn slugify_doc_id(title: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 32 {
+            break;
+        }
+    }
+    let clean = slug.trim_matches('-');
+    let suffix = &Uuid::new_v4().simple().to_string()[..8];
+    if clean.is_empty() {
+        format!("doc-{suffix}")
+    } else {
+        format!("doc-{clean}-{suffix}")
     }
 }

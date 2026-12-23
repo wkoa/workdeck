@@ -1,0 +1,213 @@
+//! Team messenger domain types: public/private channels, direct messages, threads,
+//! emoji reactions, file attachment references, and `@mention` extraction.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use workgraph_schema::InteractiveCard;
+
+/// Default company-wide public announcement channel.
+pub const DEFAULT_GENERAL_CHANNEL: &str = "#general";
+
+/// Default engineering collaboration channel.
+pub const DEFAULT_ENGINEERING_CHANNEL: &str = "#engineering";
+
+/// Visibility and membership model of a team messenger channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    /// Discoverable and accessible to all organization members.
+    Public,
+    /// Accessible only to explicitly enrolled members.
+    Private,
+    /// Direct message conversation between specific participants.
+    Direct,
+}
+
+/// Team messenger channel or direct-message conversation room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    /// Canonical channel identifier (e.g., `"general"`, `"ops-conference-rooms"`, `"dm-..."`).
+    pub id: String,
+    /// Display channel name (e.g., `"#general"`, `"#ops-conference-rooms"`).
+    pub name: String,
+    /// Channel topic or purpose summary.
+    pub topic: String,
+    /// Visibility and membership model.
+    pub kind: ChannelKind,
+    /// Enrolled member user identifiers.
+    #[serde(default)]
+    pub member_ids: Vec<String>,
+    /// User identifier or email of the channel creator.
+    pub created_by: String,
+    /// UTC creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Content-addressed attachment reference attached to messages or OA approval requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentRef {
+    /// Server-assigned blob identifier.
+    pub blob_id: String,
+    /// Sanitized original filename.
+    pub filename: String,
+    /// MIME content type (e.g., `"application/pdf"`, `"image/png"`).
+    pub content_type: String,
+    /// Payload size in bytes.
+    pub size_bytes: u64,
+    /// Lowercase SHA-256 hex digest of the stored blob payload.
+    pub sha256_hex: String,
+}
+
+/// Persisted metadata entry for an uploaded workspace file blob.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobMetadata {
+    /// Server-assigned blob identifier.
+    pub blob_id: String,
+    /// Sanitized original filename.
+    pub filename: String,
+    /// MIME content type.
+    pub content_type: String,
+    /// Payload size in bytes.
+    pub size_bytes: u64,
+    /// Lowercase SHA-256 hex digest of the stored blob payload.
+    pub sha256_hex: String,
+    /// Uploader user identifier or email.
+    pub uploaded_by: String,
+    /// UTC upload timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+impl BlobMetadata {
+    /// Projects this metadata record into an [`AttachmentRef`].
+    pub fn to_attachment_ref(&self) -> AttachmentRef {
+        AttachmentRef {
+            blob_id: self.blob_id.clone(),
+            filename: self.filename.clone(),
+            content_type: self.content_type.clone(),
+            size_bytes: self.size_bytes,
+            sha256_hex: self.sha256_hex.clone(),
+        }
+    }
+}
+
+/// Structured workspace channel message supporting threads, emoji reactions, file attachments,
+/// `@mentions`, edit/soft-delete audit metadata, and validated [`InteractiveCard`] payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMessage {
+    /// Unique message identifier.
+    pub id: String,
+    /// Channel name or identifier (e.g., `"#ops-conference-rooms"` or `"dm-..."`).
+    pub channel: String,
+    /// Human or agent author display label (e.g., `"alice@example.com"`).
+    pub author: String,
+    /// Plain-text message body.
+    pub body: String,
+    /// UTC creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Optional validated Agent-Native interactive card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<InteractiveCard>,
+    /// Optional canonical author user identifier (e.g., `"user-alice"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    /// Optional root message identifier when this message is a reply in a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root_id: Option<String>,
+    /// Total number of threaded replies attached to this message.
+    #[serde(default)]
+    pub reply_count: u32,
+    /// Map of emoji reaction string to list of reacting user identifiers.
+    #[serde(default)]
+    pub reactions: BTreeMap<String, Vec<String>>,
+    /// Content-addressed file attachments linked to this message.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentRef>,
+    /// Unique `@mention` handles extracted from `body`.
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    /// Optional UTC timestamp when this message was last edited or soft-deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<DateTime<Utc>>,
+    /// Soft-delete marker preserving thread and audit trail continuity.
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// Full input payload for posting a rich team messenger message via
+/// [`crate::WorkspaceStore::post_message_full`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostMessageInput {
+    /// Target channel name or ID (e.g., `"#general"` or `"dm-..."`).
+    pub channel: String,
+    /// Author display label or email.
+    pub author: String,
+    /// Optional canonical author user ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    /// Plain-text message content.
+    #[serde(default)]
+    pub body: String,
+    /// Optional root message ID when posting a threaded reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root_id: Option<String>,
+    /// Optional file attachments.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentRef>,
+    /// Optional validated Workgraph interactive card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<InteractiveCard>,
+}
+
+/// Normalizes a channel identifier or `#name` into a canonical lowercase lookup key.
+pub fn normalize_channel_key(raw: &str) -> String {
+    raw.trim().trim_start_matches('#').to_ascii_lowercase()
+}
+
+/// Formats a channel identifier into a display name (`#slug` for channels, unchanged for DMs).
+pub fn format_channel_display_name(raw: &str, kind: ChannelKind) -> String {
+    let trimmed = raw.trim();
+    if kind == ChannelKind::Direct || trimmed.starts_with("dm-") || trimmed.starts_with('#') {
+        trimmed.to_string()
+    } else {
+        format!("#{trimmed}")
+    }
+}
+
+/// Extracts unique `@mention` handles from `body` in order of appearance while ignoring
+/// email addresses (where `@` is immediately preceded by an alphanumeric character).
+pub fn extract_mentions(body: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let mut idx = 0usize;
+
+    while idx < bytes.len() {
+        if bytes[idx] == b'@' {
+            let preceded_by_word = idx > 0
+                && (bytes[idx - 1].is_ascii_alphanumeric()
+                    || bytes[idx - 1] == b'_'
+                    || bytes[idx - 1] == b'.');
+            if !preceded_by_word {
+                let start = idx + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric()
+                        || matches!(bytes[end], b'-' | b'_' | b'.'))
+                {
+                    end += 1;
+                }
+                let handle = body[start..end].trim_end_matches('.');
+                if !handle.is_empty() && seen.insert(handle.to_ascii_lowercase()) {
+                    out.push(handle.to_string());
+                }
+                idx = end;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+
+    out
+}

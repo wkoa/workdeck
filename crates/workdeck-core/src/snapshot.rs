@@ -1,0 +1,111 @@
+//! Serializable full-workspace persistence snapshot decoupled from `workdeck-storage`.
+//!
+//! `workdeck-server` uses [`PersistedWorkspaceSnapshot`] alongside
+//! [`crate::WorkdeckState::export_snapshot`] and [`crate::WorkdeckState::restore_snapshot`]
+//! to persist and reload complete workspace state cleanly.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use workgraph_schema::Document;
+
+use crate::approvals::{ApprovalInstance, ApprovalTemplate};
+use crate::calendar::CalendarEvent;
+use crate::messenger::{BlobMetadata, Channel, ChannelMessage};
+use crate::org::{Department, InviteToken, UserAccount};
+use crate::tasks::TaskItem;
+use crate::workspace::{DocComment, DocRevisionRecord, DocSpace};
+
+/// Current serialization format version for [`PersistedWorkspaceSnapshot`].
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+fn default_schema_version() -> u32 {
+    SNAPSHOT_SCHEMA_VERSION
+}
+
+fn default_org_name() -> String {
+    "Workdeck Workspace".to_string()
+}
+
+/// Complete JSON-serializable snapshot of a Workdeck office workspace.
+///
+/// Deliberately contains zero database/storage handles so `workdeck-core` stays decoupled
+/// from `workdeck-storage` while supporting atomic snapshot persistence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedWorkspaceSnapshot {
+    /// Snapshot schema format version (currently [`SNAPSHOT_SCHEMA_VERSION`]).
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    /// Human-readable organization display name.
+    #[serde(default = "default_org_name")]
+    pub organization_name: String,
+    /// Whether initial organization setup / onboarding has completed.
+    #[serde(default)]
+    pub initialized: bool,
+    /// Organizational departments.
+    #[serde(default)]
+    pub departments: Vec<Department>,
+    /// Organization user accounts (including server-side password hashes).
+    #[serde(default)]
+    pub users: Vec<UserAccount>,
+    /// Active and historical workspace invite tokens.
+    #[serde(default)]
+    pub invites: Vec<InviteToken>,
+    /// Public, private, and direct-message channels.
+    #[serde(default)]
+    pub channels: Vec<Channel>,
+    /// Chronological channel and thread messages.
+    #[serde(default)]
+    pub messages: Vec<ChannelMessage>,
+    /// Collaborative document spaces / wikis.
+    #[serde(default)]
+    pub doc_spaces: Vec<DocSpace>,
+    /// Dual-representation Workgraph documents.
+    #[serde(default)]
+    pub documents: Vec<Document>,
+    /// Collaborative document comments.
+    #[serde(default)]
+    pub doc_comments: Vec<DocComment>,
+    /// Document revision history snapshots keyed by document ID.
+    #[serde(default)]
+    pub doc_history: BTreeMap<String, Vec<DocRevisionRecord>>,
+    /// Kanban tasks indexed into the Workgraph entity graph.
+    #[serde(default)]
+    pub tasks: Vec<TaskItem>,
+    /// Available OA approval workflow templates.
+    #[serde(default)]
+    pub approval_templates: Vec<ApprovalTemplate>,
+    /// Submitted OA approval workflow instances.
+    #[serde(default)]
+    pub approvals: Vec<ApprovalInstance>,
+    /// Scheduled calendar events and conference room bookings.
+    #[serde(default)]
+    pub calendar_events: Vec<CalendarEvent>,
+    /// Metadata for uploaded content-addressed attachment blobs.
+    #[serde(default)]
+    pub blobs_meta: Vec<BlobMetadata>,
+}
+
+impl Default for PersistedWorkspaceSnapshot {
+    fn default() -> Self {
+        Self {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            organization_name: default_org_name(),
+            initialized: false,
+            departments: Vec::new(),
+            users: Vec::new(),
+            invites: Vec::new(),
+            channels: Vec::new(),
+            messages: Vec::new(),
+            doc_spaces: Vec::new(),
+            documents: Vec::new(),
+            doc_comments: Vec::new(),
+            doc_history: BTreeMap::new(),
+            tasks: Vec::new(),
+            approval_templates: Vec::new(),
+            approvals: Vec::new(),
+            calendar_events: Vec::new(),
+            blobs_meta: Vec::new(),
+        }
+    }
+}

@@ -16,6 +16,9 @@ pub enum WorkdeckError {
     /// Optimistic concurrency or state conflict.
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Conference room panel is already booked for an overlapping time window.
+    #[error("room booking conflict: {0}")]
+    RoomBookingConflict(String),
     /// Operation was forbidden by policy or capability tier.
     #[error("forbidden: {0}")]
     Forbidden(String),
