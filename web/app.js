@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Workdeck Web Operations & Office Console — Clean-Room ES Module
-// Strictly builds all dynamic DOM via createElement + textContent (zero unsafe HTML sinks).
+// Workdeck Agent-Native Office Workspace, WebRTC Meetings & Conference Panel Console
+// Clean-room ES Module: builds ALL dynamic DOM exclusively via createElement + textContent.
 
 'use strict';
 
@@ -17,19 +17,672 @@ const TPVF_HEADER_BYTES = 40;
 const TPVF_MAX_PAYLOAD_BYTES = 512 * 1024;
 const TPVF_MAX_DIMENSION_PX = 7680;
 
-const DEFAULT_CHANNELS = ['ops-general', 'conference-rooms', 'security-approvals', 'release-ota'];
+const VALID_VIEWS = [
+  'messenger',
+  'docs',
+  'tasks',
+  'approvals',
+  'calendar',
+  'panels',
+  'copilot',
+  'directory',
+];
+
+const QUICK_EMOJIS = ['👍', '✅', '🚀', '👀', '❤️'];
+const KANBAN_COLUMNS = ['backlog', 'in_progress', 'in_review', 'done'];
 
 const RISK_META = {
-  l0_read_only: { code: 'L0', label: 'L0 Read-Only', pillClass: 'risk-l0', btnClass: 'tier-l0' },
-  l1_reversible_draft: { code: 'L1', label: 'L1 Reversible', pillClass: 'risk-l1', btnClass: 'tier-l1' },
-  l2_human_consent: { code: 'L2', label: 'L2 Ed25519 HITL', pillClass: 'risk-l2', btnClass: 'tier-l2' },
-  l3_forbidden: { code: 'L3', label: 'L3 Hard-Deny', pillClass: 'risk-l3', btnClass: 'tier-l3' },
+  l0_read_only: { code: 'L0', labelEn: 'L0 Read-Only', labelZh: 'L0 只读', pillClass: 'risk-l0', btnClass: 'tier-l0' },
+  l1_reversible_draft: { code: 'L1', labelEn: 'L1 Reversible', labelZh: 'L1 可逆', pillClass: 'risk-l1', btnClass: 'tier-l1' },
+  l2_human_consent: { code: 'L2', labelEn: 'L2 Ed25519 HITL', labelZh: 'L2 人工签批', pillClass: 'risk-l2', btnClass: 'tier-l2' },
+  l3_forbidden: { code: 'L3', labelEn: 'L3 Hard-Deny', labelZh: 'L3 硬拒绝', pillClass: 'risk-l3', btnClass: 'tier-l3' },
 };
 
-/**
- * Encodes a canonical 40-byte big-endian TPVF binary video packet.
- * Byte-for-byte compatible with telepane-proto and Android TelepaneFrameCodec.kt.
- */
+// ============================================================================
+// Bilingual i18n Dictionary (English / 中文)
+// ============================================================================
+
+const I18N = {
+  en: {
+    skipToMain: 'Skip to main workspace',
+    brandTagline: 'Agent-Native Office Suite',
+    'nav.messenger': 'Messenger',
+    'nav.docs': 'Docs & Wiki',
+    'nav.tasks': 'Tasks & Kanban',
+    'nav.approvals': 'Approvals',
+    'nav.calendar': 'Calendar & Meetings',
+    'nav.panels': 'Panels & Casting',
+    'nav.copilot': 'Copilot, SOPs & Audit',
+    'nav.directory': 'Directory & Admin',
+    'kpi.panelsOnline': 'Panels Online',
+    'kpi.pendingApprovals': 'Pending Approvals',
+    'kpi.sopGates': 'SOP Gates',
+    'kpi.auditChain': 'Audit Chain',
+    'topbar.searchPlaceholder': 'Search messages, docs, tasks, meetings, panels...',
+    'topbar.switchPersona': 'Switch demo persona',
+    'topbar.signOut': 'Sign Out',
+    'topbar.signIn': 'Sign In',
+    'status.connecting': 'Connecting...',
+    'status.demoMode': 'Demo Mode',
+    'status.persistentMode': 'Persistent Mode',
+    'status.unreachable': 'Server Unreachable',
+    'status.onlineSuffix': 'online',
+    'theme.auto': 'Auto',
+    'theme.light': 'Light',
+    'theme.dark': 'Dark',
+    'common.refresh': 'Refresh',
+    'common.create': 'Create',
+    'common.cancel': 'Cancel',
+    'common.close': 'Close',
+    'common.send': 'Send',
+    'common.delete': 'Delete',
+    'common.all': 'All',
+    'common.copy': 'Copy',
+    'common.copied': 'Copied',
+    'messenger.title': 'Messenger',
+    'messenger.subtitle': 'Real-time channels, direct messages, threaded discussions, emoji reactions, file attachments, and interactive Workgraph cards.',
+    'messenger.sync': 'Sync Messages',
+    'messenger.channels': 'Channels',
+    'messenger.newChannelBtn': '+ Channel',
+    'messenger.channelName': 'Channel Name',
+    'messenger.channelTopic': 'Topic',
+    'messenger.channelVisibility': 'Visibility',
+    'messenger.public': 'Public',
+    'messenger.private': 'Private',
+    'messenger.directMessages': 'Direct Messages',
+    'messenger.startDmBtn': '+ DM',
+    'messenger.pickMember': 'Select teammate',
+    'messenger.openDm': 'Open Chat',
+    'messenger.onlineNow': 'Online Presence',
+    'messenger.messageLabel': 'Message',
+    'messenger.composerPlaceholder': 'Write a message, @mention a teammate, or reference workgraph://...',
+    'messenger.attachFile': 'Attach File',
+    'messenger.sendBtn': 'Send Message',
+    'messenger.threadTitle': 'Thread Replies',
+    'messenger.replyPlaceholder': 'Reply in thread...',
+    'messenger.replyBtn': 'Reply',
+    'messenger.emptyChannel': 'No messages in this channel yet. Start the conversation below.',
+    'messenger.deletedMsg': '[Message deleted]',
+    'messenger.repliesLabel': 'replies',
+    'messenger.replyAction': 'Reply',
+    'messenger.typing': 'is typing...',
+    'docs.title': 'Docs & Wiki',
+    'docs.subtitle': 'Dual-representation Workgraph documents with atomic block patches, revision history, comments, and bidirectional entity backlinks.',
+    'docs.reload': 'Reload Docs',
+    'docs.spaces': 'Doc Spaces',
+    'docs.newSpaceBtn': '+ Space',
+    'docs.spaceName': 'Space Name',
+    'docs.spaceDesc': 'Description',
+    'docs.documents': 'Documents',
+    'docs.importTitle': 'Import / Create Markdown',
+    'docs.docIdLabel': 'Document Entity ID',
+    'docs.docIdHint': 'Lowercase alphanumeric, hyphens, underscores, or dots.',
+    'docs.markdownLabel': 'Markdown Content',
+    'docs.importBtn': 'Import Markdown',
+    'docs.selectDoc': 'Select a document',
+    'docs.tabBlocks': 'Blocks',
+    'docs.tabMarkdown': 'Markdown',
+    'docs.tabHistory': 'History',
+    'docs.blockType': 'Block Type',
+    'docs.blockHeading': 'Heading',
+    'docs.blockParagraph': 'Paragraph',
+    'docs.blockChecklist': 'Checklist',
+    'docs.blockCode': 'CodeFence',
+    'docs.blockCallout': 'Callout',
+    'docs.blockContent': 'Content',
+    'docs.blockPlaceholder': 'Append block atomically via DocumentPatch...',
+    'docs.addBlockBtn': 'Add Block',
+    'docs.commentsTitle': 'Comments',
+    'docs.commentPlaceholder': 'Leave a review comment on this document...',
+    'docs.postCommentBtn': 'Comment',
+    'docs.backlinksTitle': 'WorkspaceGraph Backlinks',
+    'docs.refreshGraph': 'Refresh',
+    'docs.incoming': 'Incoming References',
+    'docs.outgoing': 'Outgoing References',
+    'docs.noHistory': 'No revision history recorded yet.',
+    'docs.noComments': 'No comments yet.',
+    'tasks.title': 'Tasks & Kanban',
+    'tasks.subtitle': 'Track deliverables across Backlog, In Progress, In Review, and Done with live WebSocket sync.',
+    'tasks.newTask': 'New Task',
+    'tasks.taskTitle': 'Task Title',
+    'tasks.titlePlaceholder': 'e.g., Prepare Q2 Android panel OTA checklist',
+    'tasks.priority': 'Priority',
+    'tasks.assignee': 'Assignee',
+    'tasks.unassigned': 'Unassigned',
+    'tasks.dueDate': 'Due Date',
+    'tasks.status': 'Column',
+    'tasks.createBtn': '+ New Task',
+    'tasks.prioLow': 'Low',
+    'tasks.prioMedium': 'Medium',
+    'tasks.prioHigh': 'High',
+    'tasks.prioUrgent': 'Urgent',
+    'tasks.colBacklog': 'Backlog',
+    'tasks.colInProgress': 'In Progress',
+    'tasks.colInReview': 'In Review',
+    'tasks.colDone': 'Done',
+    'tasks.emptyCol': 'No tasks here',
+    'approvals.title': 'Approvals Center',
+    'approvals.subtitle': 'Multi-stage enterprise OA workflows (Leave, Expense, Procurement, Access) unified with Cordon L2 Ed25519 human consent.',
+    'approvals.tabOa': 'OA Business Approvals',
+    'approvals.tabCordon': 'Cordon L2 Ed25519 HITL',
+    'approvals.submitTitle': 'Submit Approval Request',
+    'approvals.templateLabel': 'Template',
+    'approvals.requestTitle': 'Request Title',
+    'approvals.titlePlaceholder': 'e.g., Conference room wireless cast dongle procurement',
+    'approvals.stage1Approver': 'Stage 1 Approver',
+    'approvals.stage2Approver': 'Stage 2 Approver (Optional)',
+    'approvals.noneOptional': 'None (1-stage approval)',
+    'approvals.submitBtn': 'Submit Request',
+    'approvals.workflowList': 'Approval Workflows',
+    'approvals.statusFilter': 'Status',
+    'approvals.statusPending': 'Pending',
+    'approvals.statusApproved': 'Approved',
+    'approvals.statusRejected': 'Rejected',
+    'approvals.statusCancelled': 'Cancelled',
+    'approvals.approveBtn': 'Approve',
+    'approvals.rejectBtn': 'Reject',
+    'approvals.withdrawBtn': 'Withdraw',
+    'approvals.commentPlaceholder': 'Decision comment (optional)...',
+    'approvals.emptyOa': 'No OA approval requests match this filter.',
+    'approvals.cordonHeading': 'Pending Cordon L2HumanConsent Challenges',
+    'approvals.cordonDesc': 'Sensitive conference panel and system actions require single-use Ed25519 approval tickets signed strictly inside Rust.',
+    'approvals.emptyCordon': 'No pending Cordon L2 consent challenges. Invoke any L2 action on a conference panel or via Copilot to test Ed25519 HITL approval.',
+    'approvals.reviewSignBtn': 'Review & Sign Ed25519 Ticket',
+    'calendar.title': 'Calendar & Video Meetings',
+    'calendar.subtitle': 'Schedule conflict-checked conference rooms, manage attendee RSVPs, and join live multi-party WebRTC video & screen-share rooms.',
+    'calendar.instantMeeting': 'Start Instant Video Room',
+    'calendar.scheduleTitle': 'Schedule Meeting & Room',
+    'calendar.eventTitle': 'Meeting Title',
+    'calendar.titlePlaceholder': 'Weekly Architecture & Panel Sync',
+    'calendar.agenda': 'Agenda / Notes',
+    'calendar.agendaPlaceholder': 'Optional agenda items...',
+    'calendar.startTime': 'Start Time',
+    'calendar.endTime': 'End Time',
+    'calendar.roomPanel': 'Conference Room Panel (Conflict-Checked)',
+    'calendar.noRoomPanel': 'Online only (no physical room panel)',
+    'calendar.attendees': 'Attendees',
+    'calendar.scheduleBtn': 'Schedule Meeting',
+    'calendar.agendaHeading': 'Upcoming Meetings',
+    'calendar.emptyAgenda': 'No meetings scheduled yet. Create one on the left.',
+    'calendar.joinVideo': 'Join Video Meeting',
+    'calendar.castToPanel': 'Cast to Room Panel',
+    'calendar.rsvpAccepted': 'Accept',
+    'calendar.rsvpTentative': 'Tentative',
+    'calendar.rsvpDeclined': 'Decline',
+    'meeting.copyCode': 'Copy Room Code',
+    'meeting.leave': 'Leave Meeting',
+    'meeting.micOn': 'Mic On',
+    'meeting.micMuted': 'Mic Muted',
+    'meeting.camOn': 'Camera On',
+    'meeting.camOff': 'Camera Off',
+    'meeting.shareScreen': 'Share Screen',
+    'meeting.stopShare': 'Stop Share',
+    'meeting.raiseHand': 'Raise Hand',
+    'meeting.lowerHand': 'Lower Hand',
+    'meeting.chatTitle': 'In-Meeting Chat',
+    'meeting.chatPlaceholder': 'Message participants...',
+    'panels.title': 'Conference Panels & Casting',
+    'panels.subtitle': 'Real-time Telepane screen viewer, remote touch & Android key control, 40-byte TPVF wireless screen casting, Cordon L0–L3 policy controls, and Weir APK OTA verification.',
+    'panels.refreshFleet': 'Refresh Fleet',
+    'panels.fleet': 'Panel Fleet',
+    'panels.noPanelSelected': 'No panel selected',
+    'panels.castCode': 'Cast Code',
+    'panels.sessionCluster': 'Session',
+    'panels.reconnectWs': 'Reconnect WS',
+    'panels.requestConsent': 'Request Consent',
+    'panels.approveDemoConsent': 'Approve Demo Consent',
+    'panels.revokeSession': 'Revoke Session',
+    'panels.castCluster': 'Wireless Cast (TPVF)',
+    'panels.presenterName': 'Presenter name',
+    'panels.castScreen': 'Cast Screen',
+    'panels.castDemo': 'Cast Demo Slide',
+    'panels.prevSlide': 'Prev Slide',
+    'panels.nextSlide': 'Next Slide',
+    'panels.stopCast': 'Stop Cast',
+    'panels.textInputPlaceholder': 'Type text sequence to send to panel...',
+    'panels.sendText': 'Send Text',
+    'panels.cordonHeading': 'Cordon Policy Actions (L0–L3)',
+    'panels.cordonDesc': 'L0/L1 auto-execute & audit; L2 requires Ed25519 HITL approval; L3 is hard-denied.',
+    'hw.back': 'Back',
+    'hw.home': 'Home',
+    'hw.recents': 'Recents',
+    'hw.volDown': 'Vol −',
+    'hw.volUp': 'Vol +',
+    'hw.mute': 'Mute',
+    'hw.wake': 'Wake',
+    'hw.inputSource': 'Input Source',
+    'hw.power': 'Power',
+    'ota.heading': 'Weir Android APK OTA Verifier',
+    'ota.desc': 'Ed25519 signature, channel, monotonic versionCode, min_sdk & pinned cert check.',
+    'ota.loadDemo': 'Load Signed Demo',
+    'ota.currentVer': 'Current SemVer',
+    'ota.currentCode': 'Current versionCode',
+    'ota.deviceSdk': 'Device API Level',
+    'ota.packageName': 'Expected Package Name',
+    'ota.certPin': 'Pinned APK Signing Cert SHA-256',
+    'ota.manifestJson': 'Signed Release Manifest JSON',
+    'ota.manifestPlaceholder': 'Click "Load Signed Demo" to fetch a live Ed25519-signed Weir manifest...',
+    'ota.verifyBtn': 'Verify OTA Manifest',
+    'ota.testDowngrade': 'Test Downgrade Block',
+    'ota.testBadCert': 'Test Bad Cert Pin',
+    'copilot.title': 'AI Copilot, Living SOPs & Audit Chain',
+    'copilot.subtitle': 'Policy-governed Workdeck Copilot, external MCP JSON-RPC gateway, Waybook Living SOPs with human_gate checkpoints, and the SHA-256 audit chain.',
+    'copilot.refreshAll': 'Refresh SOPs & Audit',
+    'copilot.chatTitle': 'Workdeck AI Copilot',
+    'copilot.chatDesc': 'Executes every office & panel command strictly through Cordon L0–L3 policies with automatic Ed25519 L2 prompts.',
+    'copilot.inputPlaceholder': 'Try /summary, /task ..., /diagnose panel-room-301, /restart panel-room-301, or natural Chinese/English...',
+    'copilot.sendBtn': 'Ask Copilot',
+    'copilot.welcome': 'Workdeck Copilot ready. Every request runs through Cordon L0–L3 policies and records to the SHA-256 audit chain. Try a quick prompt above!',
+    'mcp.heading': 'External MCP Gateway',
+    'mcp.desc': 'Connect external AI agents via JSON-RPC 2.0 over authenticated HTTP.',
+    'mcp.endpointLabel': 'Endpoint',
+    'mcp.methodsLabel': 'Methods',
+    'mcp.securityLabel': 'Policy Guard',
+    'mcp.securityDesc': 'Inherits authenticated user RBAC scopes + Cordon L0–L3 audit chain',
+    'mcp.probeBtn': 'Probe MCP tools/list',
+    'mcp.copyUrl': 'Copy Endpoint URL',
+    'sops.catalogHeading': 'Waybook SOP Catalog',
+    'sops.catalogDesc': 'Execute allowlisted procedures against a target conference panel.',
+    'sops.targetPanel': 'Target Panel',
+    'sops.pendingHeading': 'Suspended Human Gates',
+    'sops.pendingDesc': 'Review checkpoints paused at human_gate before resuming execution.',
+    'sops.traceHeading': 'Latest SOP Execution Trace',
+    'sops.runBtn': 'Run SOP',
+    'sops.approveResume': 'Approve & Resume',
+    'sops.rejectEscalate': 'Reject & Escalate',
+    'audit.heading': 'Tamper-Evident SHA-256 Audit Chain',
+    'audit.desc': 'Every L0–L3 action invocation, consent challenge, approval, and denial is cryptographically hash-chained.',
+    'audit.verifyBtn': 'Verify SHA-256 Chain',
+    'audit.exportBtn': 'Export JSONL',
+    'audit.caption': 'Cordon SHA-256 hash-chained audit trail',
+    'audit.colSeq': 'Seq',
+    'audit.colTime': 'Timestamp',
+    'audit.colActor': 'Actor',
+    'audit.colAction': 'Action',
+    'audit.colTier': 'Risk Tier',
+    'audit.colOutcome': 'Outcome',
+    'audit.colDigest': 'Params Digest',
+    'audit.colHash': 'Entry Hash',
+    'directory.title': 'Directory & Admin',
+    'directory.subtitle': 'Organization structure, RBAC member management, time-bounded team invites, and SHA-256 verified workspace backups.',
+    'directory.departments': 'Departments',
+    'directory.newDeptName': 'New Department Name',
+    'directory.parentDept': 'Parent Department',
+    'directory.topLevel': 'Top-level department',
+    'directory.addDeptBtn': 'Add Department',
+    'directory.backupTitle': 'Verified Workspace Backup',
+    'directory.backupDesc': 'Export complete workspace snapshot bundled with a SHA-256 integrity digest.',
+    'directory.backupBtn': 'Download SHA-256 Verified Backup',
+    'directory.members': 'Organization Members',
+    'directory.rbacNote': 'RBAC roles govern Cordon capability scopes across office and conference panel actions.',
+    'directory.invitesTitle': 'Team Invite Codes',
+    'directory.invitesDesc': 'Generate time-limited, usage-bounded codes for onboarding teammates.',
+    'directory.role': 'Role',
+    'directory.department': 'Department',
+    'directory.ttlHours': 'TTL (hrs)',
+    'directory.maxUses': 'Max Uses',
+    'directory.createInviteBtn': 'Generate Code',
+    'directory.activate': 'Activate',
+    'directory.deactivate': 'Deactivate',
+    'directory.dmBtn': 'DM',
+    'auth.badge': 'Workdeck Identity',
+    'auth.title': 'Sign In to Workdeck',
+    'auth.subtitle': 'Authenticate with your workspace account, bootstrap a new organization, or redeem a team invite code.',
+    'auth.tabLogin': 'Sign In',
+    'auth.tabRegister': 'Join with Invite',
+    'auth.tabSetup': 'Setup Workspace',
+    'auth.email': 'Email',
+    'auth.password': 'Password',
+    'auth.signInBtn': 'Sign In',
+    'auth.inviteCode': 'Invite Code',
+    'auth.displayName': 'Display Name',
+    'auth.jobTitle': 'Job Title',
+    'auth.registerBtn': 'Join Workspace',
+    'auth.orgName': 'Organization Name',
+    'auth.ownerEmail': 'Owner Email',
+    'auth.setupBtn': 'Initialize Organization',
+    'search.title': 'Quick Workspace Search',
+    'search.subtitle': 'Search across messages, documents, Kanban tasks, meetings, people, and Android conference panels.',
+    'search.inputLabel': 'Search query',
+    'search.inputPlaceholder': 'Type keywords in English or 中文 (e.g., 投屏, panel-room-301, roadmap)...',
+    'search.emptyPrompt': 'Start typing to search messages, docs, tasks, meetings, people, and panels.',
+    'search.noHits': 'No matching workspace items found.',
+    'consent.badge': 'L2 Human Consent · Ed25519 HITL',
+    'consent.title': 'Authorize Sensitive Panel Action',
+    'consent.summary': 'Review the authoritative server-pinned parameters before minting a single-use Ed25519 consent ticket.',
+    'consent.action': 'Action',
+    'consent.requestId': 'Request ID',
+    'consent.principal': 'Principal',
+    'consent.expiresAt': 'Expires At',
+    'consent.digest': 'Params SHA-256 Digest',
+    'consent.paramsLabel': 'Server-Pinned Parameters (Read-Only)',
+    'consent.footnote': 'Signing keys never leave the Rust server. Pressing Esc dismisses this dialog without approving.',
+    'consent.rejectBtn': 'Reject / Cancel',
+    'consent.approveBtn': 'Approve & Sign Ed25519 Ticket',
+  },
+  zh: {
+    skipToMain: '跳转到主工作区',
+    brandTagline: 'Agent-Native 协同办公套件',
+    'nav.messenger': '消息',
+    'nav.docs': '文档与知识库',
+    'nav.tasks': '任务看板',
+    'nav.approvals': '审批中心',
+    'nav.calendar': '日历与会议',
+    'nav.panels': '会议大屏与投屏',
+    'nav.copilot': 'AI 助手与 SOP',
+    'nav.directory': '通讯录与管理',
+    'kpi.panelsOnline': '在线会议屏',
+    'kpi.pendingApprovals': '待处理审批',
+    'kpi.sopGates': 'SOP 人工门控',
+    'kpi.auditChain': '审计哈希链',
+    'topbar.searchPlaceholder': '全局搜索消息、文档、任务、会议、成员与大屏...',
+    'topbar.switchPersona': '切换演示身份',
+    'topbar.signOut': '退出登录',
+    'topbar.signIn': '登录',
+    'status.connecting': '连接中...',
+    'status.demoMode': '演示模式',
+    'status.persistentMode': '持久化模式',
+    'status.unreachable': '服务器不可达',
+    'status.onlineSuffix': '人在线',
+    'theme.auto': '自动',
+    'theme.light': '浅色',
+    'theme.dark': '深色',
+    'common.refresh': '刷新',
+    'common.create': '创建',
+    'common.cancel': '取消',
+    'common.close': '关闭',
+    'common.send': '发送',
+    'common.delete': '删除',
+    'common.all': '全部',
+    'common.copy': '复制',
+    'common.copied': '已复制',
+    'messenger.title': '团队消息',
+    'messenger.subtitle': '实时群组频道、私信、话题回复抽屉、表情回应、安全文件附件与交互式 Workgraph 卡片。',
+    'messenger.sync': '同步消息',
+    'messenger.channels': '群组频道',
+    'messenger.newChannelBtn': '+ 新建频道',
+    'messenger.channelName': '频道名称',
+    'messenger.channelTopic': '频道主题',
+    'messenger.channelVisibility': '可见范围',
+    'messenger.public': '公开频道',
+    'messenger.private': '私密频道',
+    'messenger.directMessages': '私信会话',
+    'messenger.startDmBtn': '+ 发起私信',
+    'messenger.pickMember': '选择成员',
+    'messenger.openDm': '开始私聊',
+    'messenger.onlineNow': '在线成员',
+    'messenger.messageLabel': '消息内容',
+    'messenger.composerPlaceholder': '输入消息，@提及同事，或引用 workgraph:// 实体...',
+    'messenger.attachFile': '上传附件',
+    'messenger.sendBtn': '发送消息',
+    'messenger.threadTitle': '话题回复',
+    'messenger.replyPlaceholder': '回复此话题...',
+    'messenger.replyBtn': '回复',
+    'messenger.emptyChannel': '当前频道暂无消息，在下方发送第一条消息吧。',
+    'messenger.deletedMsg': '[消息已撤回]',
+    'messenger.repliesLabel': '条回复',
+    'messenger.replyAction': '回复',
+    'messenger.typing': '正在输入...',
+    'docs.title': '协同文档与知识库',
+    'docs.subtitle': '双态 Workgraph 文档，支持原子块级补丁、历史版本快照、文档评论与双向实体反向链接。',
+    'docs.reload': '重载文档',
+    'docs.spaces': '知识库空间',
+    'docs.newSpaceBtn': '+ 新建空间',
+    'docs.spaceName': '空间名称',
+    'docs.spaceDesc': '空间说明',
+    'docs.documents': '文档列表',
+    'docs.importTitle': '导入 / 新建 Markdown',
+    'docs.docIdLabel': '文档实体 ID',
+    'docs.docIdHint': '小写字母、数字、连字符、下划线或点号。',
+    'docs.markdownLabel': 'Markdown 正文',
+    'docs.importBtn': '导入文档',
+    'docs.selectDoc': '请选择文档',
+    'docs.tabBlocks': '块编辑视图',
+    'docs.tabMarkdown': 'Markdown 源码',
+    'docs.tabHistory': '版本历史',
+    'docs.blockType': '块类型',
+    'docs.blockHeading': '标题',
+    'docs.blockParagraph': '正文段落',
+    'docs.blockChecklist': '待办清单',
+    'docs.blockCode': '代码块',
+    'docs.blockCallout': '高亮提示',
+    'docs.blockContent': '内容',
+    'docs.blockPlaceholder': '通过原子 DocumentPatch 追加内容块...',
+    'docs.addBlockBtn': '添加块',
+    'docs.commentsTitle': '文档评论',
+    'docs.commentPlaceholder': '输入评审意见或协作评论...',
+    'docs.postCommentBtn': '发表评论',
+    'docs.backlinksTitle': '图谱反向链接',
+    'docs.refreshGraph': '刷新图谱',
+    'docs.incoming': '入站引用',
+    'docs.outgoing': '出站引用',
+    'docs.noHistory': '暂无历史修订记录。',
+    'docs.noComments': '暂无评论。',
+    'tasks.title': '任务与敏捷看板',
+    'tasks.subtitle': '按待办、进行中、评审中、已完成四列管理团队交付，支持 WebSocket 实时同步。',
+    'tasks.newTask': '新建任务',
+    'tasks.taskTitle': '任务标题',
+    'tasks.titlePlaceholder': '例如：准备 Q2 安卓会议大屏 OTA 验收清单',
+    'tasks.priority': '优先级',
+    'tasks.assignee': '负责人',
+    'tasks.unassigned': '未指派',
+    'tasks.dueDate': '截止日期',
+    'tasks.status': '所在列',
+    'tasks.createBtn': '+ 新建任务',
+    'tasks.prioLow': '低',
+    'tasks.prioMedium': '中',
+    'tasks.prioHigh': '高',
+    'tasks.prioUrgent': '紧急',
+    'tasks.colBacklog': '待办 Backlog',
+    'tasks.colInProgress': '进行中',
+    'tasks.colInReview': '评审中',
+    'tasks.colDone': '已完成',
+    'tasks.emptyCol': '暂无任务',
+    'approvals.title': '统一审批中心',
+    'approvals.subtitle': '企业多级 OA 审批（请假、报销、采购、权限）与 Cordon L2 Ed25519 技术签批统一治理。',
+    'approvals.tabOa': 'OA 业务审批',
+    'approvals.tabCordon': 'Cordon L2 密码学签批',
+    'approvals.submitTitle': '发起 OA 审批',
+    'approvals.templateLabel': '审批模板',
+    'approvals.requestTitle': '申请标题',
+    'approvals.titlePlaceholder': '例如：301 会议室无线投屏配件采购',
+    'approvals.stage1Approver': '一级审批人',
+    'approvals.stage2Approver': '二级审批人（可选）',
+    'approvals.noneOptional': '无（单级审批）',
+    'approvals.submitBtn': '提交审批',
+    'approvals.workflowList': '审批单列表',
+    'approvals.statusFilter': '状态筛选',
+    'approvals.statusPending': '审批中',
+    'approvals.statusApproved': '已通过',
+    'approvals.statusRejected': '已驳回',
+    'approvals.statusCancelled': '已撤销',
+    'approvals.approveBtn': '同意',
+    'approvals.rejectBtn': '驳回',
+    'approvals.withdrawBtn': '撤回',
+    'approvals.commentPlaceholder': '审批意见（可选）...',
+    'approvals.emptyOa': '当前条件下暂无 OA 审批单。',
+    'approvals.cordonHeading': '待签批 Cordon L2HumanConsent 请求',
+    'approvals.cordonDesc': '敏感大屏重启、OTA 等操作需经人工审核，由 Rust 服务端签发一次性 Ed25519 票据。',
+    'approvals.emptyCordon': '暂无待签批的 Cordon L2 请求。可在会议大屏或 AI 助手中触发 L2 操作进行测试。',
+    'approvals.reviewSignBtn': '审核并签发 Ed25519 票据',
+    'calendar.title': '日历与音视频会议',
+    'calendar.subtitle': '会议室大屏冲突检测预约、参会人 RSVP 回执与内置 WebRTC 多人音视频及屏幕共享会议室。',
+    'calendar.instantMeeting': '发起即时视频会议',
+    'calendar.scheduleTitle': '预约会议与会议室',
+    'calendar.eventTitle': '会议主题',
+    'calendar.titlePlaceholder': '周度架构评审与会议室运维同步',
+    'calendar.agenda': '会议议程 / 备注',
+    'calendar.agendaPlaceholder': '可选会议议程...',
+    'calendar.startTime': '开始时间',
+    'calendar.endTime': '结束时间',
+    'calendar.roomPanel': '绑定会议室大屏（自动检测时段冲突）',
+    'calendar.noRoomPanel': '仅线上会议（不占用物理会议室）',
+    'calendar.attendees': '参会成员',
+    'calendar.scheduleBtn': '创建会议',
+    'calendar.agendaHeading': '日程与会议列表',
+    'calendar.emptyAgenda': '暂无会议日程，请在左侧创建。',
+    'calendar.joinVideo': '加入视频会议',
+    'calendar.castToPanel': '一键投屏到会议室',
+    'calendar.rsvpAccepted': '接受',
+    'calendar.rsvpTentative': '待定',
+    'calendar.rsvpDeclined': '谢绝',
+    'meeting.copyCode': '复制会议码',
+    'meeting.leave': '离开会议',
+    'meeting.micOn': '麦克风已开',
+    'meeting.micMuted': '麦克风已静音',
+    'meeting.camOn': '摄像头已开',
+    'meeting.camOff': '摄像头已关',
+    'meeting.shareScreen': '共享屏幕',
+    'meeting.stopShare': '停止共享',
+    'meeting.raiseHand': '举手发言',
+    'meeting.lowerHand': '取消举手',
+    'meeting.chatTitle': '会中聊天',
+    'meeting.chatPlaceholder': '发送会中消息...',
+    'panels.title': '会议大屏与无线投屏',
+    'panels.subtitle': '实时 Telepane 远控画面、触控与安卓按键控制、40 字节 TPVF 无线投屏、Cordon L0–L3 策略与 Weir APK OTA 校验。',
+    'panels.refreshFleet': '刷新大屏列表',
+    'panels.fleet': '大屏设备池',
+    'panels.noPanelSelected': '未选择大屏',
+    'panels.castCode': '投屏码',
+    'panels.sessionCluster': '远控会话',
+    'panels.reconnectWs': '重连 WS',
+    'panels.requestConsent': '请求远控授权',
+    'panels.approveDemoConsent': '演示一键授权',
+    'panels.revokeSession': '撤销会话',
+    'panels.castCluster': '无线投屏 (TPVF)',
+    'panels.presenterName': '投屏人姓名',
+    'panels.castScreen': '投送本机屏幕',
+    'panels.castDemo': '投送演示幻灯片',
+    'panels.prevSlide': '上一页',
+    'panels.nextSlide': '下一页',
+    'panels.stopCast': '停止投屏',
+    'panels.textInputPlaceholder': '输入要发送到安卓大屏的文本...',
+    'panels.sendText': '发送文本',
+    'panels.cordonHeading': 'Cordon 策略动作 (L0–L3)',
+    'panels.cordonDesc': 'L0/L1 自动执行并审计；L2 需 Ed25519 人工签批；L3 永久硬拒绝。',
+    'hw.back': '返回',
+    'hw.home': '主页',
+    'hw.recents': '多任务',
+    'hw.volDown': '音量 −',
+    'hw.volUp': '音量 +',
+    'hw.mute': '静音',
+    'hw.wake': '唤醒',
+    'hw.inputSource': '信号源',
+    'hw.power': '电源',
+    'ota.heading': 'Weir 安卓 APK OTA 验签器',
+    'ota.desc': '严格校验 Ed25519 签名、发布通道、递增 versionCode、min_sdk 与签名证书 SHA-256 钉扎。',
+    'ota.loadDemo': '加载签名示例',
+    'ota.currentVer': '当前 SemVer',
+    'ota.currentCode': '当前 versionCode',
+    'ota.deviceSdk': '设备 API 级别',
+    'ota.packageName': '预期包名',
+    'ota.certPin': '钉扎签名证书 SHA-256',
+    'ota.manifestJson': '签名发布清单 JSON',
+    'ota.manifestPlaceholder': '点击“加载签名示例”获取服务端实时签发的 Weir 清单...',
+    'ota.verifyBtn': '验证 OTA 清单',
+    'ota.testDowngrade': '测试防降级拦截',
+    'ota.testBadCert': '测试错误证书拦截',
+    'copilot.title': 'AI 助手、活文档 SOP 与审计链',
+    'copilot.subtitle': '受 Cordon L0–L3 治理的 Workdeck AI 助手、外部 MCP JSON-RPC 网关、Waybook 活 SOP 与 SHA-256 不可篡改审计链。',
+    'copilot.refreshAll': '刷新 SOP 与审计',
+    'copilot.chatTitle': 'Workdeck AI 助手',
+    'copilot.chatDesc': '所有办公与大屏指令均经 Cordon L0–L3 权限策略执行，L2 操作自动弹出 Ed25519 人工确认。',
+    'copilot.inputPlaceholder': '试试 /summary、/task ...、/diagnose panel-room-301、/restart panel-room-301 或自然语言中文指令...',
+    'copilot.sendBtn': '发送指令',
+    'copilot.welcome': 'Workdeck AI 助手已就绪。每条指令都受 Cordon L0–L3 安全策略约束并写入 SHA-256 审计链，点击上方快捷指令即可体验！',
+    'mcp.heading': '外部 MCP 网关',
+    'mcp.desc': '支持外部 AI Agent 通过认证 HTTP JSON-RPC 2.0 接入 Workdeck 能力。',
+    'mcp.endpointLabel': '接口地址',
+    'mcp.methodsLabel': '支持方法',
+    'mcp.securityLabel': '安全护栏',
+    'mcp.securityDesc': '严格继承当前登录用户 RBAC 作用域与 Cordon L0–L3 审计链',
+    'mcp.probeBtn': '探测 MCP tools/list',
+    'mcp.copyUrl': '复制接口地址',
+    'sops.catalogHeading': 'Waybook SOP 流程库',
+    'sops.catalogDesc': '针对目标会议室大屏运行白名单化运维标准作业程序。',
+    'sops.targetPanel': '目标大屏',
+    'sops.pendingHeading': '挂起的人工门控',
+    'sops.pendingDesc': '审核停留在 human_gate 的检查点，批准后继续执行。',
+    'sops.traceHeading': '最新 SOP 执行轨迹',
+    'sops.runBtn': '运行 SOP',
+    'sops.approveResume': '批准并继续',
+    'sops.rejectEscalate': '驳回并升级',
+    'audit.heading': 'SHA-256 防篡改审计哈希链',
+    'audit.desc': '每次 L0–L3 动作调用、签批请求、同意与拒绝均按顺序串联 SHA-256 哈希。',
+    'audit.verifyBtn': '校验 SHA-256 哈希链',
+    'audit.exportBtn': '导出 JSONL',
+    'audit.caption': 'Cordon SHA-256 哈希链审计日志',
+    'audit.colSeq': '序号',
+    'audit.colTime': '时间',
+    'audit.colActor': '执行者',
+    'audit.colAction': '动作',
+    'audit.colTier': '风险等级',
+    'audit.colOutcome': '结果',
+    'audit.colDigest': '参数摘要',
+    'audit.colHash': '哈希链值',
+    'directory.title': '组织通讯录与管理',
+    'directory.subtitle': '部门组织架构、成员 RBAC 角色与启停控制、限时邀请码生成与 SHA-256 校验工作区备份。',
+    'directory.departments': '部门架构',
+    'directory.newDeptName': '新部门名称',
+    'directory.parentDept': '上级部门',
+    'directory.topLevel': '顶级部门',
+    'directory.addDeptBtn': '添加部门',
+    'directory.backupTitle': 'SHA-256 校验备份',
+    'directory.backupDesc': '一键导出完整工作区 JSON 快照及其 SHA-256 完整性校验码。',
+    'directory.backupBtn': '下载 SHA-256 校验备份',
+    'directory.members': '组织成员',
+    'directory.rbacNote': 'RBAC 角色决定成员在办公协同与会议室大屏上的 Cordon 作用域权限。',
+    'directory.invitesTitle': '团队邀请码管理',
+    'directory.invitesDesc': '生成带有效期和使用次数上限的邀请码，用于新成员自助注册。',
+    'directory.role': '授予角色',
+    'directory.department': '所属部门',
+    'directory.ttlHours': '有效期(时)',
+    'directory.maxUses': '上限次数',
+    'directory.createInviteBtn': '生成邀请码',
+    'directory.activate': '启用',
+    'directory.deactivate': '停用',
+    'directory.dmBtn': '私信',
+    'auth.badge': 'Workdeck 身份认证',
+    'auth.title': '登录 Workdeck 工作区',
+    'auth.subtitle': '使用组织账号登录、初始化全新企业工作区，或使用团队邀请码加入。',
+    'auth.tabLogin': '账号登录',
+    'auth.tabRegister': '邀请码加入',
+    'auth.tabSetup': '初始化组织',
+    'auth.email': '邮箱',
+    'auth.password': '密码',
+    'auth.signInBtn': '立即登录',
+    'auth.inviteCode': '邀请码',
+    'auth.displayName': '显示姓名',
+    'auth.jobTitle': '职位头衔',
+    'auth.registerBtn': '加入工作区',
+    'auth.orgName': '组织名称',
+    'auth.ownerEmail': '所有者邮箱',
+    'auth.setupBtn': '完成组织初始化',
+    'search.title': '全局双语快速搜索',
+    'search.subtitle': '一键检索消息、文档、任务看板、会议日程、组织成员与安卓会议大屏。',
+    'search.inputLabel': '搜索关键词',
+    'search.inputPlaceholder': '输入中文或英文关键词（如：投屏、panel-room-301、roadmap）...',
+    'search.emptyPrompt': '输入关键词以搜索消息、文档、任务、会议、成员和大屏。',
+    'search.noHits': '未找到匹配的工作区内容。',
+    'consent.badge': 'L2 人工确认 · Ed25519 HITL',
+    'consent.title': '审批敏感大屏操作',
+    'consent.summary': '请核对服务端锁定的权威参数，确认后由 Rust 服务端签发一次性 Ed25519 授权票据。',
+    'consent.action': '操作动作',
+    'consent.requestId': '请求编号',
+    'consent.principal': '操作主体',
+    'consent.expiresAt': '过期时间',
+    'consent.digest': '参数 SHA-256 摘要',
+    'consent.paramsLabel': '服务端锁定参数（只读）',
+    'consent.footnote': '签名私钥永不离开 Rust 服务端。按 Esc 键将直接关闭窗口且不批准该请求。',
+    'consent.rejectBtn': '拒绝 / 取消',
+    'consent.approveBtn': '批准并签发 Ed25519 票据',
+  },
+};
+
+// ============================================================================
+// TPVF Binary Video Frame Codec
+// ============================================================================
+
 function encodeTpvfFrame({
   codec = TPVF_CODEC_JPEG,
   rotation = 0,
@@ -67,13 +720,9 @@ function encodeTpvfFrame({
   view.setUint32(32, height >>> 0, false);
   view.setUint32(36, payloadBytes.byteLength >>> 0, false);
   bytes.set(payloadBytes, TPVF_HEADER_BYTES);
-
   return buffer;
 }
 
-/**
- * Decodes and validates a canonical 40-byte big-endian TPVF binary video packet.
- */
 function decodeTpvfFrame(arrayBuffer) {
   if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < TPVF_HEADER_BYTES) {
     return { ok: false, error: 'Truncated TPVF packet' };
@@ -178,6 +827,198 @@ function byId(id) {
   return document.getElementById(id);
 }
 
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    parts.push(String.fromCharCode.apply(null, slice));
+  }
+  return window.btoa(parts.join(''));
+}
+
+function formatBytes(size) {
+  const n = Number(size) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+// ============================================================================
+// Application State
+// ============================================================================
+
+const state = {
+  lang: 'en',
+  activeView: 'panels',
+  auth: {
+    initialized: true,
+    demo: true,
+    organization_name: 'Workdeck',
+    authenticated: false,
+    user: null,
+    demo_users: [],
+  },
+  summary: null,
+
+  // Directory & Org
+  departments: [],
+  members: [],
+  invites: [],
+
+  // Realtime Presence (/ws/workspace)
+  workspaceWs: null,
+  workspaceWsStatus: 'disconnected',
+  workspaceWsReconnectTimer: null,
+  workspaceWsPingTimer: null,
+  onlineUsers: [],
+  typingPeers: new Map(), // key: `${channel}:${userId}` -> { displayName, channel, expiresAt }
+  lastTypingEmitAt: 0,
+
+  // Messenger
+  channels: [],
+  selectedChannelKey: 'general',
+  messages: [],
+  pendingAttachments: [],
+  activeThreadRootId: null,
+  threadReplies: [],
+
+  // Docs & Wiki
+  docSpaces: [],
+  docs: [],
+  selectedDocId: null,
+  docViewTab: 'blocks', // blocks | raw | history
+  docComments: [],
+  docHistory: [],
+  backlinks: { uri: '', incoming: [], outgoing: [] },
+
+  // Tasks & Kanban
+  tasks: [],
+  taskFilterPriority: '',
+  taskFilterAssignee: '',
+  highlightedTaskId: null,
+
+  // Approvals
+  approvalTab: 'oa', // oa | cordon
+  approvalTemplates: [],
+  approvals: [],
+  approvalStatusFilter: '',
+  consents: [],
+
+  // Calendar & WebRTC Meeting Room
+  calendarEvents: [],
+  meeting: {
+    active: false,
+    meetingId: null,
+    title: '',
+    roomPanelId: null,
+    ws: null,
+    myPeerId: null,
+    participants: new Map(), // peerId -> participant
+    peers: new Map(), // peerId -> { pc, stream }
+    localStream: null,
+    screenStream: null,
+    audioEnabled: false,
+    videoEnabled: false,
+    screenSharing: false,
+    handRaised: false,
+    chat: [],
+  },
+
+  // Conference Panels & TPVF Casting
+  panels: [],
+  selectedPanelId: null,
+  actions: [],
+  ws: null,
+  wsPanelId: null,
+  wsStatus: 'disconnected',
+  wsReconnectTimer: null,
+  wsReconnectAttempt: 0,
+  frameCountWindow: 0,
+  frameFps: 0,
+  lastFpsTick: performance.now(),
+  lastFrameMeta: { width: 0, height: 0, seq: 0n, bytes: 0, rotation: 0 },
+  lastFrameBitmap: null,
+  lastImageRect: { x: 0, y: 0, w: 960, h: 540 },
+  activeTouch: null,
+  lastMoveSentAt: 0,
+  castMode: null,
+  castStream: null,
+  castVideoEl: null,
+  castTimer: null,
+  castSlideIndex: 0,
+  castSeq: 1n,
+  castBusy: false,
+  offscreenCanvas: null,
+  offscreenCtx: null,
+  otaDemoLoaded: false,
+
+  // Copilot, SOPs & Audit
+  copilotHistory: [],
+  sops: [],
+  sopPending: [],
+  latestSopTrace: null,
+  auditEntries: [],
+  auditVerified: null,
+
+  // Global Search & Consent Dialog
+  searchDebounceTimer: null,
+  searchHits: [],
+  activeConsentPrompt: null,
+  deferredToasts: [],
+};
+
+// ============================================================================
+// i18n Helpers
+// ============================================================================
+
+function t(key) {
+  const dict = I18N[state.lang] || I18N.en;
+  return dict[key] ?? I18N.en[key] ?? key;
+}
+
+function applyI18n() {
+  document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+  document.documentElement.setAttribute('data-lang', state.lang);
+
+  for (const node of document.querySelectorAll('[data-i18n]')) {
+    const key = node.dataset.i18n;
+    if (key) node.textContent = t(key);
+  }
+  for (const node of document.querySelectorAll('[data-i18n-placeholder]')) {
+    const key = node.dataset.i18nPlaceholder;
+    if (key) node.setAttribute('placeholder', t(key));
+  }
+
+  const langBtn = byId('lang-toggle-btn');
+  if (langBtn) {
+    langBtn.textContent = state.lang === 'zh' ? 'English' : '中文';
+  }
+
+  renderHeaderAndRail();
+  renderMessengerView();
+  renderDocsView();
+  renderTasksView();
+  renderApprovalsView();
+  renderCalendarView();
+  renderPanelsView();
+  renderCopilotView();
+  renderSopsView();
+  renderAuditTable();
+  renderDirectoryView();
+}
+
+function initLanguageToggle() {
+  const saved = window.localStorage.getItem('workdeck-lang');
+  state.lang = saved === 'zh' ? 'zh' : 'en';
+  byId('lang-toggle-btn').addEventListener('click', () => {
+    state.lang = state.lang === 'zh' ? 'en' : 'zh';
+    window.localStorage.setItem('workdeck-lang', state.lang);
+    applyI18n();
+  });
+}
+
 // ============================================================================
 // Resilient API & Normalization Utilities
 // ============================================================================
@@ -187,11 +1028,17 @@ async function apiRequest(path, options = {}) {
     method: options.method || 'GET',
     headers: {
       Accept: 'application/json',
-      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.rawBody !== undefined
+        ? { 'Content-Type': 'application/json' }
+        : options.body !== undefined
+          ? { 'Content-Type': 'application/json' }
+          : {}),
     },
     credentials: 'same-origin',
   };
-  if (options.body !== undefined) {
+  if (options.rawBody !== undefined) {
+    init.body = options.rawBody;
+  } else if (options.body !== undefined) {
     init.body = JSON.stringify(options.body);
   }
   const resp = await fetch(`${window.location.origin}${path}`, init);
@@ -205,11 +1052,16 @@ async function apiRequest(path, options = {}) {
     }
   }
   if (!resp.ok) {
+    if (resp.status === 401 && !path.startsWith('/api/auth/')) {
+      state.auth.authenticated = false;
+      openAuthDialog();
+    }
     const message =
       (data && (data.error || data.message || data.detail)) ||
       `HTTP ${resp.status} ${resp.statusText}`;
     const err = new Error(message);
     err.status = resp.status;
+    err.code = data && data.code ? data.code : null;
     err.data = data;
     throw err;
   }
@@ -230,12 +1082,12 @@ function formatTimestamp(ts) {
   if (!ts) return '—';
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return String(ts);
-  return date.toLocaleString(undefined, {
+  const locale = state.lang === 'zh' ? 'zh-CN' : undefined;
+  return date.toLocaleString(locale, {
     month: 'short',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    second: '2-digit',
   });
 }
 
@@ -243,6 +1095,36 @@ function shortHash(hex, len = 14) {
   if (!hex || typeof hex !== 'string') return '—';
   if (hex.length <= len) return hex;
   return `${hex.slice(0, len)}…`;
+}
+
+function normalizeChannelSlug(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^#+/, '')
+    .toLowerCase();
+}
+
+function currentUser() {
+  return state.auth.user || null;
+}
+
+function isAdminOrOwner() {
+  const u = currentUser();
+  return Boolean(u && (u.role === 'owner' || u.role === 'admin'));
+}
+
+function resolveUserName(idOrEmail) {
+  if (!idOrEmail) return '—';
+  const found = state.members.find(
+    (m) => m.id === idOrEmail || m.email === idOrEmail,
+  );
+  return found ? found.display_name : String(idOrEmail);
+}
+
+function userInitials(name) {
+  const clean = String(name || 'W').trim();
+  if (!clean) return 'W';
+  return clean.slice(0, 1).toUpperCase();
 }
 
 function entityRefToUri(ref) {
@@ -267,6 +1149,7 @@ function docIdFromDoc(doc) {
 
 function docUriFromDoc(doc) {
   if (!doc) return '';
+  if (doc.uri) return String(doc.uri);
   if (doc.doc_ref) return entityRefToUri(doc.doc_ref);
   const id = docIdFromDoc(doc);
   return id ? `workgraph://document/${id}` : '';
@@ -277,10 +1160,10 @@ function normalizePrompt(raw) {
   return {
     requestId: raw.requestId || raw.request_id || '',
     action: raw.action || '',
-    summary: raw.summary || 'Authorize this L2 action with an Ed25519 consent ticket.',
+    summary: raw.summary || t('consent.summary'),
     paramsPreview: raw.paramsPreview !== undefined ? raw.paramsPreview : raw.params_preview,
     paramsDigest: raw.paramsDigest || raw.params_digest || '',
-    principalId: raw.principalId || raw.principal_id || 'operator@example.com',
+    principalId: raw.principalId || raw.principal_id || 'alice@example.com',
     agentId: raw.agentId || raw.agent_id || null,
     createdAt: raw.createdAt || raw.created_at || '',
     expiresAt: raw.expiresAt || raw.expires_at || '',
@@ -304,24 +1187,35 @@ function renderRiskPill(tier) {
     return el('span', { className: 'badge-neutral', text: tier ? String(tier) : 'Unknown' });
   }
   const meta = RISK_META[key];
-  return el('span', { className: `risk-pill ${meta.pillClass}`, text: meta.label });
+  return el('span', {
+    className: `risk-pill ${meta.pillClass}`,
+    text: state.lang === 'zh' ? meta.labelZh : meta.labelEn,
+  });
 }
 
 function describeAuditOutcome(outcome) {
-  if (!outcome) return { label: 'Unknown', tone: 'status-neutral', detail: '' };
+  if (!outcome) return { label: '—', tone: 'status-neutral', detail: '' };
   if (typeof outcome === 'string') {
     const low = outcome.toLowerCase();
-    if (low === 'allowed') return { label: '✓ Allowed', tone: 'status-ok', detail: '' };
-    if (low === 'consent_required') return { label: '⏳ Consent Required', tone: 'status-warn', detail: '' };
+    if (low === 'allowed') {
+      return { label: state.lang === 'zh' ? '✓ 允许' : '✓ Allowed', tone: 'status-ok', detail: '' };
+    }
+    if (low === 'consent_required') {
+      return {
+        label: state.lang === 'zh' ? '⏳ 待人工签批' : '⏳ Consent Required',
+        tone: 'status-warn',
+        detail: '',
+      };
+    }
     return { label: outcome, tone: 'status-neutral', detail: '' };
   }
   if (outcome.denied) {
     const reason = typeof outcome.denied === 'string' ? outcome.denied : outcome.denied.reason || '';
-    return { label: '✕ Denied', tone: 'status-danger', detail: reason };
+    return { label: state.lang === 'zh' ? '✕ 拒绝' : '✕ Denied', tone: 'status-danger', detail: reason };
   }
   if (outcome.failed) {
     const err = typeof outcome.failed === 'string' ? outcome.failed : outcome.failed.error || '';
-    return { label: '! Failed', tone: 'status-danger', detail: err };
+    return { label: state.lang === 'zh' ? '! 失败' : '! Failed', tone: 'status-danger', detail: err };
   }
   return { label: JSON.stringify(outcome), tone: 'status-neutral', detail: '' };
 }
@@ -364,66 +1258,34 @@ function renderDocToMarkdown(doc) {
   return lines.join('\n\n');
 }
 
-// ============================================================================
-// Application State
-// ============================================================================
-
-const state = {
-  activeView: 'panels',
-  summary: null,
-  principalId: 'alice@example.com',
-  messages: [],
-  cards: [],
-  selectedChannel: 'all',
-  docs: [],
-  selectedDocId: null,
-  showRawMarkdown: false,
-  backlinks: { uri: '', incoming: [], outgoing: [] },
-  panels: [],
-  selectedPanelId: null,
-  actions: [],
-  consents: [],
-  sops: [],
-  sopPending: [],
-  latestSopTrace: null,
-  auditEntries: [],
-  auditVerified: null,
-  otaDemoLoaded: false,
-
-  // Active native <dialog> L2 consent prompt
-  activeConsentPrompt: null,
-  deferredToasts: [],
-
-  // Active panel WebSocket & remote rendering state
-  ws: null,
-  wsPanelId: null,
-  wsStatus: 'disconnected',
-  wsReconnectTimer: null,
-  wsReconnectAttempt: 0,
-  frameCountWindow: 0,
-  frameFps: 0,
-  lastFpsTick: performance.now(),
-  lastFrameMeta: { width: 0, height: 0, seq: 0n, bytes: 0, rotation: 0 },
-  lastFrameBitmap: null,
-  lastImageRect: { x: 0, y: 0, w: 960, h: 540 },
-  activeTouch: null,
-  lastMoveSentAt: 0,
-
-  // Wireless Cast TO Panel (TPVF outbound)
-  castMode: null, // null | 'screen' | 'demo'
-  castStream: null,
-  castVideoEl: null,
-  castTimer: null,
-  castSlideIndex: 0,
-  castSeq: 1n,
-  castBusy: false,
-  offscreenCanvas: null,
-  offscreenCtx: null,
-};
+async function copyText(text, label) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = el('textarea', { className: 'visually-hidden' });
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    showToast(`${t('common.copied')}: ${label || text}`, 'ok');
+  } catch (err) {
+    showToast(`Copy failed: ${err.message}`, 'warn');
+  }
+}
 
 // ============================================================================
-// Accessible Notifications (Modern Web Guidance: suppressed while modal open)
+// Accessible Notifications (suppressed while any modal <dialog> is open)
 // ============================================================================
+
+function anyModalDialogOpen() {
+  for (const d of document.querySelectorAll('dialog')) {
+    if (d.open) return true;
+  }
+  return false;
+}
 
 function announceToScreenReader(message) {
   if (typeof document.ariaNotify === 'function') {
@@ -431,7 +1293,7 @@ function announceToScreenReader(message) {
       document.ariaNotify(message);
       return;
     } catch {
-      // Fall back to live region
+      // Fallback to live region
     }
   }
   const announcer = byId('sr-announcer');
@@ -444,8 +1306,7 @@ function announceToScreenReader(message) {
 }
 
 function showToast(message, tone = 'info') {
-  const dialog = byId('consent-dialog');
-  if (dialog && dialog.open) {
+  if (anyModalDialogOpen()) {
     state.deferredToasts.push({ message, tone });
     return;
   }
@@ -473,8 +1334,8 @@ function showToast(message, tone = 'info') {
   const closeBtn = el('button', {
     type: 'button',
     className: 'toast-close',
-    'aria-label': 'Dismiss notification',
-    text: 'Close',
+    'aria-label': t('common.close'),
+    text: t('common.close'),
   });
 
   const removeToast = () => {
@@ -520,10 +1381,11 @@ function showToast(message, tone = 'info') {
   announceToScreenReader(message);
   dismissTimer = window.setTimeout(() => {
     if (!paused) removeToast();
-  }, 6000);
+  }, 5500);
 }
 
 function flushDeferredToasts() {
+  if (anyModalDialogOpen()) return;
   const queue = state.deferredToasts.splice(0, state.deferredToasts.length);
   for (const item of queue) {
     showToast(item.message, item.tone);
@@ -544,7 +1406,7 @@ function setBanner(id, message, tone = 'info') {
 }
 
 // ============================================================================
-// Theme Selector (respects system color-scheme by default)
+// Theme Switcher (respects system color-scheme by default)
 // ============================================================================
 
 function initThemeSwitcher() {
@@ -573,10 +1435,8 @@ function applyTheme(choice) {
 }
 
 // ============================================================================
-// Navigation & Workspace Views
+// Navigation & View Switching (8 Workspace Modules)
 // ============================================================================
-
-const VALID_VIEWS = ['feed', 'docs', 'panels', 'sops'];
 
 function switchView(viewId, updateHash = true) {
   if (!VALID_VIEWS.includes(viewId)) return;
@@ -584,13 +1444,10 @@ function switchView(viewId, updateHash = true) {
 
   for (const id of VALID_VIEWS) {
     const section = byId(`view-${id}`);
-    if (section) {
-      section.hidden = id !== viewId;
-    }
+    if (section) section.hidden = id !== viewId;
   }
   for (const btn of document.querySelectorAll('.nav-item')) {
-    const isCurrent = btn.dataset.view === viewId;
-    btn.setAttribute('aria-current', isCurrent ? 'page' : 'false');
+    btn.setAttribute('aria-current', btn.dataset.view === viewId ? 'page' : 'false');
   }
 
   if (updateHash && window.location.hash !== `#${viewId}`) {
@@ -604,83 +1461,653 @@ function switchView(viewId, updateHash = true) {
 
 function initNavigation() {
   for (const btn of document.querySelectorAll('.nav-item')) {
-    btn.addEventListener('click', () => {
-      switchView(btn.dataset.view);
-    });
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
   }
   window.addEventListener('hashchange', () => {
     const hash = window.location.hash.replace(/^#/, '');
-    if (VALID_VIEWS.includes(hash)) {
-      switchView(hash, false);
-    }
+    if (VALID_VIEWS.includes(hash)) switchView(hash, false);
   });
   const initialHash = window.location.hash.replace(/^#/, '');
-  switchView(VALID_VIEWS.includes(initialHash) ? initialHash : 'panels', false);
+  switchView(VALID_VIEWS.includes(initialHash) ? initialHash : 'messenger', false);
 }
 
 // ============================================================================
-// Topbar & KPI Rendering
+// Header, Left Rail KPIs & Demo Persona Switcher
 // ============================================================================
 
-function renderHeaderAndKpis() {
+function renderHeaderAndRail() {
+  const orgName =
+    state.auth.organization_name ||
+    (state.summary && state.summary.organization_name) ||
+    'Workdeck';
+  byId('org-name-label').textContent = orgName;
+
   const modePill = byId('server-mode-pill');
   const modeText = byId('server-mode-text');
-  if (state.summary) {
-    const demo = Boolean(
-      state.summary.demo_mode ||
-        state.summary.demo ||
-        state.panels.some((p) => p.simulated),
-    );
+  if (state.summary || state.auth.authenticated) {
     modePill.className = 'status-pill status-ok';
-    modeText.textContent = demo ? 'Server Online · Demo Fleet' : 'Server Online';
-    const principal =
-      state.summary.principal_id ||
-      (state.summary.principal && state.summary.principal.id) ||
-      state.principalId;
-    state.principalId = principal;
+    modeText.textContent = state.auth.demo ? t('status.demoMode') : t('status.persistentMode');
   }
-  const principalLabel = byId('principal-label');
-  if (principalLabel) principalLabel.textContent = state.principalId;
 
-  const onlineCount = state.panels.filter((p) => p.online).length;
-  byId('kpi-panels-online').textContent = `${onlineCount}/${state.panels.length}`;
-  byId('kpi-pending-consents').textContent = String(state.consents.length);
+  // Real-time /ws/workspace pill
+  const rtPill = byId('ws-realtime-pill');
+  const rtText = byId('ws-realtime-text');
+  if (state.workspaceWsStatus === 'connected') {
+    rtPill.className = 'status-pill status-ok';
+    rtText.textContent = state.lang === 'zh' ? '实时同步中' : 'RT: Live';
+  } else if (state.workspaceWsStatus === 'connecting') {
+    rtPill.className = 'status-pill status-warn';
+    rtText.textContent = state.lang === 'zh' ? '实时连接中' : 'RT: Syncing';
+  } else {
+    rtPill.className = 'status-pill status-neutral';
+    rtText.textContent = state.lang === 'zh' ? '实时离线' : 'RT: Offline';
+  }
+
+  const onlineCount = state.onlineUsers.length;
+  byId('online-users-text').textContent = `${onlineCount} ${t('status.onlineSuffix')}`;
+
+  // User card in rail + auth button
+  const u = currentUser();
+  if (u) {
+    byId('rail-user-avatar').textContent = userInitials(u.display_name || u.email);
+    byId('rail-user-name').textContent = u.display_name || u.email;
+    byId('rail-user-role').textContent = `${u.role} · ${u.email}`;
+    byId('auth-account-btn').textContent = t('topbar.signOut');
+    const presenterInput = byId('cast-presenter-name');
+    if (presenterInput && !presenterInput.dataset.userEdited) {
+      presenterInput.value = `${u.display_name || u.email} (Workdeck)`;
+    }
+  } else {
+    byId('rail-user-avatar').textContent = '?';
+    byId('rail-user-name').textContent = state.lang === 'zh' ? '未登录' : 'Signed Out';
+    byId('rail-user-role').textContent = '—';
+    byId('auth-account-btn').textContent = t('topbar.signIn');
+  }
+
+  // Demo Persona Switcher
+  const switcherWrap = byId('demo-persona-switcher');
+  const switcherSelect = byId('demo-persona-select');
+  if (state.auth.demo && Array.isArray(state.auth.demo_users) && state.auth.demo_users.length > 0) {
+    switcherWrap.hidden = false;
+    const roleMap = {
+      owner: 'Owner',
+      admin: 'Admin',
+      operator: 'IT Ops',
+      member: 'Member',
+      guest: 'Guest',
+    };
+    const activeId = u ? u.id : '';
+    switcherSelect.replaceChildren(
+      ...state.auth.demo_users.map((du) =>
+        el('option', {
+          value: du.id,
+          selected: du.id === activeId,
+          text: `${du.display_name} · ${roleMap[du.role] || du.role}`,
+        }),
+      ),
+    );
+  } else {
+    switcherWrap.hidden = true;
+  }
+
+  // KPIs & Badges
+  const onlinePanels = state.panels.filter((p) => p.online).length;
+  byId('kpi-panels-online').textContent = `${onlinePanels}/${state.panels.length}`;
+
+  const pendingOa = state.approvals.filter((a) => a.status === 'pending').length;
+  const totalPendingApprovals = pendingOa + state.consents.length;
+  byId('kpi-pending-approvals').textContent = String(totalPendingApprovals);
   byId('kpi-pending-sops').textContent = String(state.sopPending.length);
 
   const auditKpi = byId('kpi-audit-chain');
   if (state.auditVerified === true) {
-    auditKpi.textContent = `✓ Verified (${state.auditEntries.length})`;
+    auditKpi.textContent = `✓ (${state.auditEntries.length})`;
   } else if (state.auditVerified === false) {
-    auditKpi.textContent = '✕ Integrity Alert';
+    auditKpi.textContent = '✕ Alert';
   } else {
-    auditKpi.textContent = `${state.auditEntries.length} entries`;
+    auditKpi.textContent = String(state.auditEntries.length);
   }
 
-  // Nav badges
-  const feedBadge = byId('nav-badge-feed');
-  feedBadge.textContent = String(state.messages.length + state.consents.length);
-  feedBadge.classList.toggle('has-alert', state.consents.length > 0);
-
+  byId('nav-badge-messenger').textContent = String(state.messages.length);
   byId('nav-badge-docs').textContent = String(state.docs.length);
+  byId('nav-badge-tasks').textContent = String(state.tasks.filter((tk) => tk.status !== 'done').length);
+
+  const approvalsBadge = byId('nav-badge-approvals');
+  approvalsBadge.textContent = String(totalPendingApprovals);
+  approvalsBadge.classList.toggle('has-alert', totalPendingApprovals > 0);
+
+  byId('nav-badge-calendar').textContent = String(state.calendarEvents.length);
   byId('nav-badge-panels').textContent = String(state.panels.length);
 
-  const sopsBadge = byId('nav-badge-sops');
-  sopsBadge.textContent = String(state.sopPending.length || state.sops.length);
-  sopsBadge.classList.toggle('has-alert', state.sopPending.length > 0);
+  const copilotBadge = byId('nav-badge-copilot');
+  copilotBadge.textContent = String(state.sopPending.length || state.sops.length);
+  copilotBadge.classList.toggle('has-alert', state.sopPending.length > 0);
 
-  // Quick-jump pending approval button in topbar
+  byId('nav-badge-directory').textContent = String(state.members.length);
+
+  // Pending approvals quick jump in topbar
   const jumpBtn = byId('pending-approvals-jump');
   const jumpLabel = byId('pending-approvals-jump-label');
-  if (state.consents.length > 0) {
+  if (totalPendingApprovals > 0) {
     jumpBtn.hidden = false;
-    jumpLabel.textContent = `${state.consents.length} Pending L2 Approval${state.consents.length === 1 ? '' : 's'}`;
+    jumpLabel.textContent =
+      state.lang === 'zh'
+        ? `${totalPendingApprovals} 项待审批`
+        : `${totalPendingApprovals} Pending Approval${totalPendingApprovals === 1 ? '' : 's'}`;
   } else {
     jumpBtn.hidden = true;
   }
 }
 
 // ============================================================================
-// Native <dialog> L2 Human Consent Flow (Modern Web Guidance)
+// Authentication & Demo Persona Switcher (#auth-dialog)
+// ============================================================================
+
+function selectAuthTab(tab) {
+  for (const btn of document.querySelectorAll('[data-auth-tab]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.authTab === tab ? 'true' : 'false');
+  }
+  byId('auth-login-form').hidden = tab !== 'login';
+  byId('auth-register-form').hidden = tab !== 'register';
+  byId('auth-setup-form').hidden = tab !== 'setup';
+  setBanner('auth-error-banner', '');
+
+  const focusMap = {
+    login: 'auth-login-email',
+    register: 'auth-reg-code',
+    setup: 'auth-setup-org',
+  };
+  const target = byId(focusMap[tab]);
+  if (target) target.focus();
+}
+
+function openAuthDialog(preferredTab = null) {
+  const dialog = byId('auth-dialog');
+  if (!dialog) return;
+
+  const setupTabBtn = document.querySelector('[data-auth-tab="setup"]');
+  if (setupTabBtn) {
+    setupTabBtn.hidden = Boolean(state.auth.initialized);
+  }
+  const tab = preferredTab || (!state.auth.initialized ? 'setup' : 'login');
+
+  dialog.returnValue = '';
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  selectAuthTab(tab);
+}
+
+async function loadAuthStatus() {
+  try {
+    const data = await apiRequest('/api/auth/status');
+    state.auth = {
+      initialized: Boolean(data.initialized),
+      demo: Boolean(data.demo),
+      organization_name: data.organization_name || 'Workdeck',
+      authenticated: Boolean(data.authenticated),
+      user: data.user || null,
+      demo_users: Array.isArray(data.demo_users) ? data.demo_users : [],
+    };
+    renderHeaderAndRail();
+    return state.auth;
+  } catch {
+    const modePill = byId('server-mode-pill');
+    const modeText = byId('server-mode-text');
+    if (modePill && modeText) {
+      modePill.className = 'status-pill status-danger';
+      modeText.textContent = t('status.unreachable');
+    }
+    return state.auth;
+  }
+}
+
+function initAuthHandlers() {
+  const dialog = byId('auth-dialog');
+
+  dialog.addEventListener('close', () => {
+    dialog.returnValue = '';
+    flushDeferredToasts();
+  });
+
+  for (const btn of document.querySelectorAll('[data-auth-tab]')) {
+    btn.addEventListener('click', () => selectAuthTab(btn.dataset.authTab));
+  }
+
+  byId('auth-cancel-btn').addEventListener('click', () => dialog.close('cancel'));
+  for (const btn of document.querySelectorAll('.auth-close-trigger')) {
+    btn.addEventListener('click', () => dialog.close('cancel'));
+  }
+
+  byId('auth-login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('auth-error-banner', '');
+    try {
+      await apiRequest('/api/auth/login', {
+        method: 'POST',
+        body: {
+          email: byId('auth-login-email').value.trim(),
+          password: byId('auth-login-password').value,
+        },
+      });
+      byId('auth-login-password').value = '';
+      dialog.close('authenticated');
+      await onAuthenticatedRefresh();
+      showToast(state.lang === 'zh' ? '登录成功' : 'Signed in successfully.', 'ok');
+    } catch (err) {
+      setBanner('auth-error-banner', err.message, 'danger');
+    }
+  });
+
+  byId('auth-register-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('auth-error-banner', '');
+    try {
+      await apiRequest('/api/auth/register', {
+        method: 'POST',
+        body: {
+          invite_code: byId('auth-reg-code').value.trim(),
+          email: byId('auth-reg-email').value.trim(),
+          display_name: byId('auth-reg-name').value.trim(),
+          title: byId('auth-reg-title').value.trim() || undefined,
+          password: byId('auth-reg-password').value,
+        },
+      });
+      byId('auth-reg-password').value = '';
+      dialog.close('registered');
+      await onAuthenticatedRefresh();
+      showToast(state.lang === 'zh' ? '注册并加入工作区成功' : 'Joined workspace successfully.', 'ok');
+    } catch (err) {
+      setBanner('auth-error-banner', err.message, 'danger');
+    }
+  });
+
+  byId('auth-setup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('auth-error-banner', '');
+    try {
+      await apiRequest('/api/auth/setup', {
+        method: 'POST',
+        body: {
+          organization_name: byId('auth-setup-org').value.trim(),
+          email: byId('auth-setup-email').value.trim(),
+          display_name: byId('auth-setup-name').value.trim(),
+          password: byId('auth-setup-password').value,
+        },
+      });
+      byId('auth-setup-password').value = '';
+      dialog.close('setup');
+      await onAuthenticatedRefresh();
+      showToast(state.lang === 'zh' ? '组织初始化完成' : 'Organization initialized.', 'ok');
+    } catch (err) {
+      setBanner('auth-error-banner', err.message, 'danger');
+    }
+  });
+
+  byId('demo-persona-select').addEventListener('change', async (e) => {
+    const userId = e.target.value;
+    if (!userId) return;
+    try {
+      const res = await apiRequest('/api/auth/demo-switch', {
+        method: 'POST',
+        body: { user_id: userId },
+      });
+      const label = (res && res.user && res.user.display_name) || userId;
+      await onAuthenticatedRefresh();
+      showToast(
+        state.lang === 'zh' ? `已切换身份为 ${label}` : `Switched active persona to ${label}.`,
+        'ok',
+      );
+    } catch (err) {
+      showToast(`Persona switch failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('auth-account-btn').addEventListener('click', async () => {
+    if (!state.auth.authenticated) {
+      openAuthDialog();
+      return;
+    }
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+      disconnectWorkspaceWebSocket();
+      const status = await loadAuthStatus();
+      if (!status.authenticated) {
+        openAuthDialog('login');
+      } else {
+        await onAuthenticatedRefresh();
+        showToast(
+          state.lang === 'zh' ? '已重置会话（演示模式自动回退默认账号）' : 'Session cleared (demo default active).',
+          'info',
+        );
+      }
+    } catch (err) {
+      showToast(`Logout error: ${err.message}`, 'danger');
+    }
+  });
+}
+
+// ============================================================================
+// Real-Time Workspace WebSocket (/ws/workspace)
+// ============================================================================
+
+function disconnectWorkspaceWebSocket() {
+  if (state.workspaceWsReconnectTimer) {
+    window.clearTimeout(state.workspaceWsReconnectTimer);
+    state.workspaceWsReconnectTimer = null;
+  }
+  if (state.workspaceWsPingTimer) {
+    window.clearInterval(state.workspaceWsPingTimer);
+    state.workspaceWsPingTimer = null;
+  }
+  if (state.workspaceWs) {
+    try {
+      state.workspaceWs.onclose = null;
+      state.workspaceWs.close();
+    } catch {
+      // Ignore close error
+    }
+    state.workspaceWs = null;
+  }
+  state.workspaceWsStatus = 'disconnected';
+  renderHeaderAndRail();
+}
+
+function connectWorkspaceWebSocket() {
+  if (!state.auth.authenticated) return;
+  disconnectWorkspaceWebSocket();
+
+  state.workspaceWsStatus = 'connecting';
+  renderHeaderAndRail();
+
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/workspace`);
+  state.workspaceWs = ws;
+
+  ws.addEventListener('open', () => {
+    if (state.workspaceWs !== ws) return;
+    state.workspaceWsStatus = 'connected';
+    renderHeaderAndRail();
+    state.workspaceWsPingTimer = window.setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'ping' }));
+      }
+    }, 30000);
+  });
+
+  ws.addEventListener('message', (event) => {
+    if (state.workspaceWs !== ws || typeof event.data !== 'string') return;
+    let msg;
+    try {
+      msg = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    handleWorkspaceRealtimeEvent(msg);
+  });
+
+  ws.addEventListener('close', () => {
+    if (state.workspaceWs !== ws) return;
+    state.workspaceWsStatus = 'disconnected';
+    if (state.workspaceWsPingTimer) {
+      window.clearInterval(state.workspaceWsPingTimer);
+      state.workspaceWsPingTimer = null;
+    }
+    renderHeaderAndRail();
+    if (state.auth.authenticated) {
+      state.workspaceWsReconnectTimer = window.setTimeout(() => {
+        if (state.auth.authenticated && state.workspaceWsStatus === 'disconnected') {
+          connectWorkspaceWebSocket();
+        }
+      }, 3000);
+    }
+  });
+}
+
+function handleWorkspaceRealtimeEvent(ev) {
+  switch (ev.type) {
+    case 'presence_update':
+      state.onlineUsers = Array.isArray(ev.online_users) ? ev.online_users : [];
+      renderHeaderAndRail();
+      renderPresenceList();
+      renderDirectoryView();
+      break;
+    case 'typing': {
+      const me = currentUser();
+      if (me && ev.user_id === me.id) break;
+      const ch = normalizeChannelSlug(ev.channel);
+      const key = `${ch}:${ev.user_id}`;
+      state.typingPeers.set(key, {
+        channel: ch,
+        displayName: ev.display_name || ev.user_id,
+        expiresAt: Date.now() + 3200,
+      });
+      renderTypingIndicator();
+      window.setTimeout(() => {
+        const cur = state.typingPeers.get(key);
+        if (cur && cur.expiresAt <= Date.now()) {
+          state.typingPeers.delete(key);
+          renderTypingIndicator();
+        }
+      }, 3400);
+      break;
+    }
+    case 'channel_created':
+      loadChannels();
+      break;
+    case 'message_created':
+    case 'message_updated':
+    case 'reaction_updated':
+      loadMessages();
+      if (state.activeThreadRootId) {
+        loadThreadReplies(state.activeThreadRootId);
+      }
+      break;
+    case 'doc_updated':
+      loadDocs();
+      break;
+    case 'task_updated':
+      loadTasks();
+      break;
+    case 'approval_updated':
+      loadApprovals();
+      break;
+    case 'calendar_updated':
+      loadCalendarEvents();
+      break;
+    case 'consent_updated':
+      Promise.all([loadConsents(), loadSops(), loadAudit(), loadSummary()]);
+      break;
+    default:
+      break;
+  }
+}
+
+// ============================================================================
+// Global Bilingual Search Dialog (#search-dialog, ⌘K / Ctrl+K)
+// ============================================================================
+
+function openSearchDialog() {
+  const dialog = byId('search-dialog');
+  if (!dialog) return;
+  dialog.returnValue = '';
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  const input = byId('global-search-input');
+  if (input) {
+    input.focus();
+    input.select();
+  }
+  renderSearchResults();
+}
+
+async function runGlobalSearch(query) {
+  const clean = query.trim();
+  if (!clean) {
+    state.searchHits = [];
+    renderSearchResults();
+    return;
+  }
+  try {
+    const res = await apiRequest(`/api/search?q=${encodeURIComponent(clean)}&limit=25`);
+    state.searchHits = Array.isArray(res.hits) ? res.hits : [];
+    renderSearchResults(clean);
+  } catch (err) {
+    byId('search-results-meta').textContent = `Search error: ${err.message}`;
+  }
+}
+
+function jumpToSearchHit(hit) {
+  const dialog = byId('search-dialog');
+  if (dialog && dialog.open) dialog.close('selected');
+
+  switch (hit.kind) {
+    case 'message': {
+      const match = /^\/channels\/([^#]+)/.exec(hit.uri || '');
+      if (match) {
+        state.selectedChannelKey = normalizeChannelSlug(match[1]);
+      }
+      switchView('messenger');
+      loadMessages();
+      break;
+    }
+    case 'document':
+      state.selectedDocId = hit.id;
+      switchView('docs');
+      renderDocsView();
+      loadSelectedDocDetails();
+      break;
+    case 'task':
+      state.highlightedTaskId = hit.id;
+      switchView('tasks');
+      renderTasksView();
+      window.setTimeout(() => {
+        state.highlightedTaskId = null;
+        renderTasksView();
+      }, 3500);
+      break;
+    case 'event':
+      switchView('calendar');
+      break;
+    case 'user':
+      switchView('directory');
+      break;
+    case 'panel':
+      selectPanel(hit.id);
+      switchView('panels');
+      break;
+    default:
+      break;
+  }
+}
+
+function renderSearchResults(query = '') {
+  const meta = byId('search-results-meta');
+  const list = byId('search-results-list');
+  const q = query || byId('global-search-input').value.trim();
+
+  if (!q) {
+    meta.textContent = t('search.emptyPrompt');
+    list.replaceChildren();
+    return;
+  }
+
+  if (state.searchHits.length === 0) {
+    meta.textContent = t('search.noHits');
+    list.replaceChildren();
+    return;
+  }
+
+  meta.textContent =
+    state.lang === 'zh'
+      ? `找到 ${state.searchHits.length} 条相关结果`
+      : `${state.searchHits.length} result${state.searchHits.length === 1 ? '' : 's'}`;
+
+  const kindLabels = {
+    message: state.lang === 'zh' ? '💬 消息' : '💬 Message',
+    document: state.lang === 'zh' ? '📄 文档' : '📄 Doc',
+    task: state.lang === 'zh' ? '✅ 任务' : '✅ Task',
+    event: state.lang === 'zh' ? '📅 会议' : '📅 Meeting',
+    user: state.lang === 'zh' ? '👤 成员' : '👤 Person',
+    panel: state.lang === 'zh' ? '📺 大屏' : '📺 Panel',
+  };
+
+  list.replaceChildren(
+    ...state.searchHits.map((hit) =>
+      el(
+        'li',
+        null,
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'search-hit-btn',
+            onClick: () => jumpToSearchHit(hit),
+          },
+          el(
+            'div',
+            { className: 'search-hit-top' },
+            el('span', { className: 'search-hit-title', text: hit.title || hit.id }),
+            el('span', { className: 'badge-neutral', text: kindLabels[hit.kind] || hit.kind }),
+          ),
+          hit.snippet ? el('span', { className: 'search-hit-snippet', text: hit.snippet }) : null,
+        ),
+      ),
+    ),
+  );
+}
+
+function initSearchDialog() {
+  const dialog = byId('search-dialog');
+  const input = byId('global-search-input');
+
+  byId('open-search-btn').addEventListener('click', openSearchDialog);
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openSearchDialog();
+    }
+  });
+
+  input.addEventListener('input', () => {
+    if (state.searchDebounceTimer) window.clearTimeout(state.searchDebounceTimer);
+    state.searchDebounceTimer = window.setTimeout(() => {
+      runGlobalSearch(input.value);
+    }, 150);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && state.searchHits.length > 0) {
+      e.preventDefault();
+      jumpToSearchHit(state.searchHits[0]);
+    }
+  });
+
+  dialog.addEventListener('close', () => {
+    dialog.returnValue = '';
+    flushDeferredToasts();
+  });
+
+  // Progressive fallback for closedby="any" on browsers without HTMLDialogElement.closedBy
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutside = (e) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = isOutside(e);
+    });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && isOutside(e)) dialog.close();
+    });
+  }
+}
+
+// ============================================================================
+// Native <dialog> L2 Human Consent Flow (#consent-dialog)
 // ============================================================================
 
 function openConsentDialog(rawPrompt) {
@@ -699,11 +2126,7 @@ function openConsentDialog(rawPrompt) {
     : prompt.principalId;
   byId('consent-expires').textContent = formatTimestamp(prompt.expiresAt);
   byId('consent-digest').textContent = prompt.paramsDigest || '—';
-  byId('consent-params-preview').textContent = JSON.stringify(
-    prompt.paramsPreview ?? {},
-    null,
-    2,
-  );
+  byId('consent-params-preview').textContent = JSON.stringify(prompt.paramsPreview ?? {}, null, 2);
 
   dialog.returnValue = '';
   if (!dialog.open) {
@@ -717,7 +2140,6 @@ function initConsentDialog() {
 
   dialog.addEventListener('close', async () => {
     const choice = dialog.returnValue;
-    // MANDATORY: always reset returnValue so Esc cannot leak a stale decision
     dialog.returnValue = '';
 
     const prompt = state.activeConsentPrompt;
@@ -729,7 +2151,9 @@ function initConsentDialog() {
 
     if (choice === '') {
       showToast(
-        `Dismissed L2 consent dialog for ${prompt.action} without approving (remains pending).`,
+        state.lang === 'zh'
+          ? `已关闭 ${prompt.action} 签批弹窗（请求保持待处理）`
+          : `Dismissed L2 consent dialog for ${prompt.action} without approving.`,
         'warn',
       );
       return;
@@ -739,25 +2163,26 @@ function initConsentDialog() {
     try {
       const result = await apiRequest(
         `/api/consents/${encodeURIComponent(prompt.requestId)}/resolve`,
-        {
-          method: 'POST',
-          body: { approved },
-        },
+        { method: 'POST', body: { approved } },
       );
       if (approved) {
-        renderInvokeResultBox(
+        renderInvokeResultBox('ok', `✓ Approved & signed Ed25519 consent for ${prompt.action}`, result);
+        showToast(
+          state.lang === 'zh'
+            ? `已签发 Ed25519 票据并执行 ${prompt.action}`
+            : `Approved & executed ${prompt.action} via Ed25519 ticket.`,
           'ok',
-          `✓ Approved & signed Ed25519 consent for ${prompt.action}`,
-          result,
         );
-        showToast(`Approved & executed ${prompt.action} via Ed25519 ticket.`, 'ok');
       } else {
         renderInvokeResultBox(
           'warn',
-          `✕ Rejected L2 consent for ${prompt.action} (recorded in SHA-256 audit chain)`,
+          `✕ Rejected L2 consent for ${prompt.action} (audited in SHA-256 chain)`,
           result || { approved: false, request_id: prompt.requestId },
         );
-        showToast(`Rejected ${prompt.action}; denial audited.`, 'warn');
+        showToast(
+          state.lang === 'zh' ? `已拒绝 ${prompt.action} 并写入审计链` : `Rejected ${prompt.action}; denial audited.`,
+          'warn',
+        );
       }
       await Promise.all([loadConsents(), loadAudit(), loadPanels(), loadMessages(), loadSummary()]);
     } catch (err) {
@@ -768,29 +2193,113 @@ function initConsentDialog() {
 }
 
 // ============================================================================
-// View 1: Feed & Approvals
+// VIEW 1: MESSENGER (Channels, DMs, Presence, Reactions, Threads, Attachments)
 // ============================================================================
+
+async function loadChannels() {
+  try {
+    const data = await apiRequest('/api/channels');
+    state.channels = extractList(data, ['channels', 'items']);
+    if (
+      state.channels.length > 0 &&
+      !state.channels.some((c) => normalizeChannelSlug(c.id) === state.selectedChannelKey)
+    ) {
+      state.selectedChannelKey = normalizeChannelSlug(state.channels[0].id);
+    }
+    renderMessengerView();
+  } catch (err) {
+    showToast(`Failed to load channels: ${err.message}`, 'danger');
+  }
+}
 
 async function loadMessages() {
   try {
-    const data = await apiRequest('/api/messages');
+    const data = await apiRequest('/api/messages?top_level_only=true');
     state.messages = extractList(data, ['messages', 'items']);
-    state.cards = extractList(data, ['cards']);
-    renderFeedView();
-    renderHeaderAndKpis();
+    renderMessengerView();
+    renderHeaderAndRail();
   } catch (err) {
     showToast(`Failed to load messages: ${err.message}`, 'danger');
   }
 }
 
-async function loadConsents() {
+async function loadThreadReplies(rootId) {
+  if (!rootId) return;
   try {
-    const data = await apiRequest('/api/consents');
-    state.consents = extractList(data, ['consents', 'pending', 'items']).map(normalizePrompt).filter(Boolean);
-    renderFeedView();
-    renderHeaderAndKpis();
+    const data = await apiRequest(`/api/messages/${encodeURIComponent(rootId)}/replies`);
+    state.threadReplies = extractList(data, ['replies', 'messages', 'items']);
+    renderThreadDrawer();
   } catch (err) {
-    showToast(`Failed to load pending consents: ${err.message}`, 'danger');
+    showToast(`Failed to load thread replies: ${err.message}`, 'danger');
+  }
+}
+
+function getChannelDisplayLabel(ch) {
+  if (!ch) return '#general';
+  if (ch.kind === 'direct') {
+    const me = currentUser();
+    const otherId = (ch.member_ids || []).find((id) => !me || id !== me.id);
+    if (otherId) return `@ ${resolveUserName(otherId)}`;
+    return ch.name || ch.id;
+  }
+  const prefix = ch.kind === 'private' ? '🔒 ' : '# ';
+  return `${prefix}${String(ch.name || ch.id).replace(/^#+/, '')}`;
+}
+
+function channelWireKey(ch) {
+  if (!ch) return state.selectedChannelKey;
+  return ch.kind === 'direct' ? ch.id : ch.name || ch.id;
+}
+
+function getActiveChannelObj() {
+  return (
+    state.channels.find(
+      (c) =>
+        normalizeChannelSlug(c.id) === state.selectedChannelKey ||
+        normalizeChannelSlug(c.name) === state.selectedChannelKey,
+    ) || null
+  );
+}
+
+function renderPresenceList() {
+  byId('presence-count-badge').textContent = String(state.onlineUsers.length);
+  const list = byId('presence-list');
+  if (state.onlineUsers.length === 0) {
+    list.replaceChildren(
+      el('li', {
+        className: 'muted-text',
+        text: state.lang === 'zh' ? '等待实时在线状态...' : 'Waiting for live presence...',
+      }),
+    );
+    return;
+  }
+  list.replaceChildren(
+    ...state.onlineUsers.map((u) =>
+      el(
+        'li',
+        { className: 'presence-item' },
+        el('span', { className: 'presence-dot', 'aria-hidden': 'true' }),
+        el('span', { text: u.display_name || u.user_id }),
+      ),
+    ),
+  );
+}
+
+function renderTypingIndicator() {
+  const bar = byId('typing-indicator-bar');
+  const now = Date.now();
+  const names = [];
+  for (const [, info] of state.typingPeers.entries()) {
+    if (info.channel === state.selectedChannelKey && info.expiresAt > now) {
+      names.push(info.displayName);
+    }
+  }
+  if (names.length === 0) {
+    bar.hidden = true;
+    bar.textContent = '';
+  } else {
+    bar.hidden = false;
+    bar.textContent = `${names.join(', ')} ${t('messenger.typing')}`;
   }
 }
 
@@ -818,77 +2327,73 @@ function renderInteractiveCard(card) {
     metaItems.push(el('span', { className: 'mono', text: `Action: ${payload.action || '—'}` }));
     metaItems.push(el('span', { className: 'mono', text: `Principal: ${payload.principal_id || '—'}` }));
     if (payload.params_digest) {
-      metaItems.push(
-        el('span', { className: 'mono', text: `Digest: ${shortHash(payload.params_digest, 12)}` }),
-      );
-    }
-    if (payload.expires_at) {
-      metaItems.push(el('span', { text: `Expires: ${formatTimestamp(payload.expires_at)}` }));
+      metaItems.push(el('span', { className: 'mono', text: `Digest: ${shortHash(payload.params_digest, 12)}` }));
     }
   } else if (kind === 'sop_progress') {
     metaItems.push(
       el('span', {
         className: 'tabular',
-        text: `Progress: ${payload.completed_steps ?? 0}/${payload.total_steps ?? 1} steps`,
+        text: `${payload.completed_steps ?? 0}/${payload.total_steps ?? 1} steps`,
       }),
     );
     if (payload.suspended_step) {
-      metaItems.push(
-        el('span', { className: 'risk-pill risk-l2', text: `Paused at: ${payload.suspended_step}` }),
-      );
+      metaItems.push(el('span', { className: 'risk-pill risk-l2', text: `Paused: ${payload.suspended_step}` }));
     }
   } else if (kind === 'agent_proposal') {
-    metaItems.push(el('span', { className: 'mono', text: `Target: ${entityRefToUri(payload.target_doc)}` }));
-    metaItems.push(el('span', { text: `Base rev ${payload.base_revision} · ${payload.op_count} ops` }));
+    metaItems.push(el('span', { className: 'mono', text: entityRefToUri(payload.target_doc) }));
   }
 
   const actionsRow = el('div', { className: 'wg-card-actions' });
-
   if (kind === 'approval_request') {
-    const approvalId =
-      (payload.approval_ref && payload.approval_ref.id) ||
-      card.request_id ||
-      card.card_id;
-    const matchingConsent = state.consents.find(
-      (c) => c.requestId === approvalId || c.action === payload.action,
-    );
-    actionsRow.appendChild(
-      el('button', {
-        type: 'button',
-        className: 'btn btn-primary btn-sm',
-        text: matchingConsent ? 'Review & Sign Ed25519 Approval' : 'Inspect Approval',
-        onClick: () => {
-          if (matchingConsent) {
-            openConsentDialog(matchingConsent);
-          } else {
-            openConsentDialog({
-              requestId: approvalId,
-              action: payload.action,
-              summary: card.summary || card.title,
-              paramsPreview: { approval_ref: entityRefToUri(payload.approval_ref) },
-              paramsDigest: payload.params_digest || '',
-              principalId: payload.principal_id || state.principalId,
-              expiresAt: payload.expires_at || '',
-            });
-          }
-        },
-      }),
-    );
+    const isOa = String(payload.action || '').startsWith('office.approval.');
+    if (isOa) {
+      actionsRow.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary btn-xs',
+          text: state.lang === 'zh' ? '前往 OA 审批中心处理' : 'Review in OA Approvals',
+          onClick: () => {
+            selectApprovalTab('oa');
+            switchView('approvals');
+          },
+        }),
+      );
+    } else {
+      const approvalId = (payload.approval_ref && payload.approval_ref.id) || card.card_id;
+      const matchingConsent = state.consents.find(
+        (c) => c.requestId === approvalId || c.action === payload.action,
+      );
+      actionsRow.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary btn-xs',
+          text: t('approvals.reviewSignBtn'),
+          onClick: () => {
+            if (matchingConsent) {
+              openConsentDialog(matchingConsent);
+            } else {
+              selectApprovalTab('cordon');
+              switchView('approvals');
+            }
+          },
+        }),
+      );
+    }
   } else if (kind === 'sop_progress') {
     actionsRow.appendChild(
       el('button', {
         type: 'button',
-        className: 'btn btn-secondary btn-sm',
-        text: 'Open in Living SOPs',
-        onClick: () => switchView('sops'),
+        className: 'btn btn-secondary btn-xs',
+        text: state.lang === 'zh' ? '在 SOP 控制台查看' : 'Open in Living SOPs',
+        onClick: () => switchView('copilot'),
       }),
     );
   } else if (kind === 'agent_proposal' && payload.target_doc) {
     actionsRow.appendChild(
       el('button', {
         type: 'button',
-        className: 'btn btn-secondary btn-sm',
-        text: 'Open Document',
+        className: 'btn btn-secondary btn-xs',
+        text: state.lang === 'zh' ? '打开文档' : 'Open Document',
         onClick: () => openEntityUri(entityRefToUri(payload.target_doc)),
       }),
     );
@@ -904,15 +2409,194 @@ function renderInteractiveCard(card) {
   );
 }
 
-function renderFeedView() {
-  // Channel list
-  const channelSet = new Set(DEFAULT_CHANNELS);
-  for (const msg of state.messages) {
-    if (msg.channel) channelSet.add(msg.channel);
+function renderMessageArticle(msg, isThreadReply = false) {
+  const me = currentUser();
+  const canDelete =
+    !msg.deleted &&
+    me &&
+    (isAdminOrOwner() || msg.author_id === me.id || msg.author === me.email);
+
+  const reactionMap = msg.reactions && typeof msg.reactions === 'object' ? msg.reactions : {};
+  const reactionEmojis = Array.from(new Set([...QUICK_EMOJIS, ...Object.keys(reactionMap)]));
+
+  const reactionPills = reactionEmojis.map((emoji) => {
+    const users = Array.isArray(reactionMap[emoji]) ? reactionMap[emoji] : [];
+    const reacted = Boolean(me && users.includes(me.id));
+    return el('button', {
+      type: 'button',
+      className: `reaction-pill${reacted ? ' reacted' : ''}`,
+      title: users.length > 0 ? users.map(resolveUserName).join(', ') : emoji,
+      text: users.length > 0 ? `${emoji} ${users.length}` : emoji,
+      onClick: async () => {
+        try {
+          await apiRequest(`/api/messages/${encodeURIComponent(msg.id)}/reactions`, {
+            method: 'POST',
+            body: { emoji },
+          });
+          await loadMessages();
+          if (state.activeThreadRootId) await loadThreadReplies(state.activeThreadRootId);
+        } catch (err) {
+          showToast(`Reaction failed: ${err.message}`, 'danger');
+        }
+      },
+    });
+  });
+
+  const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+  const attachmentsNode =
+    attachments.length > 0
+      ? el(
+          'div',
+          { className: 'message-attachments' },
+          ...attachments.map((att) =>
+            el('a', {
+              className: 'attachment-chip',
+              href: `/api/files/${encodeURIComponent(att.blob_id)}`,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              text: `📎 ${att.filename} (${formatBytes(att.size_bytes)})`,
+            }),
+          ),
+        )
+      : null;
+
+  const actionBtns = [];
+  if (!isThreadReply) {
+    const count = Number(msg.reply_count) || 0;
+    actionBtns.push(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-xs',
+        text:
+          count > 0
+            ? `💬 ${count} ${t('messenger.repliesLabel')}`
+            : `💬 ${t('messenger.replyAction')}`,
+        onClick: () => openThreadDrawer(msg.id),
+      }),
+    );
   }
-  const channelList = byId('channel-list');
-  const channelItems = [
+  if (canDelete) {
+    actionBtns.push(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-danger-outline btn-xs',
+        text: t('common.delete'),
+        onClick: async () => {
+          try {
+            await apiRequest(`/api/messages/${encodeURIComponent(msg.id)}`, { method: 'DELETE' });
+            await loadMessages();
+            if (state.activeThreadRootId) await loadThreadReplies(state.activeThreadRootId);
+          } catch (err) {
+            showToast(`Delete failed: ${err.message}`, 'danger');
+          }
+        },
+      }),
+    );
+  }
+
+  return el(
+    'article',
+    { className: `message-item${msg.deleted ? ' is-deleted' : ''}` },
     el(
+      'div',
+      { className: 'message-meta' },
+      el(
+        'div',
+        { className: 'message-meta-left' },
+        el('span', { className: 'message-author', text: resolveUserName(msg.author_id || msg.author) }),
+        el('span', { className: 'muted-text mono', text: msg.author || '' }),
+        el('span', { className: 'muted-text tabular', text: formatTimestamp(msg.created_at) }),
+      ),
+      actionBtns.length > 0 ? el('div', { className: 'btn-group' }, actionBtns) : null,
+    ),
+    el('p', {
+      className: 'message-body',
+      text: msg.deleted ? t('messenger.deletedMsg') : msg.body || '',
+    }),
+    attachmentsNode,
+    !msg.deleted && msg.card ? renderInteractiveCard(msg.card) : null,
+    !msg.deleted
+      ? el('div', { className: 'message-footer' }, el('div', { className: 'reaction-bar' }, reactionPills))
+      : null,
+  );
+}
+
+function renderPendingAttachments() {
+  const bar = byId('pending-attachments-bar');
+  if (state.pendingAttachments.length === 0) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  bar.replaceChildren(
+    ...state.pendingAttachments.map((att, idx) =>
+      el(
+        'span',
+        { className: 'attachment-chip' },
+        el('span', { text: `📎 ${att.filename} (${formatBytes(att.size_bytes)})` }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-xs',
+          text: '×',
+          'aria-label': `Remove ${att.filename}`,
+          onClick: () => {
+            state.pendingAttachments.splice(idx, 1);
+            renderPendingAttachments();
+          },
+        }),
+      ),
+    ),
+  );
+}
+
+function openThreadDrawer(rootId) {
+  state.activeThreadRootId = rootId;
+  byId('thread-drawer').hidden = false;
+  renderThreadDrawer();
+  loadThreadReplies(rootId);
+}
+
+function renderThreadDrawer() {
+  const drawer = byId('thread-drawer');
+  if (!state.activeThreadRootId) {
+    drawer.hidden = true;
+    return;
+  }
+  const rootMsg = state.messages.find((m) => m.id === state.activeThreadRootId);
+  byId('thread-root-meta').textContent = state.activeThreadRootId;
+
+  const preview = byId('thread-root-preview');
+  if (rootMsg) {
+    preview.replaceChildren(
+      el('strong', { text: resolveUserName(rootMsg.author_id || rootMsg.author) }),
+      el('p', { className: 'message-body', text: rootMsg.deleted ? t('messenger.deletedMsg') : rootMsg.body }),
+    );
+  } else {
+    preview.replaceChildren(el('span', { className: 'muted-text', text: '—' }));
+  }
+
+  const list = byId('thread-replies-list');
+  if (state.threadReplies.length === 0) {
+    list.replaceChildren(
+      el('p', {
+        className: 'muted-text',
+        text: state.lang === 'zh' ? '暂无回复，成为第一个回复的人。' : 'No replies yet.',
+      }),
+    );
+  } else {
+    list.replaceChildren(...state.threadReplies.map((r) => renderMessageArticle(r, true)));
+  }
+}
+
+function renderMessengerView() {
+  const pubPriv = state.channels.filter((c) => c.kind !== 'direct');
+  const dms = state.channels.filter((c) => c.kind === 'direct');
+
+  const renderChannelRow = (ch) => {
+    const slug = normalizeChannelSlug(ch.id);
+    const count = state.messages.filter((m) => normalizeChannelSlug(m.channel) === slug).length;
+    return el(
       'li',
       null,
       el(
@@ -920,202 +2604,259 @@ function renderFeedView() {
         {
           type: 'button',
           className: 'channel-btn',
-          'aria-current': state.selectedChannel === 'all' ? 'true' : 'false',
+          'aria-current': state.selectedChannelKey === slug ? 'true' : 'false',
           onClick: () => {
-            state.selectedChannel = 'all';
-            renderFeedView();
+            state.selectedChannelKey = slug;
+            state.activeThreadRootId = null;
+            byId('thread-drawer').hidden = true;
+            renderMessengerView();
           },
         },
-        el('span', { text: '# all-channels' }),
-        el('span', { className: 'badge-neutral tabular', text: String(state.messages.length) }),
+        el('span', { text: getChannelDisplayLabel(ch) }),
+        el('span', { className: 'badge-neutral tabular', text: String(count) }),
       ),
+    );
+  };
+
+  byId('channel-list').replaceChildren(...pubPriv.map(renderChannelRow));
+  byId('dm-list').replaceChildren(
+    ...(dms.length > 0
+      ? dms.map(renderChannelRow)
+      : [
+          el('li', {
+            className: 'muted-text',
+            text: state.lang === 'zh' ? '暂无私信会话' : 'No direct messages yet',
+          }),
+        ]),
+  );
+
+  // DM member picker
+  const me = currentUser();
+  const dmSelect = byId('new-dm-member');
+  const otherMembers = state.members.filter((m) => m.active && (!me || m.id !== me.id));
+  dmSelect.replaceChildren(
+    ...otherMembers.map((m) =>
+      el('option', { value: m.id, text: `${m.display_name} (${m.email})` }),
     ),
-  ];
+  );
 
-  for (const ch of channelSet) {
-    const count = state.messages.filter((m) => m.channel === ch).length;
-    channelItems.push(
-      el(
-        'li',
-        null,
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'channel-btn',
-            'aria-current': state.selectedChannel === ch ? 'true' : 'false',
-            onClick: () => {
-              state.selectedChannel = ch;
-              const input = byId('composer-channel');
-              if (input) input.value = ch;
-              renderFeedView();
-            },
-          },
-          el('span', { text: `# ${ch}` }),
-          el('span', { className: 'badge-neutral tabular', text: String(count) }),
-        ),
-      ),
-    );
-  }
-  channelList.replaceChildren(...channelItems);
+  renderPresenceList();
+  renderTypingIndicator();
 
-  // Pending L2 Consents sidebar
-  byId('feed-consent-count').textContent = String(state.consents.length);
-  const consentContainer = byId('feed-pending-consents');
-  if (state.consents.length === 0) {
-    consentContainer.replaceChildren(
-      el('p', {
-        className: 'muted-text',
-        text: 'No pending L2 consent challenges. Invoke any L2 action on a conference panel to test Ed25519 HITL approval.',
-      }),
-    );
+  const activeCh = getActiveChannelObj();
+  byId('active-channel-heading').textContent = activeCh
+    ? getChannelDisplayLabel(activeCh)
+    : `# ${state.selectedChannelKey}`;
+  byId('active-channel-topic').textContent = (activeCh && activeCh.topic) || '';
+  byId('active-channel-kind-pill').textContent = (activeCh && activeCh.kind) || 'public';
+
+  const filtered = state.messages.filter(
+    (m) => normalizeChannelSlug(m.channel) === state.selectedChannelKey,
+  );
+
+  const stream = byId('messenger-stream');
+  if (filtered.length === 0) {
+    stream.replaceChildren(el('p', { className: 'muted-text', text: t('messenger.emptyChannel') }));
   } else {
-    consentContainer.replaceChildren(
-      ...state.consents.map((prompt) =>
-        el(
-          'div',
-          { className: 'consent-mini-card' },
-          el('span', { className: 'consent-mini-title mono', text: prompt.action }),
-          el('span', { text: prompt.summary }),
-          el('span', {
-            className: 'mono',
-            text: `Digest: ${shortHash(prompt.paramsDigest, 12)}`,
-          }),
-          el('button', {
-            type: 'button',
-            className: 'btn btn-primary btn-sm',
-            text: 'Review / Approve',
-            onClick: () => openConsentDialog(prompt),
-          }),
-        ),
-      ),
-    );
+    stream.replaceChildren(...filtered.map((m) => renderMessageArticle(m, false)));
   }
 
-  // Stream heading & messages
-  byId('feed-stream-heading').textContent =
-    state.selectedChannel === 'all' ? '# all-channels' : `# ${state.selectedChannel}`;
+  renderPendingAttachments();
+  if (state.activeThreadRootId) renderThreadDrawer();
+}
 
-  const stream = byId('feed-messages');
-  const filtered =
-    state.selectedChannel === 'all'
-      ? state.messages
-      : state.messages.filter((m) => m.channel === state.selectedChannel);
-
-  const nodes = [];
-
-  // Surface live pending consents as interactive approval cards in the stream too
-  if (state.selectedChannel === 'all' || state.selectedChannel === 'security-approvals') {
-    for (const consent of state.consents) {
-      nodes.push(
-        el(
-          'article',
-          { className: 'message-item' },
-          el(
-            'div',
-            { className: 'message-meta' },
-            el('span', { className: 'message-author', text: 'cordon-policy-bus' }),
-            el('span', { className: 'badge-neutral', text: '#security-approvals' }),
-            el('span', { className: 'muted-text tabular', text: formatTimestamp(consent.createdAt) }),
-          ),
-          renderInteractiveCard({
-            card_id: consent.requestId,
-            title: `L2 Consent Challenge: ${consent.action}`,
-            summary: consent.summary,
-            payload: {
-              kind: 'approval_request',
-              approval_ref: { kind: 'approval', id: consent.requestId },
-              action: consent.action,
-              risk_tier: 'l2_human_consent',
-              params_digest: consent.paramsDigest,
-              principal_id: consent.principalId,
-              expires_at: consent.expiresAt,
-            },
-          }),
-        ),
-      );
+async function openDmWithUser(targetUserId) {
+  try {
+    const res = await apiRequest('/api/channels/dm', {
+      method: 'POST',
+      body: { target_user_id: targetUserId },
+    });
+    const ch = res.channel;
+    await loadChannels();
+    if (ch && ch.id) {
+      state.selectedChannelKey = normalizeChannelSlug(ch.id);
     }
-  }
-
-  // Standalone cards if backend returned them separately
-  for (const card of state.cards) {
-    nodes.push(
-      el(
-        'article',
-        { className: 'message-item' },
-        renderInteractiveCard(card),
-      ),
-    );
-  }
-
-  for (const msg of filtered) {
-    const article = el(
-      'article',
-      { className: 'message-item' },
-      el(
-        'div',
-        { className: 'message-meta' },
-        el('span', { className: 'message-author', text: msg.author || 'unknown' }),
-        msg.channel ? el('span', { className: 'badge-neutral', text: `#${msg.channel}` }) : null,
-        el('span', {
-          className: 'muted-text tabular',
-          text: formatTimestamp(msg.created_at || msg.timestamp),
-        }),
-      ),
-      msg.body ? el('p', { className: 'message-body', text: msg.body }) : null,
-      msg.card ? renderInteractiveCard(msg.card) : null,
-    );
-    nodes.push(article);
-  }
-
-  if (nodes.length === 0) {
-    stream.replaceChildren(
-      el('p', { className: 'muted-text', text: 'No messages in this channel yet. Post one below.' }),
-    );
-  } else {
-    stream.replaceChildren(...nodes);
+    switchView('messenger');
+    renderMessengerView();
+  } catch (err) {
+    showToast(`Failed to open DM: ${err.message}`, 'danger');
   }
 }
 
-function initFeedHandlers() {
-  const form = byId('message-composer-form');
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const channel = byId('composer-channel').value.trim();
-    const author = byId('composer-author').value.trim();
-    const body = byId('composer-body').value.trim();
-    const statusEl = byId('composer-status');
-    if (!channel || !author || !body) return;
+function initMessengerHandlers() {
+  byId('messenger-refresh-btn').addEventListener('click', () => {
+    Promise.all([loadChannels(), loadMessages()]);
+  });
 
-    statusEl.textContent = 'Posting...';
+  byId('toggle-new-channel-btn').addEventListener('click', () => {
+    const f = byId('new-channel-form');
+    f.hidden = !f.hidden;
+    if (!f.hidden) byId('new-channel-name').focus();
+  });
+  byId('cancel-new-channel-btn').addEventListener('click', () => {
+    byId('new-channel-form').hidden = true;
+  });
+
+  byId('new-channel-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = byId('new-channel-name').value.trim();
+    const topic = byId('new-channel-topic').value.trim();
+    const kind = byId('new-channel-kind').value;
+    if (!name) return;
     try {
-      await apiRequest('/api/messages', {
+      const res = await apiRequest('/api/channels', {
         method: 'POST',
-        body: { channel, author, body },
+        body: { name, topic, kind },
       });
-      byId('composer-body').value = '';
-      statusEl.textContent = 'Sent.';
-      showToast(`Posted message to #${channel}`, 'ok');
-      await loadMessages();
+      byId('new-channel-name').value = '';
+      byId('new-channel-topic').value = '';
+      byId('new-channel-form').hidden = true;
+      await loadChannels();
+      if (res && res.channel && res.channel.id) {
+        state.selectedChannelKey = normalizeChannelSlug(res.channel.id);
+        renderMessengerView();
+      }
+      showToast(`Channel '${name}' created.`, 'ok');
     } catch (err) {
-      statusEl.textContent = `Error: ${err.message}`;
-      showToast(`Failed to post message: ${err.message}`, 'danger');
+      showToast(`Create channel failed: ${err.message}`, 'danger');
     }
   });
 
-  byId('feed-refresh-btn').addEventListener('click', () => {
-    Promise.all([loadMessages(), loadConsents()]);
+  byId('toggle-new-dm-btn').addEventListener('click', () => {
+    byId('new-dm-form').hidden = !byId('new-dm-form').hidden;
+  });
+  byId('cancel-new-dm-btn').addEventListener('click', () => {
+    byId('new-dm-form').hidden = true;
+  });
+  byId('new-dm-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const targetUserId = byId('new-dm-member').value;
+    if (!targetUserId) return;
+    byId('new-dm-form').hidden = true;
+    await openDmWithUser(targetUserId);
+  });
+
+  byId('msg-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const statusEl = byId('composer-status');
+    statusEl.textContent = state.lang === 'zh' ? '正在上传附件...' : 'Uploading attachment...';
+    try {
+      const buf = await file.arrayBuffer();
+      const dataB64 = arrayBufferToBase64(buf);
+      const res = await apiRequest('/api/files', {
+        method: 'POST',
+        body: {
+          filename: file.name,
+          content_type: file.type || 'application/octet-stream',
+          data_b64: dataB64,
+        },
+      });
+      if (res && res.file) {
+        state.pendingAttachments.push({
+          blob_id: res.file.blob_id,
+          filename: res.file.filename,
+          content_type: res.file.content_type,
+          size_bytes: res.file.size_bytes,
+          sha256_hex: res.file.sha256_hex,
+        });
+        renderPendingAttachments();
+        statusEl.textContent = state.lang === 'zh' ? '附件已就绪' : 'Attachment ready.';
+      }
+    } catch (err) {
+      statusEl.textContent = '';
+      showToast(`File upload failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('composer-body').addEventListener('input', () => {
+    const now = Date.now();
+    if (
+      state.workspaceWs &&
+      state.workspaceWs.readyState === WebSocket.OPEN &&
+      now - state.lastTypingEmitAt > 2000
+    ) {
+      state.lastTypingEmitAt = now;
+      const activeCh = getActiveChannelObj();
+      const channelName = channelWireKey(activeCh);
+      state.workspaceWs.send(JSON.stringify({ type: 'typing', channel: channelName }));
+    }
+  });
+
+  byId('message-composer-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const bodyInput = byId('composer-body');
+    const body = bodyInput.value.trim();
+    if (!body && state.pendingAttachments.length === 0) return;
+
+    const activeCh = getActiveChannelObj();
+    const channelTarget = channelWireKey(activeCh);
+    const statusEl = byId('composer-status');
+    statusEl.textContent = state.lang === 'zh' ? '发送中...' : 'Sending...';
+
+    try {
+      await apiRequest('/api/messages', {
+        method: 'POST',
+        body: {
+          channel: channelTarget,
+          body: body || '(Attachment)',
+          attachments: state.pendingAttachments,
+        },
+      });
+      bodyInput.value = '';
+      state.pendingAttachments = [];
+      renderPendingAttachments();
+      statusEl.textContent = '';
+      await loadMessages();
+    } catch (err) {
+      statusEl.textContent = '';
+      showToast(`Send failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('close-thread-btn').addEventListener('click', () => {
+    state.activeThreadRootId = null;
+    byId('thread-drawer').hidden = true;
+  });
+
+  byId('thread-reply-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.activeThreadRootId) return;
+    const input = byId('thread-reply-input');
+    const body = input.value.trim();
+    if (!body) return;
+    const rootMsg = state.messages.find((m) => m.id === state.activeThreadRootId);
+    const channelTarget = (rootMsg && rootMsg.channel) || state.selectedChannelKey;
+    try {
+      await apiRequest('/api/messages', {
+        method: 'POST',
+        body: {
+          channel: channelTarget,
+          body,
+          thread_root_id: state.activeThreadRootId,
+        },
+      });
+      input.value = '';
+      await Promise.all([loadMessages(), loadThreadReplies(state.activeThreadRootId)]);
+    } catch (err) {
+      showToast(`Reply failed: ${err.message}`, 'danger');
+    }
   });
 }
 
 // ============================================================================
-// View 2: Docs & Graph
+// VIEW 2: DOCS & WIKI (Spaces, Atomic Block Patches, History, Comments, Graph)
 // ============================================================================
 
 async function loadDocs() {
   try {
-    const data = await apiRequest('/api/docs');
-    state.docs = extractList(data, ['docs', 'documents', 'items']);
+    const [spacesData, docsData] = await Promise.all([
+      apiRequest('/api/docs/spaces'),
+      apiRequest('/api/docs'),
+    ]);
+    state.docSpaces = extractList(spacesData, ['spaces', 'items']);
+    state.docs = extractList(docsData, ['documents', 'docs', 'items']);
     if (!state.selectedDocId && state.docs.length > 0) {
       state.selectedDocId = docIdFromDoc(state.docs[0]);
     } else if (
@@ -1125,88 +2866,89 @@ async function loadDocs() {
       state.selectedDocId = state.docs.length > 0 ? docIdFromDoc(state.docs[0]) : null;
     }
     renderDocsView();
-    renderHeaderAndKpis();
+    renderHeaderAndRail();
     if (state.selectedDocId) {
-      await loadBacklinksForSelectedDoc();
+      await loadSelectedDocDetails();
     }
   } catch (err) {
     showToast(`Failed to load documents: ${err.message}`, 'danger');
   }
 }
 
-async function loadBacklinks(uri) {
-  if (!uri) return;
-  try {
-    const data = await apiRequest(`/api/graph/backlinks?uri=${encodeURIComponent(uri)}`);
-    state.backlinks = {
-      uri,
-      incoming: extractList(data, ['incoming', 'incoming_refs', 'backlinks']),
-      outgoing: extractList(data, ['outgoing', 'outgoing_refs', 'references']),
-    };
-    renderBacklinks();
-  } catch (err) {
-    state.backlinks = { uri, incoming: [], outgoing: [] };
-    renderBacklinks();
-    showToast(`Failed to query graph backlinks: ${err.message}`, 'warn');
-  }
-}
-
-async function loadBacklinksForSelectedDoc() {
+async function loadSelectedDocDetails() {
   const doc = state.docs.find((d) => docIdFromDoc(d) === state.selectedDocId);
   if (!doc) return;
-  await loadBacklinks(docUriFromDoc(doc));
+  const docId = docIdFromDoc(doc);
+  const uri = docUriFromDoc(doc);
+
+  const [commentsRes, historyRes, linksRes] = await Promise.allSettled([
+    apiRequest(`/api/docs/${encodeURIComponent(docId)}/comments`),
+    apiRequest(`/api/docs/${encodeURIComponent(docId)}/history`),
+    apiRequest(`/api/graph/backlinks?uri=${encodeURIComponent(uri)}`),
+  ]);
+
+  state.docComments =
+    commentsRes.status === 'fulfilled' ? extractList(commentsRes.value, ['comments', 'items']) : [];
+  state.docHistory =
+    historyRes.status === 'fulfilled' ? extractList(historyRes.value, ['history', 'items']) : [];
+  state.backlinks =
+    linksRes.status === 'fulfilled'
+      ? {
+          uri,
+          incoming: extractList(linksRes.value, ['incoming', 'incoming_refs', 'backlinks']),
+          outgoing: extractList(linksRes.value, ['outgoing', 'outgoing_refs', 'references']),
+        }
+      : { uri, incoming: [], outgoing: [] };
+
+  renderDocSecondaryPanels();
 }
 
 function openEntityUri(uri) {
   if (!uri) return;
   if (uri.startsWith('workgraph://document/')) {
-    const id = uri.slice('workgraph://document/'.length);
-    state.selectedDocId = id;
+    state.selectedDocId = uri.slice('workgraph://document/'.length);
     switchView('docs');
     renderDocsView();
-    loadBacklinks(uri);
+    loadSelectedDocDetails();
     return;
   }
   if (uri.startsWith('workgraph://endpoint/')) {
     const id = uri.slice('workgraph://endpoint/'.length);
     const match = state.panels.find((p) => p.panel_id === id || p.endpoint_ref === uri);
-    if (match) {
-      selectPanel(match.panel_id);
-    }
+    if (match) selectPanel(match.panel_id);
     switchView('panels');
     return;
   }
-  if (uri.startsWith('workgraph://sop/') || uri.startsWith('workgraph://sop_run/')) {
-    switchView('sops');
+  if (uri.startsWith('workgraph://task/')) {
+    state.highlightedTaskId = uri.slice('workgraph://task/'.length);
+    switchView('tasks');
+    renderTasksView();
     return;
   }
-  loadBacklinks(uri);
+  if (uri.startsWith('workgraph://approval/')) {
+    switchView('approvals');
+    return;
+  }
+  if (uri.startsWith('workgraph://sop/') || uri.startsWith('workgraph://sop_run/')) {
+    switchView('copilot');
+  }
 }
 
 async function toggleChecklistBlock(doc, block, checked) {
   const docId = docIdFromDoc(doc);
+  const author = (currentUser() && currentUser().email) || 'alice@example.com';
   setBanner('doc-patch-banner', `Applying atomic DocumentPatch (rev ${doc.revision})...`, 'info');
   try {
     await apiRequest(`/api/docs/${encodeURIComponent(docId)}/patch`, {
       method: 'POST',
       body: {
         expected_revision: doc.revision,
-        author: state.principalId,
+        author,
         summary: `${checked ? 'Check' : 'Uncheck'} checklist item ${block.id}`,
-        ops: [
-          {
-            op: 'toggle_checklist',
-            block_id: block.id,
-            checked,
-          },
-        ],
+        ops: [{ op: 'toggle_checklist', block_id: block.id, checked }],
       },
     });
-    setBanner(
-      'doc-patch-banner',
-      `✓ Atomic DocumentPatch applied to ${docId} (new revision ${doc.revision + 1}).`,
-      'ok',
-    );
+    setBanner('doc-patch-banner', `✓ Atomic patch applied to ${docId} (rev ${doc.revision + 1}).`, 'ok');
     await loadDocs();
   } catch (err) {
     setBanner('doc-patch-banner', `✕ Patch failed: ${err.message}`, 'danger');
@@ -1277,8 +3019,8 @@ function renderDocBlock(doc, block) {
         ),
         el('button', {
           type: 'button',
-          className: 'btn btn-secondary btn-sm',
-          text: 'Inspect',
+          className: 'btn btn-secondary btn-xs',
+          text: state.lang === 'zh' ? '查看' : 'Inspect',
           onClick: () => openEntityUri(uri),
         }),
       );
@@ -1288,81 +3030,58 @@ function renderDocBlock(doc, block) {
   }
 }
 
-function renderDocsView() {
-  byId('docs-count-pill').textContent = String(state.docs.length);
-
-  const listEl = byId('docs-list');
-  if (state.docs.length === 0) {
-    listEl.replaceChildren(
-      el('p', { className: 'muted-text', text: 'No documents yet. Import Markdown below.' }),
-    );
+function renderDocSecondaryPanels() {
+  // History tab content
+  const histEl = byId('doc-history-container');
+  if (state.docHistory.length === 0) {
+    histEl.replaceChildren(el('p', { className: 'muted-text', text: t('docs.noHistory') }));
   } else {
-    listEl.replaceChildren(
-      ...state.docs.map((doc) => {
-        const id = docIdFromDoc(doc);
-        const active = id === state.selectedDocId;
-        return el(
-          'button',
-          {
-            type: 'button',
-            className: 'doc-list-btn',
-            'aria-current': active ? 'true' : 'false',
-            onClick: () => {
-              state.selectedDocId = id;
-              setBanner('doc-patch-banner', '');
-              renderDocsView();
-              loadBacklinksForSelectedDoc();
-            },
-          },
-          el('span', { className: 'doc-list-title', text: doc.title || id }),
-          el('span', {
-            className: 'doc-list-sub mono tabular',
-            text: `${id} · rev ${doc.revision ?? 1} · ${(doc.blocks || []).length} blocks`,
-          }),
-        );
-      }),
+    const revDesc = [...state.docHistory].sort((a, b) => (b.revision ?? 0) - (a.revision ?? 0));
+    histEl.replaceChildren(
+      ...revDesc.map((rev) =>
+        el(
+          'div',
+          { className: 'revision-card' },
+          el(
+            'div',
+            { className: 'message-meta' },
+            el('span', { className: 'badge-neutral mono', text: `rev ${rev.revision}` }),
+            el('span', { className: 'muted-text', text: `${rev.author} · ${formatTimestamp(rev.created_at)}` }),
+          ),
+          el('strong', { text: rev.summary || 'Update' }),
+          rev.markdown_snapshot
+            ? el('pre', { className: 'code-block', text: rev.markdown_snapshot })
+            : null,
+        ),
+      ),
     );
   }
 
-  const activeDoc = state.docs.find((d) => docIdFromDoc(d) === state.selectedDocId);
-  const blocksEl = byId('doc-blocks-container');
-  const rawEl = byId('doc-raw-markdown');
-  const addForm = byId('doc-add-task-form');
-
-  if (!activeDoc) {
-    byId('doc-viewer-title').textContent = 'Select a document';
-    byId('doc-viewer-meta').textContent = 'workgraph://document/...';
-    blocksEl.replaceChildren(
-      el('p', { className: 'muted-text', text: 'Select or import a Workgraph document to view structured blocks.' }),
-    );
-    rawEl.hidden = true;
-    addForm.hidden = true;
-    return;
-  }
-
-  byId('doc-viewer-title').textContent = activeDoc.title || docIdFromDoc(activeDoc);
-  byId('doc-viewer-meta').textContent = `${docUriFromDoc(activeDoc)} · revision ${activeDoc.revision ?? 1}`;
-  addForm.hidden = false;
-
-  if (state.showRawMarkdown) {
-    blocksEl.hidden = true;
-    rawEl.hidden = false;
-    rawEl.textContent = renderDocToMarkdown(activeDoc);
+  // Comments
+  byId('doc-comments-count').textContent = String(state.docComments.length);
+  const commentsEl = byId('doc-comments-list');
+  if (state.docComments.length === 0) {
+    commentsEl.replaceChildren(el('p', { className: 'muted-text', text: t('docs.noComments') }));
   } else {
-    blocksEl.hidden = false;
-    rawEl.hidden = true;
-    const blocks = Array.isArray(activeDoc.blocks) ? activeDoc.blocks : [];
-    blocksEl.replaceChildren(
-      ...(blocks.length > 0
-        ? blocks.map((b) => renderDocBlock(activeDoc, b))
-        : [el('p', { className: 'muted-text', text: 'This document has no blocks yet.' })]),
+    commentsEl.replaceChildren(
+      ...state.docComments.map((c) =>
+        el(
+          'div',
+          { className: 'comment-card' },
+          el(
+            'div',
+            { className: 'message-meta' },
+            el('strong', { text: resolveUserName(c.author_id) }),
+            el('span', { className: 'muted-text tabular', text: formatTimestamp(c.created_at) }),
+          ),
+          el('p', { text: c.body }),
+        ),
+      ),
     );
   }
-}
 
-function renderBacklinks() {
-  byId('backlinks-uri').textContent = state.backlinks.uri || 'No entity selected';
-
+  // Backlinks
+  byId('backlinks-uri').textContent = state.backlinks.uri || '—';
   const renderRefList = (containerId, refs, emptyMsg) => {
     const ul = byId(containerId);
     if (!refs || refs.length === 0) {
@@ -1389,24 +3108,194 @@ function renderBacklinks() {
       }),
     );
   };
+  renderRefList(
+    'backlinks-incoming',
+    state.backlinks.incoming,
+    state.lang === 'zh' ? '暂无入站反向链接' : 'No incoming backlinks.',
+  );
+  renderRefList(
+    'backlinks-outgoing',
+    state.backlinks.outgoing,
+    state.lang === 'zh' ? '暂无出站实体引用' : 'No outgoing entity embeds.',
+  );
+}
 
-  renderRefList('backlinks-incoming', state.backlinks.incoming, 'No incoming backlinks.');
-  renderRefList('backlinks-outgoing', state.backlinks.outgoing, 'No outgoing entity embeds.');
+function renderDocsView() {
+  // Spaces
+  const spacesUl = byId('doc-spaces-list');
+  if (state.docSpaces.length === 0) {
+    spacesUl.replaceChildren(
+      el('li', { className: 'muted-text', text: state.lang === 'zh' ? '暂无文档空间' : 'No spaces yet.' }),
+    );
+  } else {
+    spacesUl.replaceChildren(
+      ...state.docSpaces.map((sp) =>
+        el(
+          'li',
+          { className: 'space-item' },
+          el('span', { className: 'space-name', text: `📁 ${sp.name}` }),
+          sp.description ? el('span', { className: 'muted-text', text: sp.description }) : null,
+        ),
+      ),
+    );
+  }
+
+  byId('docs-count-pill').textContent = String(state.docs.length);
+  const listEl = byId('docs-list');
+  if (state.docs.length === 0) {
+    listEl.replaceChildren(
+      el('p', {
+        className: 'muted-text',
+        text: state.lang === 'zh' ? '暂无文档，请在下方导入 Markdown。' : 'No documents yet.',
+      }),
+    );
+  } else {
+    listEl.replaceChildren(
+      ...state.docs.map((doc) => {
+        const id = docIdFromDoc(doc);
+        return el(
+          'button',
+          {
+            type: 'button',
+            className: 'doc-list-btn',
+            'aria-current': id === state.selectedDocId ? 'true' : 'false',
+            onClick: () => {
+              state.selectedDocId = id;
+              setBanner('doc-patch-banner', '');
+              renderDocsView();
+              loadSelectedDocDetails();
+            },
+          },
+          el('span', { className: 'doc-list-title', text: doc.title || id }),
+          el('span', {
+            className: 'doc-list-sub mono tabular',
+            text: `${id} · rev ${doc.revision ?? 1} · ${(doc.blocks || []).length} blocks`,
+          }),
+        );
+      }),
+    );
+  }
+
+  const activeDoc = state.docs.find((d) => docIdFromDoc(d) === state.selectedDocId);
+  const blocksEl = byId('doc-blocks-container');
+  const rawEl = byId('doc-raw-markdown');
+  const histEl = byId('doc-history-container');
+  const addForm = byId('doc-add-block-form');
+
+  for (const btn of document.querySelectorAll('[data-doc-tab]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.docTab === state.docViewTab ? 'true' : 'false');
+  }
+
+  if (!activeDoc) {
+    byId('doc-viewer-title').textContent = t('docs.selectDoc');
+    byId('doc-viewer-meta').textContent = 'workgraph://document/...';
+    blocksEl.hidden = false;
+    rawEl.hidden = true;
+    histEl.hidden = true;
+    addForm.hidden = true;
+    blocksEl.replaceChildren(el('p', { className: 'muted-text', text: t('docs.selectDoc') }));
+    return;
+  }
+
+  byId('doc-viewer-title').textContent = activeDoc.title || docIdFromDoc(activeDoc);
+  byId('doc-viewer-meta').textContent = `${docUriFromDoc(activeDoc)} · rev ${activeDoc.revision ?? 1}`;
+  addForm.hidden = state.docViewTab !== 'blocks';
+
+  blocksEl.hidden = state.docViewTab !== 'blocks';
+  rawEl.hidden = state.docViewTab !== 'raw';
+  histEl.hidden = state.docViewTab !== 'history';
+
+  if (state.docViewTab === 'raw') {
+    rawEl.textContent = renderDocToMarkdown(activeDoc);
+  } else if (state.docViewTab === 'blocks') {
+    const blocks = Array.isArray(activeDoc.blocks) ? activeDoc.blocks : [];
+    blocksEl.replaceChildren(
+      ...(blocks.length > 0
+        ? blocks.map((b) => renderDocBlock(activeDoc, b))
+        : [el('p', { className: 'muted-text', text: 'Empty document.' })]),
+    );
+  }
+
+  renderDocSecondaryPanels();
+}
+
+function syncAddBlockExtraControl() {
+  const type = byId('doc-block-type').value;
+  const wrap = byId('doc-block-extra-wrap');
+  const label = byId('doc-block-extra-label');
+  const select = byId('doc-block-extra');
+
+  if (type === 'heading') {
+    wrap.hidden = false;
+    label.textContent = state.lang === 'zh' ? '标题级别' : 'Level';
+    select.replaceChildren(
+      el('option', { value: '1', text: 'H1' }),
+      el('option', { value: '2', selected: true, text: 'H2' }),
+      el('option', { value: '3', text: 'H3' }),
+    );
+  } else if (type === 'callout') {
+    wrap.hidden = false;
+    label.textContent = state.lang === 'zh' ? '样式' : 'Tone';
+    select.replaceChildren(
+      el('option', { value: 'info', selected: true, text: 'NOTE (Info)' }),
+      el('option', { value: 'warning', text: 'WARNING' }),
+      el('option', { value: 'critical', text: 'CAUTION' }),
+    );
+  } else if (type === 'code_fence') {
+    wrap.hidden = false;
+    label.textContent = state.lang === 'zh' ? '语言' : 'Language';
+    select.replaceChildren(
+      el('option', { value: 'text', selected: true, text: 'text' }),
+      el('option', { value: 'bash', text: 'bash' }),
+      el('option', { value: 'json', text: 'json' }),
+      el('option', { value: 'rust', text: 'rust' }),
+    );
+  } else {
+    wrap.hidden = true;
+  }
 }
 
 function initDocsHandlers() {
   byId('docs-refresh-btn').addEventListener('click', loadDocs);
-  byId('backlinks-refresh-btn').addEventListener('click', loadBacklinksForSelectedDoc);
+  byId('backlinks-refresh-btn').addEventListener('click', loadSelectedDocDetails);
 
-  byId('doc-toggle-raw-btn').addEventListener('click', (event) => {
-    state.showRawMarkdown = !state.showRawMarkdown;
-    event.currentTarget.setAttribute('aria-pressed', state.showRawMarkdown ? 'true' : 'false');
-    event.currentTarget.textContent = state.showRawMarkdown ? 'Block View' : 'Markdown View';
-    renderDocsView();
+  for (const btn of document.querySelectorAll('[data-doc-tab]')) {
+    btn.addEventListener('click', () => {
+      state.docViewTab = btn.dataset.docTab || 'blocks';
+      renderDocsView();
+    });
+  }
+
+  byId('toggle-new-space-btn').addEventListener('click', () => {
+    const f = byId('new-space-form');
+    f.hidden = !f.hidden;
+    if (!f.hidden) byId('new-space-name').focus();
+  });
+  byId('cancel-new-space-btn').addEventListener('click', () => {
+    byId('new-space-form').hidden = true;
+  });
+  byId('new-space-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = byId('new-space-name').value.trim();
+    const description = byId('new-space-desc').value.trim();
+    if (!name) return;
+    try {
+      await apiRequest('/api/docs/spaces', {
+        method: 'POST',
+        body: { name, description },
+      });
+      byId('new-space-name').value = '';
+      byId('new-space-desc').value = '';
+      byId('new-space-form').hidden = true;
+      await loadDocs();
+      showToast(`Created doc space '${name}'.`, 'ok');
+    } catch (err) {
+      showToast(`Failed to create doc space: ${err.message}`, 'danger');
+    }
   });
 
-  byId('doc-import-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
+  byId('doc-import-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
     const id = byId('doc-import-id').value.trim();
     const markdown = byId('doc-import-markdown').value;
     const statusEl = byId('doc-import-status');
@@ -1418,7 +3307,7 @@ function initDocsHandlers() {
       });
       state.selectedDocId = id;
       statusEl.textContent = `Imported ${id}.`;
-      showToast(`Imported Workgraph document '${id}'.`, 'ok');
+      showToast(`Imported document '${id}'.`, 'ok');
       await loadDocs();
     } catch (err) {
       statusEl.textContent = `Error: ${err.message}`;
@@ -1426,53 +3315,1456 @@ function initDocsHandlers() {
     }
   });
 
-  byId('doc-add-task-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
+  byId('doc-block-type').addEventListener('change', syncAddBlockExtraControl);
+  syncAddBlockExtraControl();
+
+  byId('doc-add-block-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
     const doc = state.docs.find((d) => docIdFromDoc(d) === state.selectedDocId);
-    const input = byId('doc-new-task-text');
-    const text = input.value.trim();
+    const textInput = byId('doc-block-text');
+    const text = textInput.value.trim();
     if (!doc || !text) return;
+
+    const type = byId('doc-block-type').value;
+    const extraVal = byId('doc-block-extra').value;
+    let kind;
+    if (type === 'heading') {
+      kind = { type: 'heading', level: Number(extraVal) || 2, text };
+    } else if (type === 'paragraph') {
+      kind = { type: 'paragraph', text };
+    } else if (type === 'code_fence') {
+      kind = { type: 'code_fence', language: extraVal || 'text', code: text };
+    } else if (type === 'callout') {
+      kind = { type: 'callout', tone: extraVal || 'info', text };
+    } else {
+      kind = { type: 'checklist_item', checked: false, text };
+    }
 
     const docId = docIdFromDoc(doc);
     const blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
     const lastBlockId = blocks.length > 0 ? blocks[blocks.length - 1].id : null;
-    const newBlockId = `task-${Date.now().toString(36)}`;
+    const newBlockId = `blk-${Date.now().toString(36)}`;
+    const author = (currentUser() && currentUser().email) || 'alice@example.com';
 
     try {
       await apiRequest(`/api/docs/${encodeURIComponent(docId)}/patch`, {
         method: 'POST',
         body: {
           expected_revision: doc.revision,
-          author: state.principalId,
-          summary: `Append checklist item: ${text}`,
-          ops: [
-            {
-              op: 'insert_after',
-              after_block_id: lastBlockId,
-              block: {
-                id: newBlockId,
-                kind: {
-                  type: 'checklist_item',
-                  checked: false,
-                  text,
-                },
-              },
-            },
-          ],
+          author,
+          summary: `Append ${type} block`,
+          ops: [{ op: 'insert_after', after_block_id: lastBlockId, block: { id: newBlockId, kind } }],
         },
       });
-      input.value = '';
-      setBanner('doc-patch-banner', `✓ Appended checklist block '${newBlockId}' atomically.`, 'ok');
+      textInput.value = '';
+      setBanner('doc-patch-banner', `✓ Appended ${type} block '${newBlockId}' atomically.`, 'ok');
       await loadDocs();
     } catch (err) {
       setBanner('doc-patch-banner', `✕ Patch failed: ${err.message}`, 'danger');
-      showToast(`Failed to append checklist item: ${err.message}`, 'danger');
+      showToast(`Patch failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('doc-comment-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.selectedDocId) return;
+    const input = byId('doc-comment-input');
+    const body = input.value.trim();
+    if (!body) return;
+    try {
+      await apiRequest(`/api/docs/${encodeURIComponent(state.selectedDocId)}/comments`, {
+        method: 'POST',
+        body: { body },
+      });
+      input.value = '';
+      await loadSelectedDocDetails();
+      showToast(state.lang === 'zh' ? '评论已发布' : 'Comment posted.', 'ok');
+    } catch (err) {
+      showToast(`Comment failed: ${err.message}`, 'danger');
     }
   });
 }
 
 // ============================================================================
-// View 3: Conference Panels & Casting (Flagship View)
+// VIEW 3: TASKS & KANBAN
+// ============================================================================
+
+async function loadTasks() {
+  try {
+    const data = await apiRequest('/api/tasks');
+    state.tasks = extractList(data, ['tasks', 'items']);
+    renderTasksView();
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load tasks: ${err.message}`, 'danger');
+  }
+}
+
+function renderTaskPriorityPill(prio) {
+  const map = {
+    urgent: { cls: 'risk-l3', key: 'tasks.prioUrgent' },
+    high: { cls: 'risk-l2', key: 'tasks.prioHigh' },
+    medium: { cls: 'risk-l1', key: 'tasks.prioMedium' },
+    low: { cls: 'badge-neutral', key: 'tasks.prioLow' },
+  };
+  const info = map[prio] || map.medium;
+  return el('span', { className: `risk-pill ${info.cls}`, text: t(info.key) });
+}
+
+function populateTaskAssigneeDropdowns() {
+  const filterSel = byId('task-filter-assignee');
+  const createSel = byId('task-assignee-input');
+  const prevFilter = state.taskFilterAssignee;
+  const prevCreate = createSel.value;
+
+  filterSel.replaceChildren(
+    el('option', { value: '', text: t('common.all') }),
+    ...state.members.map((m) =>
+      el('option', { value: m.id, selected: m.id === prevFilter, text: m.display_name }),
+    ),
+  );
+
+  createSel.replaceChildren(
+    el('option', { value: '', text: t('tasks.unassigned') }),
+    ...state.members
+      .filter((m) => m.active)
+      .map((m) =>
+        el('option', { value: m.id, selected: m.id === prevCreate, text: m.display_name }),
+      ),
+  );
+}
+
+function renderTasksView() {
+  populateTaskAssigneeDropdowns();
+
+  const filtered = state.tasks.filter((tk) => {
+    if (state.taskFilterPriority && tk.priority !== state.taskFilterPriority) return false;
+    if (state.taskFilterAssignee && tk.assignee_id !== state.taskFilterAssignee) return false;
+    return true;
+  });
+
+  for (const col of KANBAN_COLUMNS) {
+    const colTasks = filtered.filter((tk) => tk.status === col);
+    byId(`kanban-count-${col}`).textContent = String(colTasks.length);
+    const container = byId(`kanban-col-${col}`);
+
+    if (colTasks.length === 0) {
+      container.replaceChildren(el('p', { className: 'muted-text', text: t('tasks.emptyCol') }));
+      continue;
+    }
+
+    const colIdx = KANBAN_COLUMNS.indexOf(col);
+    container.replaceChildren(
+      ...colTasks.map((tk) => {
+        const moveBtns = [];
+        if (colIdx > 0) {
+          const prevStatus = KANBAN_COLUMNS[colIdx - 1];
+          moveBtns.push(
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              'aria-label': `Move ${tk.title} left`,
+              text: '←',
+              onClick: () => moveTaskStatus(tk.id, prevStatus),
+            }),
+          );
+        }
+        if (colIdx < KANBAN_COLUMNS.length - 1) {
+          const nextStatus = KANBAN_COLUMNS[colIdx + 1];
+          moveBtns.push(
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              'aria-label': `Move ${tk.title} right`,
+              text: '→',
+              onClick: () => moveTaskStatus(tk.id, nextStatus),
+            }),
+          );
+        }
+
+        const metaChips = [];
+        if (tk.assignee_id) {
+          metaChips.push(el('span', { className: 'badge-neutral', text: `👤 ${resolveUserName(tk.assignee_id)}` }));
+        }
+        if (tk.due_date) {
+          metaChips.push(el('span', { className: 'badge-neutral tabular', text: `📅 ${tk.due_date}` }));
+        }
+        for (const lbl of tk.labels || []) {
+          metaChips.push(el('span', { className: 'badge-neutral', text: lbl }));
+        }
+
+        return el(
+          'article',
+          {
+            className: `task-card${state.highlightedTaskId === tk.id ? ' is-highlighted' : ''}`,
+          },
+          el(
+            'div',
+            { className: 'task-card-top' },
+            el('span', { className: 'task-card-title', text: tk.title }),
+            renderTaskPriorityPill(tk.priority),
+          ),
+          tk.description ? el('p', { className: 'muted-text', text: tk.description }) : null,
+          metaChips.length > 0 ? el('div', { className: 'task-card-meta' }, metaChips) : null,
+          el(
+            'div',
+            { className: 'task-card-actions' },
+            el('div', { className: 'btn-group' }, moveBtns),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-danger-outline btn-xs',
+              text: t('common.delete'),
+              onClick: () => deleteTask(tk.id),
+            }),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+async function moveTaskStatus(taskId, status) {
+  try {
+    await apiRequest(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: { status },
+    });
+    await loadTasks();
+  } catch (err) {
+    showToast(`Failed to update task: ${err.message}`, 'danger');
+  }
+}
+
+async function deleteTask(taskId) {
+  try {
+    await apiRequest(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+    await loadTasks();
+    showToast(state.lang === 'zh' ? '任务已删除' : 'Task deleted.', 'info');
+  } catch (err) {
+    showToast(`Failed to delete task: ${err.message}`, 'danger');
+  }
+}
+
+function initTasksHandlers() {
+  byId('tasks-refresh-btn').addEventListener('click', loadTasks);
+  byId('task-filter-priority').addEventListener('change', (e) => {
+    state.taskFilterPriority = e.target.value;
+    renderTasksView();
+  });
+  byId('task-filter-assignee').addEventListener('change', (e) => {
+    state.taskFilterAssignee = e.target.value;
+    renderTasksView();
+  });
+
+  byId('new-task-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const title = byId('task-title-input').value.trim();
+    if (!title) return;
+    try {
+      await apiRequest('/api/tasks', {
+        method: 'POST',
+        body: {
+          title,
+          priority: byId('task-priority-input').value,
+          assignee_id: byId('task-assignee-input').value || null,
+          due_date: byId('task-due-input').value || null,
+          status: byId('task-status-input').value,
+        },
+      });
+      byId('task-title-input').value = '';
+      byId('task-due-input').value = '';
+      await loadTasks();
+      showToast(state.lang === 'zh' ? `已创建任务「${title}」` : `Created task '${title}'.`, 'ok');
+    } catch (err) {
+      showToast(`Create task failed: ${err.message}`, 'danger');
+    }
+  });
+}
+
+// ============================================================================
+// VIEW 4: APPROVALS CENTER (OA Multi-Stage + Cordon L2 Ed25519 HITL)
+// ============================================================================
+
+function selectApprovalTab(tab) {
+  state.approvalTab = tab === 'cordon' ? 'cordon' : 'oa';
+  for (const btn of document.querySelectorAll('[data-approval-tab]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.approvalTab === state.approvalTab ? 'true' : 'false');
+  }
+  byId('approvals-pane-oa').hidden = state.approvalTab !== 'oa';
+  byId('approvals-pane-cordon').hidden = state.approvalTab !== 'cordon';
+}
+
+async function loadApprovals() {
+  try {
+    const [tplData, listData] = await Promise.all([
+      apiRequest('/api/approvals/templates'),
+      apiRequest('/api/approvals'),
+    ]);
+    state.approvalTemplates = extractList(tplData, ['templates', 'items']);
+    state.approvals = extractList(listData, ['approvals', 'items']);
+    renderApprovalsView();
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load OA approvals: ${err.message}`, 'danger');
+  }
+}
+
+async function loadConsents() {
+  try {
+    const data = await apiRequest('/api/consents');
+    state.consents = extractList(data, ['pending', 'consents', 'items'])
+      .map(normalizePrompt)
+      .filter(Boolean);
+    renderApprovalsView();
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load pending consents: ${err.message}`, 'danger');
+  }
+}
+
+function renderOaTemplateFormFields() {
+  const select = byId('oa-template-select');
+  const tplId = select.value;
+  const tpl = state.approvalTemplates.find((item) => item.id === tplId) || state.approvalTemplates[0];
+  byId('oa-template-desc').textContent = tpl ? tpl.description : '';
+
+  const fieldsBox = byId('oa-dynamic-fields');
+  if (!tpl || !Array.isArray(tpl.fields)) {
+    fieldsBox.replaceChildren();
+    return;
+  }
+
+  fieldsBox.replaceChildren(
+    ...tpl.fields.map((key) =>
+      el(
+        'div',
+        { className: 'field' },
+        el('label', { for: `oa-field-${key}`, text: key.replace(/_/g, ' ') }),
+        el('input', {
+          id: `oa-field-${key}`,
+          type: 'text',
+          dataset: { oaFieldKey: key },
+          autocomplete: 'off',
+          required: true,
+        }),
+      ),
+    ),
+  );
+}
+
+function renderApprovalsView() {
+  selectApprovalTab(state.approvalTab);
+
+  // Template selector (preserve current selection if still valid)
+  const tplSelect = byId('oa-template-select');
+  const prevTpl = tplSelect.value;
+  if (state.approvalTemplates.length > 0 && tplSelect.options.length !== state.approvalTemplates.length) {
+    tplSelect.replaceChildren(
+      ...state.approvalTemplates.map((tpl) =>
+        el('option', {
+          value: tpl.id,
+          selected: tpl.id === prevTpl,
+          text: tpl.name,
+        }),
+      ),
+    );
+    renderOaTemplateFormFields();
+  }
+
+  // Stage approver dropdowns
+  const activeMembers = state.members.filter((m) => m.active);
+  const s1 = byId('oa-stage1-approver');
+  const s2 = byId('oa-stage2-approver');
+  const prevS1 = s1.value;
+  const prevS2 = s2.value;
+
+  s1.replaceChildren(
+    ...activeMembers.map((m) =>
+      el('option', {
+        value: m.id,
+        selected: prevS1 ? m.id === prevS1 : m.role === 'operator' || m.role === 'admin',
+        text: `${m.display_name} (${m.role})`,
+      }),
+    ),
+  );
+  s2.replaceChildren(
+    el('option', { value: '', text: t('approvals.noneOptional') }),
+    ...activeMembers.map((m) =>
+      el('option', {
+        value: m.id,
+        selected: m.id === prevS2,
+        text: `${m.display_name} (${m.role})`,
+      }),
+    ),
+  );
+
+  // OA Approvals List
+  const filtered = state.approvals.filter(
+    (a) => !state.approvalStatusFilter || a.status === state.approvalStatusFilter,
+  );
+  const oaList = byId('oa-approvals-list');
+  if (filtered.length === 0) {
+    oaList.replaceChildren(el('p', { className: 'muted-text', text: t('approvals.emptyOa') }));
+  } else {
+    const me = currentUser();
+    const statusTone = {
+      pending: 'status-warn',
+      approved: 'status-ok',
+      rejected: 'status-danger',
+      cancelled: 'status-neutral',
+    };
+    const statusLabelKey = {
+      pending: 'approvals.statusPending',
+      approved: 'approvals.statusApproved',
+      rejected: 'approvals.statusRejected',
+      cancelled: 'approvals.statusCancelled',
+    };
+
+    oaList.replaceChildren(
+      ...filtered.map((app) => {
+        const fieldEntries = Object.entries(app.fields || {});
+        const stages = Array.isArray(app.stages) ? app.stages : [];
+        const activeStage = stages[app.current_stage];
+        const canDecide =
+          app.status === 'pending' &&
+          me &&
+          activeStage &&
+          (isAdminOrOwner() || activeStage.approver_id === me.id || activeStage.approver_id === me.email);
+        const canWithdraw =
+          app.status === 'pending' &&
+          me &&
+          (isAdminOrOwner() || app.requester_id === me.id || app.requester_id === me.email);
+
+        const commentInput = el('input', {
+          type: 'text',
+          placeholder: t('approvals.commentPlaceholder'),
+          'aria-label': `Decision comment for ${app.title}`,
+        });
+
+        return el(
+          'article',
+          { className: 'approval-card' },
+          el(
+            'div',
+            { className: 'approval-card-header' },
+            el(
+              'div',
+              { className: 'title-row' },
+              el('strong', { text: app.title }),
+              el('span', { className: 'badge-neutral', text: app.category }),
+            ),
+            el('span', {
+              className: `status-pill ${statusTone[app.status] || 'status-neutral'}`,
+              text: t(statusLabelKey[app.status] || 'approvals.statusPending'),
+            }),
+          ),
+          el('div', {
+            className: 'muted-text',
+            text: `${resolveUserName(app.requester_id)} · ${formatTimestamp(app.created_at)} · ${app.id}`,
+          }),
+          fieldEntries.length > 0
+            ? el(
+                'div',
+                { className: 'approval-fields-grid' },
+                ...fieldEntries.map(([k, v]) =>
+                  el(
+                    'div',
+                    { className: 'kv-item' },
+                    el('span', { className: 'kv-key', text: k.replace(/_/g, ' ') }),
+                    el('span', { text: String(v) }),
+                  ),
+                ),
+              )
+            : null,
+          el(
+            'div',
+            { className: 'stage-stepper' },
+            ...stages.map((st, idx) => {
+              const cls =
+                st.status === 'approved'
+                  ? 'stage-approved'
+                  : st.status === 'rejected'
+                    ? 'stage-rejected'
+                    : app.status === 'pending' && idx === app.current_stage
+                      ? 'stage-active'
+                      : '';
+              const icon =
+                st.status === 'approved'
+                  ? '✓'
+                  : st.status === 'rejected'
+                    ? '✕'
+                    : st.status === 'skipped'
+                      ? '⊘'
+                      : '⏳';
+              return el(
+                'div',
+                { className: `stage-step ${cls}` },
+                el('strong', { text: `${icon} ${idx + 1}. ${st.label}` }),
+                el('span', { text: resolveUserName(st.approver_id) }),
+                st.comment ? el('span', { className: 'muted-text', text: `"${st.comment}"` }) : null,
+                st.decided_at
+                  ? el('span', { className: 'muted-text tabular', text: formatTimestamp(st.decided_at) })
+                  : null,
+              );
+            }),
+          ),
+          canDecide || canWithdraw
+            ? el(
+                'div',
+                { className: 'approval-decide-bar' },
+                canDecide ? commentInput : null,
+                canDecide
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-primary btn-xs',
+                      text: t('approvals.approveBtn'),
+                      onClick: () => decideApproval(app.id, true, commentInput.value.trim()),
+                    })
+                  : null,
+                canDecide
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-danger-outline btn-xs',
+                      text: t('approvals.rejectBtn'),
+                      onClick: () => decideApproval(app.id, false, commentInput.value.trim()),
+                    })
+                  : null,
+                canWithdraw
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-secondary btn-xs',
+                      text: t('approvals.withdrawBtn'),
+                      onClick: () => cancelApproval(app.id),
+                    })
+                  : null,
+              )
+            : null,
+        );
+      }),
+    );
+  }
+
+  // Cordon L2 Pending Consents Pane
+  byId('approvals-cordon-count').textContent = String(state.consents.length);
+  const cordonEl = byId('approvals-cordon-list');
+  if (state.consents.length === 0) {
+    cordonEl.replaceChildren(el('p', { className: 'muted-text', text: t('approvals.emptyCordon') }));
+  } else {
+    cordonEl.replaceChildren(
+      ...state.consents.map((prompt) =>
+        el(
+          'div',
+          { className: 'consent-mini-card' },
+          el('span', { className: 'consent-mini-title mono', text: prompt.action }),
+          el('span', { text: prompt.summary }),
+          el('span', { className: 'mono', text: `Principal: ${prompt.principalId}` }),
+          el('span', { className: 'mono', text: `Digest: ${shortHash(prompt.paramsDigest, 16)}` }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            text: t('approvals.reviewSignBtn'),
+            onClick: () => openConsentDialog(prompt),
+          }),
+        ),
+      ),
+    );
+  }
+}
+
+async function decideApproval(id, approved, comment) {
+  try {
+    await apiRequest(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: { approved, comment: comment || null },
+    });
+    await loadApprovals();
+    showToast(
+      approved
+        ? state.lang === 'zh'
+          ? '审批已通过'
+          : 'Approval stage approved.'
+        : state.lang === 'zh'
+          ? '审批已驳回'
+          : 'Approval rejected.',
+      approved ? 'ok' : 'warn',
+    );
+  } catch (err) {
+    showToast(`Decision failed: ${err.message}`, 'danger');
+  }
+}
+
+async function cancelApproval(id) {
+  try {
+    await apiRequest(`/api/approvals/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+    await loadApprovals();
+    showToast(state.lang === 'zh' ? '审批单已撤回' : 'Approval withdrawn.', 'info');
+  } catch (err) {
+    showToast(`Withdraw failed: ${err.message}`, 'danger');
+  }
+}
+
+function initApprovalsHandlers() {
+  byId('approvals-refresh-btn').addEventListener('click', () => {
+    Promise.all([loadApprovals(), loadConsents()]);
+  });
+
+  for (const btn of document.querySelectorAll('[data-approval-tab]')) {
+    btn.addEventListener('click', () => selectApprovalTab(btn.dataset.approvalTab));
+  }
+
+  byId('oa-template-select').addEventListener('change', renderOaTemplateFormFields);
+  byId('oa-status-filter').addEventListener('change', (e) => {
+    state.approvalStatusFilter = e.target.value;
+    renderApprovalsView();
+  });
+
+  byId('oa-approval-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const tplId = byId('oa-template-select').value;
+    const tpl = state.approvalTemplates.find((x) => x.id === tplId);
+    if (!tpl) return;
+
+    const title = byId('oa-title-input').value.trim();
+    const fields = {};
+    for (const input of document.querySelectorAll('[data-oa-field-key]')) {
+      fields[input.dataset.oaFieldKey] = input.value.trim();
+    }
+
+    const stages = [];
+    const s1 = byId('oa-stage1-approver').value;
+    const s2 = byId('oa-stage2-approver').value;
+    if (s1) stages.push({ label: state.lang === 'zh' ? '一级审核' : 'Stage 1 Review', approver_id: s1 });
+    if (s2 && s2 !== s1) {
+      stages.push({ label: state.lang === 'zh' ? '二级终审' : 'Stage 2 Final Approval', approver_id: s2 });
+    }
+
+    const statusEl = byId('oa-submit-status');
+    statusEl.textContent = state.lang === 'zh' ? '提交中...' : 'Submitting...';
+    try {
+      await apiRequest('/api/approvals', {
+        method: 'POST',
+        body: {
+          template_id: tpl.id,
+          category: tpl.category,
+          title,
+          fields,
+          stages,
+        },
+      });
+      byId('oa-title-input').value = '';
+      renderOaTemplateFormFields();
+      statusEl.textContent = '';
+      await Promise.all([loadApprovals(), loadMessages()]);
+      showToast(state.lang === 'zh' ? 'OA 审批已提交' : 'OA approval submitted.', 'ok');
+    } catch (err) {
+      statusEl.textContent = '';
+      showToast(`Submit approval failed: ${err.message}`, 'danger');
+    }
+  });
+}
+
+// ============================================================================
+// VIEW 5: CALENDAR & BUILT-IN LIVE WEBRTC VIDEO MEETING ROOM
+// ============================================================================
+
+async function loadCalendarEvents() {
+  try {
+    const data = await apiRequest('/api/calendar/events');
+    state.calendarEvents = extractList(data, ['events', 'items']);
+    renderCalendarView();
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load calendar events: ${err.message}`, 'danger');
+  }
+}
+
+function toDatetimeLocalValue(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function initDefaultMeetingTimes() {
+  const startEl = byId('cal-start');
+  const endEl = byId('cal-end');
+  if (startEl && !startEl.value) {
+    const start = new Date(Date.now() + 30 * 60 * 1000);
+    start.setMinutes(Math.ceil(start.getMinutes() / 15) * 15, 0, 0);
+    const end = new Date(start.getTime() + 45 * 60 * 1000);
+    startEl.value = toDatetimeLocalValue(start);
+    endEl.value = toDatetimeLocalValue(end);
+  }
+}
+
+function renderCalendarView() {
+  initDefaultMeetingTimes();
+
+  // Room Panel Selector
+  const roomSelect = byId('cal-room-panel');
+  const prevRoom = roomSelect.value;
+  roomSelect.replaceChildren(
+    el('option', { value: '', text: t('calendar.noRoomPanel') }),
+    ...state.panels.map((p) =>
+      el('option', {
+        value: p.panel_id,
+        selected: p.panel_id === prevRoom,
+        text: `${p.room_name || p.panel_id} (${p.panel_id})`,
+      }),
+    ),
+  );
+
+  // Attendee Picker
+  const picker = byId('cal-attendees-picker');
+  const checkedSet = new Set(
+    [...picker.querySelectorAll('input[type="checkbox"]:checked')].map((elBox) => elBox.value),
+  );
+  picker.replaceChildren(
+    ...state.members
+      .filter((m) => m.active)
+      .map((m) =>
+        el(
+          'label',
+          { className: 'checkbox-pill' },
+          el('input', {
+            type: 'checkbox',
+            value: m.id,
+            checked: checkedSet.size > 0 ? checkedSet.has(m.id) : true,
+          }),
+          el('span', { text: m.display_name }),
+        ),
+      ),
+  );
+
+  // Events list
+  byId('calendar-count-pill').textContent = String(state.calendarEvents.length);
+  const listEl = byId('calendar-events-list');
+  if (state.calendarEvents.length === 0) {
+    listEl.replaceChildren(el('p', { className: 'muted-text', text: t('calendar.emptyAgenda') }));
+    return;
+  }
+
+  const sorted = [...state.calendarEvents].sort(
+    (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime(),
+  );
+  const me = currentUser();
+
+  listEl.replaceChildren(
+    ...sorted.map((ev) => {
+      const attendees = Array.isArray(ev.attendees) ? ev.attendees : [];
+      const myRsvp = me
+        ? attendees.find((a) => a.user_id === me.id || a.user_id === me.email)
+        : null;
+
+      return el(
+        'article',
+        { className: 'event-card' },
+        el(
+          'div',
+          { className: 'event-card-top' },
+          el(
+            'div',
+            null,
+            el('strong', { text: ev.title }),
+            el('div', {
+              className: 'muted-text tabular',
+              text: `${formatTimestamp(ev.start_at)} → ${formatTimestamp(ev.end_at)}`,
+            }),
+          ),
+          el(
+            'div',
+            { className: 'btn-group' },
+            el('span', { className: 'badge-neutral mono', text: ev.meeting_room_code }),
+            ev.room_panel_id
+              ? el('span', { className: 'status-pill status-info mono', text: `📺 ${ev.room_panel_id}` })
+              : null,
+          ),
+        ),
+        ev.description ? el('p', { className: 'muted-text', text: ev.description }) : null,
+        el(
+          'div',
+          { className: 'btn-group' },
+          ...attendees.map((att) => {
+            const cls =
+              att.status === 'accepted'
+                ? 'status-ok'
+                : att.status === 'declined'
+                  ? 'status-danger'
+                  : att.status === 'tentative'
+                    ? 'status-warn'
+                    : 'status-neutral';
+            return el('span', {
+              className: `status-pill ${cls}`,
+              text: `${resolveUserName(att.user_id)} · ${att.status}`,
+            });
+          }),
+        ),
+        el(
+          'div',
+          { className: 'event-rsvp-row' },
+          el(
+            'div',
+            { className: 'btn-group' },
+            el('button', {
+              type: 'button',
+              className: `btn btn-xs ${myRsvp && myRsvp.status === 'accepted' ? 'btn-emerald' : 'btn-secondary'}`,
+              text: t('calendar.rsvpAccepted'),
+              onClick: () => rsvpCalendarEvent(ev.id, 'accepted'),
+            }),
+            el('button', {
+              type: 'button',
+              className: `btn btn-xs ${myRsvp && myRsvp.status === 'tentative' ? 'btn-amber' : 'btn-secondary'}`,
+              text: t('calendar.rsvpTentative'),
+              onClick: () => rsvpCalendarEvent(ev.id, 'tentative'),
+            }),
+            el('button', {
+              type: 'button',
+              className: `btn btn-xs ${myRsvp && myRsvp.status === 'declined' ? 'btn-danger-outline' : 'btn-secondary'}`,
+              text: t('calendar.rsvpDeclined'),
+              onClick: () => rsvpCalendarEvent(ev.id, 'declined'),
+            }),
+          ),
+          el(
+            'div',
+            { className: 'btn-group' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-xs',
+              text: `🎥 ${t('calendar.joinVideo')}`,
+              onClick: () => joinWebRtcMeeting(ev.meeting_room_code, ev.title, ev.room_panel_id),
+            }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-emerald btn-xs',
+              text: `📺 ${t('calendar.castToPanel')}`,
+              onClick: () => castMeetingToPanel(ev.room_panel_id),
+            }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-danger-outline btn-xs',
+              text: t('common.delete'),
+              onClick: () => deleteCalendarEvent(ev.id),
+            }),
+          ),
+        ),
+      );
+    }),
+  );
+}
+
+async function rsvpCalendarEvent(id, status) {
+  try {
+    await apiRequest(`/api/calendar/events/${encodeURIComponent(id)}/rsvp`, {
+      method: 'POST',
+      body: { status },
+    });
+    await loadCalendarEvents();
+    showToast(`RSVP updated to ${status}.`, 'ok');
+  } catch (err) {
+    showToast(`RSVP failed: ${err.message}`, 'danger');
+  }
+}
+
+async function deleteCalendarEvent(id) {
+  try {
+    await apiRequest(`/api/calendar/events/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await loadCalendarEvents();
+    showToast(state.lang === 'zh' ? '会议已取消' : 'Meeting cancelled.', 'info');
+  } catch (err) {
+    showToast(`Delete meeting failed: ${err.message}`, 'danger');
+  }
+}
+
+function castMeetingToPanel(panelId) {
+  const target = panelId || state.selectedPanelId || (state.panels[0] && state.panels[0].panel_id);
+  if (target) {
+    selectPanel(target);
+  }
+  switchView('panels');
+  showToast(
+    state.lang === 'zh'
+      ? `已切换至会议大屏 ${target || ''}，点击“投送本机屏幕”或“投送演示幻灯片”即可开始投屏`
+      : `Switched to panel ${target || ''}. Click "Cast Screen" or "Cast Demo Slide" to present.`,
+    'info',
+  );
+}
+
+// ============================================================================
+// Built-in Multi-Party WebRTC Video / Audio / Screen-Share Room (/ws/meeting/{id})
+// ============================================================================
+
+function sendMeetingSignal(payload) {
+  const m = state.meeting;
+  if (m.ws && m.ws.readyState === WebSocket.OPEN) {
+    m.ws.send(JSON.stringify(payload));
+  }
+}
+
+function updateMeetingControlButtons() {
+  const m = state.meeting;
+  const micBtn = byId('meeting-toggle-mic-btn');
+  const camBtn = byId('meeting-toggle-cam-btn');
+  const scrBtn = byId('meeting-toggle-screen-btn');
+  const handBtn = byId('meeting-toggle-hand-btn');
+
+  micBtn.setAttribute('aria-pressed', m.audioEnabled ? 'true' : 'false');
+  micBtn.textContent = m.audioEnabled ? `🎙 ${t('meeting.micOn')}` : `🔇 ${t('meeting.micMuted')}`;
+  camBtn.setAttribute('aria-pressed', m.videoEnabled ? 'true' : 'false');
+  camBtn.textContent = m.videoEnabled ? `📹 ${t('meeting.camOn')}` : `🚫 ${t('meeting.camOff')}`;
+  scrBtn.setAttribute('aria-pressed', m.screenSharing ? 'true' : 'false');
+  scrBtn.textContent = m.screenSharing ? `⏹ ${t('meeting.stopShare')}` : `🖥 ${t('meeting.shareScreen')}`;
+  handBtn.setAttribute('aria-pressed', m.handRaised ? 'true' : 'false');
+  handBtn.textContent = m.handRaised ? `✋ ${t('meeting.lowerHand')}` : `✋ ${t('meeting.raiseHand')}`;
+}
+
+function renderMeetingVideoGrid() {
+  const m = state.meeting;
+  const grid = byId('meeting-video-grid');
+  if (!m.active) {
+    grid.replaceChildren();
+    return;
+  }
+
+  const tiles = [];
+  for (const [peerId, participant] of m.participants.entries()) {
+    const isMe = peerId === m.myPeerId;
+    const stream = isMe
+      ? m.screenSharing && m.screenStream
+        ? m.screenStream
+        : m.localStream
+      : (m.peers.get(peerId) && m.peers.get(peerId).stream) || null;
+    const hasLiveVideo = Boolean(
+      stream && stream.getVideoTracks().some((tr) => tr.readyState === 'live' && tr.enabled),
+    );
+
+    const tile = el('div', { className: 'video-tile' });
+    if (hasLiveVideo) {
+      const video = el('video', { autoplay: true, playsinline: true, muted: isMe });
+      video.srcObject = stream;
+      tile.appendChild(video);
+    } else {
+      tile.appendChild(
+        el(
+          'div',
+          { className: 'video-tile-placeholder' },
+          el('span', { className: 'video-tile-avatar', text: userInitials(participant.display_name) }),
+          el('span', { text: participant.display_name }),
+        ),
+      );
+    }
+
+    const badges = [
+      participant.audio_enabled ? '🎙' : '🔇',
+      participant.video_enabled ? '📹' : '📷✕',
+      participant.screen_sharing ? '🖥' : '',
+      participant.hand_raised ? '✋' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    tile.appendChild(
+      el(
+        'div',
+        { className: 'video-tile-overlay' },
+        el('span', { text: `${participant.display_name}${isMe ? ' (You)' : ''}` }),
+        el('span', { text: badges }),
+      ),
+    );
+    tiles.push(tile);
+  }
+
+  grid.replaceChildren(...tiles);
+}
+
+function renderMeetingChat() {
+  const log = byId('meeting-chat-log');
+  log.replaceChildren(
+    ...state.meeting.chat.map((item) =>
+      el(
+        'div',
+        { className: 'meeting-chat-msg' },
+        el('strong', { text: `${item.display_name}: ` }),
+        el('span', { text: item.body }),
+      ),
+    ),
+  );
+  log.scrollTop = log.scrollHeight;
+}
+
+function getOrCreatePeerConnection(remotePeerId) {
+  const m = state.meeting;
+  const existing = m.peers.get(remotePeerId);
+  if (existing && existing.pc) return existing.pc;
+
+  if (typeof RTCPeerConnection !== 'function') return null;
+
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  });
+  const entry = { pc, stream: new MediaStream() };
+  m.peers.set(remotePeerId, entry);
+
+  const outboundStream = m.screenSharing && m.screenStream ? m.screenStream : m.localStream;
+  if (outboundStream) {
+    for (const track of outboundStream.getTracks()) {
+      pc.addTrack(track, outboundStream);
+    }
+  }
+
+  pc.addEventListener('icecandidate', (event) => {
+    if (event.candidate) {
+      sendMeetingSignal({
+        type: 'ice_candidate',
+        target_peer_id: remotePeerId,
+        candidate: event.candidate.candidate,
+        sdp_mid: event.candidate.sdpMid,
+        sdp_mline_index: event.candidate.sdpMLineIndex,
+      });
+    }
+  });
+
+  pc.addEventListener('track', (event) => {
+    const stream = event.streams && event.streams[0];
+    if (stream) {
+      entry.stream = stream;
+    } else if (event.track) {
+      entry.stream.addTrack(event.track);
+    }
+    renderMeetingVideoGrid();
+  });
+
+  return pc;
+}
+
+async function joinWebRtcMeeting(meetingId, title = 'Video Meeting', roomPanelId = null) {
+  leaveWebRtcMeeting(false);
+
+  const m = state.meeting;
+  m.active = true;
+  m.meetingId = meetingId;
+  m.title = title;
+  m.roomPanelId = roomPanelId;
+  m.participants.clear();
+  m.peers.clear();
+  m.chat = [];
+  m.handRaised = false;
+  m.screenSharing = false;
+
+  byId('meeting-room-panel').hidden = false;
+  byId('meeting-room-title').textContent = title;
+  byId('meeting-room-code-pill').textContent = meetingId;
+  byId('meeting-room-sub').textContent = roomPanelId
+    ? `Linked conference panel: ${roomPanelId}`
+    : state.lang === 'zh'
+      ? 'P2P Mesh WebRTC 实时音视频会议室'
+      : 'Peer-to-peer WebRTC video & screen-share room';
+  setBanner('meeting-notice-banner', '');
+
+  // Graceful media capture with audio-only and chat-only fallback
+  const mediaPill = byId('meeting-media-pill');
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+    try {
+      m.localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      m.audioEnabled = true;
+      m.videoEnabled = true;
+      mediaPill.className = 'status-pill status-ok';
+      mediaPill.textContent = state.lang === 'zh' ? '音视频已就绪' : 'Audio + Video';
+    } catch {
+      try {
+        m.localStream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+        m.audioEnabled = true;
+        m.videoEnabled = false;
+        mediaPill.className = 'status-pill status-info';
+        mediaPill.textContent = state.lang === 'zh' ? '仅音频模式' : 'Audio Only';
+      } catch {
+        m.localStream = null;
+        m.audioEnabled = false;
+        m.videoEnabled = false;
+        mediaPill.className = 'status-pill status-warn';
+        mediaPill.textContent = state.lang === 'zh' ? '聊天 / 屏幕共享模式' : 'Chat / Screen-Share Mode';
+        setBanner(
+          'meeting-notice-banner',
+          state.lang === 'zh'
+            ? '未获取到摄像头或麦克风权限，已自动降级为会中聊天与屏幕共享模式。'
+            : 'Camera/microphone permission unavailable — joined in chat & screen-share fallback mode.',
+          'info',
+        );
+      }
+    }
+  } else {
+    m.localStream = null;
+    m.audioEnabled = false;
+    m.videoEnabled = false;
+    mediaPill.className = 'status-pill status-warn';
+    mediaPill.textContent = 'Chat Mode';
+  }
+  updateMeetingControlButtons();
+
+  // Connect signaling WebSocket (/ws/meeting/{meeting_id})
+  const wsPill = byId('meeting-ws-pill');
+  wsPill.className = 'status-pill status-warn';
+  wsPill.textContent = 'Connecting...';
+
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/meeting/${encodeURIComponent(meetingId)}`);
+  m.ws = ws;
+
+  ws.addEventListener('open', () => {
+    if (m.ws !== ws) return;
+    wsPill.className = 'status-pill status-ok';
+    wsPill.textContent = state.lang === 'zh' ? '信令已连接' : 'Signaling Live';
+    const me = currentUser();
+    sendMeetingSignal({
+      type: 'join',
+      display_name: (me && me.display_name) || 'Guest',
+      audio_enabled: m.audioEnabled,
+      video_enabled: m.videoEnabled,
+    });
+  });
+
+  ws.addEventListener('message', async (event) => {
+    if (m.ws !== ws || typeof event.data !== 'string') return;
+    let msg;
+    try {
+      msg = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+
+    switch (msg.type) {
+      case 'room_joined': {
+        m.myPeerId = msg.peer_id;
+        m.participants.clear();
+        for (const p of msg.participants || []) {
+          m.participants.set(p.peer_id, p);
+        }
+        renderMeetingVideoGrid();
+        // Newcomer initiates WebRTC offers to all existing peers
+        for (const [peerId] of m.participants.entries()) {
+          if (peerId === m.myPeerId) continue;
+          const pc = getOrCreatePeerConnection(peerId);
+          if (pc) {
+            try {
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              sendMeetingSignal({ type: 'offer', target_peer_id: peerId, sdp: offer.sdp });
+            } catch {
+              // Graceful degradation if SDP creation fails
+            }
+          }
+        }
+        break;
+      }
+      case 'peer_joined': {
+        if (msg.participant && msg.participant.peer_id) {
+          m.participants.set(msg.participant.peer_id, msg.participant);
+          renderMeetingVideoGrid();
+        }
+        break;
+      }
+      case 'peer_left': {
+        const peer = m.peers.get(msg.peer_id);
+        if (peer && peer.pc) peer.pc.close();
+        m.peers.delete(msg.peer_id);
+        m.participants.delete(msg.peer_id);
+        renderMeetingVideoGrid();
+        break;
+      }
+      case 'offer': {
+        const pc = getOrCreatePeerConnection(msg.from_peer_id);
+        if (pc) {
+          try {
+            await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            sendMeetingSignal({ type: 'answer', target_peer_id: msg.from_peer_id, sdp: answer.sdp });
+          } catch {
+            // Ignore negotiation errors
+          }
+        }
+        break;
+      }
+      case 'answer': {
+        const peer = m.peers.get(msg.from_peer_id);
+        if (peer && peer.pc) {
+          try {
+            await peer.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+          } catch {
+            // Ignore remote answer errors
+          }
+        }
+        break;
+      }
+      case 'ice_candidate': {
+        const peer = m.peers.get(msg.from_peer_id);
+        if (peer && peer.pc && msg.candidate) {
+          try {
+            await peer.pc.addIceCandidate({
+              candidate: msg.candidate,
+              sdpMid: msg.sdp_mid,
+              sdpMLineIndex: msg.sdp_mline_index,
+            });
+          } catch {
+            // Ignore late ICE candidates
+          }
+        }
+        break;
+      }
+      case 'media_state': {
+        const p = m.participants.get(msg.peer_id);
+        if (p) {
+          p.audio_enabled = Boolean(msg.audio_enabled);
+          p.video_enabled = Boolean(msg.video_enabled);
+          p.screen_sharing = Boolean(msg.screen_sharing);
+          renderMeetingVideoGrid();
+        }
+        break;
+      }
+      case 'raise_hand': {
+        const p = m.participants.get(msg.peer_id);
+        if (p) {
+          p.hand_raised = Boolean(msg.raised);
+          renderMeetingVideoGrid();
+        }
+        break;
+      }
+      case 'meeting_chat': {
+        m.chat.push({
+          peer_id: msg.peer_id,
+          display_name: msg.display_name || 'Participant',
+          body: msg.body || '',
+          timestamp: msg.timestamp,
+        });
+        renderMeetingChat();
+        break;
+      }
+      case 'error': {
+        setBanner('meeting-notice-banner', msg.message || 'Meeting signaling error', 'danger');
+        break;
+      }
+      default:
+        break;
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    if (m.ws !== ws) return;
+    wsPill.className = 'status-pill status-neutral';
+    wsPill.textContent = 'Disconnected';
+  });
+}
+
+function leaveWebRtcMeeting(notify = true) {
+  const m = state.meeting;
+  if (notify && m.active) {
+    sendMeetingSignal({ type: 'leave' });
+  }
+  if (m.ws) {
+    try {
+      m.ws.onclose = null;
+      m.ws.close();
+    } catch {
+      // Ignore
+    }
+    m.ws = null;
+  }
+  for (const [, peer] of m.peers.entries()) {
+    if (peer.pc) peer.pc.close();
+  }
+  m.peers.clear();
+  m.participants.clear();
+
+  if (m.localStream) {
+    for (const tr of m.localStream.getTracks()) tr.stop();
+    m.localStream = null;
+  }
+  if (m.screenStream) {
+    for (const tr of m.screenStream.getTracks()) tr.stop();
+    m.screenStream = null;
+  }
+  m.active = false;
+  m.meetingId = null;
+  m.myPeerId = null;
+  m.screenSharing = false;
+  m.handRaised = false;
+  byId('meeting-room-panel').hidden = true;
+}
+
+async function toggleMeetingScreenShare() {
+  const m = state.meeting;
+  if (!m.active) return;
+
+  if (m.screenSharing) {
+    if (m.screenStream) {
+      for (const tr of m.screenStream.getTracks()) tr.stop();
+      m.screenStream = null;
+    }
+    m.screenSharing = false;
+    const camTrack = m.localStream && m.localStream.getVideoTracks()[0];
+    for (const [, peer] of m.peers.entries()) {
+      const sender = peer.pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+      if (sender && camTrack) await sender.replaceTrack(camTrack);
+    }
+  } else {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      showToast('Screen sharing is unavailable in this browser.', 'warn');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      m.screenStream = stream;
+      m.screenSharing = true;
+      const [screenTrack] = stream.getVideoTracks();
+      if (screenTrack) {
+        screenTrack.addEventListener('ended', () => {
+          if (state.meeting.screenSharing) toggleMeetingScreenShare();
+        });
+        for (const [, peer] of m.peers.entries()) {
+          const sender = peer.pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+          if (sender) {
+            await sender.replaceTrack(screenTrack);
+          } else {
+            peer.pc.addTrack(screenTrack, stream);
+          }
+        }
+      }
+    } catch (err) {
+      showToast(`Screen share cancelled: ${err.message}`, 'warn');
+      return;
+    }
+  }
+
+  sendMeetingSignal({
+    type: 'media_state',
+    audio_enabled: m.audioEnabled,
+    video_enabled: m.videoEnabled || m.screenSharing,
+    screen_sharing: m.screenSharing,
+  });
+  updateMeetingControlButtons();
+  renderMeetingVideoGrid();
+}
+
+function initCalendarAndMeetingHandlers() {
+  byId('calendar-refresh-btn').addEventListener('click', loadCalendarEvents);
+
+  byId('instant-meeting-btn').addEventListener('click', () => {
+    const code = `MTG-${Math.floor(100 + Math.random() * 900)}-${Math.floor(100 + Math.random() * 900)}`;
+    joinWebRtcMeeting(
+      code,
+      state.lang === 'zh' ? '即时视频会议' : 'Instant Video Meeting',
+      state.selectedPanelId,
+    );
+  });
+
+  byId('schedule-meeting-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('calendar-conflict-banner', '');
+    const title = byId('cal-title').value.trim();
+    const description = byId('cal-desc').value.trim();
+    const startVal = byId('cal-start').value;
+    const endVal = byId('cal-end').value;
+    const roomPanelId = byId('cal-room-panel').value || null;
+    const attendeeIds = [...document.querySelectorAll('#cal-attendees-picker input:checked')].map(
+      (c) => c.value,
+    );
+
+    if (!title || !startVal || !endVal) return;
+
+    const startIso = new Date(startVal).toISOString();
+    const endIso = new Date(endVal).toISOString();
+
+    try {
+      await apiRequest('/api/calendar/events', {
+        method: 'POST',
+        body: {
+          title,
+          description,
+          attendee_ids: attendeeIds,
+          start_at: startIso,
+          end_at: endIso,
+          room_panel_id: roomPanelId,
+        },
+      });
+      byId('cal-title').value = '';
+      byId('cal-desc').value = '';
+      await loadCalendarEvents();
+      showToast(state.lang === 'zh' ? `已预约会议「${title}」` : `Scheduled meeting '${title}'.`, 'ok');
+    } catch (err) {
+      if (err.status === 409) {
+        setBanner(
+          'calendar-conflict-banner',
+          state.lang === 'zh'
+            ? `✕ 会议室时段冲突 (409 Conflict): ${err.message}`
+            : `✕ Room Booking Conflict (409 Conflict): ${err.message}`,
+          'danger',
+        );
+      } else {
+        setBanner('calendar-conflict-banner', `✕ ${err.message}`, 'danger');
+      }
+      showToast(err.message, 'danger');
+    }
+  });
+
+  byId('meeting-leave-btn').addEventListener('click', () => leaveWebRtcMeeting(true));
+  byId('meeting-copy-code-btn').addEventListener('click', () => {
+    if (state.meeting.meetingId) copyText(state.meeting.meetingId, state.meeting.meetingId);
+  });
+  byId('meeting-cast-panel-btn').addEventListener('click', () => {
+    castMeetingToPanel(state.meeting.roomPanelId);
+  });
+
+  byId('meeting-toggle-mic-btn').addEventListener('click', () => {
+    const m = state.meeting;
+    m.audioEnabled = !m.audioEnabled;
+    if (m.localStream) {
+      for (const tr of m.localStream.getAudioTracks()) tr.enabled = m.audioEnabled;
+    }
+    sendMeetingSignal({
+      type: 'media_state',
+      audio_enabled: m.audioEnabled,
+      video_enabled: m.videoEnabled,
+      screen_sharing: m.screenSharing,
+    });
+    updateMeetingControlButtons();
+    renderMeetingVideoGrid();
+  });
+
+  byId('meeting-toggle-cam-btn').addEventListener('click', () => {
+    const m = state.meeting;
+    m.videoEnabled = !m.videoEnabled;
+    if (m.localStream) {
+      for (const tr of m.localStream.getVideoTracks()) tr.enabled = m.videoEnabled;
+    }
+    sendMeetingSignal({
+      type: 'media_state',
+      audio_enabled: m.audioEnabled,
+      video_enabled: m.videoEnabled,
+      screen_sharing: m.screenSharing,
+    });
+    updateMeetingControlButtons();
+    renderMeetingVideoGrid();
+  });
+
+  byId('meeting-toggle-screen-btn').addEventListener('click', toggleMeetingScreenShare);
+
+  byId('meeting-toggle-hand-btn').addEventListener('click', () => {
+    const m = state.meeting;
+    m.handRaised = !m.handRaised;
+    sendMeetingSignal({ type: 'raise_hand', raised: m.handRaised });
+    updateMeetingControlButtons();
+    renderMeetingVideoGrid();
+  });
+
+  byId('meeting-chat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = byId('meeting-chat-input');
+    const body = input.value.trim();
+    if (!body) return;
+    sendMeetingSignal({ type: 'meeting_chat', body });
+    input.value = '';
+  });
+}
+
+// ============================================================================
+// VIEW 6: CONFERENCE PANELS & WIRELESS CASTING (FLAGSHIP PRESERVED)
 // ============================================================================
 
 async function loadPanels() {
@@ -1489,7 +4781,8 @@ async function loadPanels() {
     }
     renderPanelsView();
     renderSopPanelSelector();
-    renderHeaderAndKpis();
+    renderCalendarView();
+    renderHeaderAndRail();
     if (state.selectedPanelId && state.wsPanelId !== state.selectedPanelId) {
       connectPanelWebSocket(state.selectedPanelId);
     }
@@ -1504,7 +4797,7 @@ async function loadActions() {
     state.actions = extractList(data, ['actions', 'items']);
     renderCordonActions();
   } catch (err) {
-    showToast(`Failed to load Cordon action catalog: ${err.message}`, 'danger');
+    showToast(`Failed to load Cordon actions: ${err.message}`, 'danger');
   }
 }
 
@@ -1531,7 +4824,10 @@ function renderPanelsView() {
     fleetList.replaceChildren(
       el('p', {
         className: 'muted-text',
-        text: 'No conference panels registered. Start workdeck-server with --demo or connect an Android agent.',
+        text:
+          state.lang === 'zh'
+            ? '暂无已注册的会议室大屏。使用 --demo 启动服务端或接入安卓代理客户端。'
+            : 'No conference panels registered. Start workdeck-server with --demo or connect an Android agent.',
       }),
     );
   } else {
@@ -1554,9 +4850,7 @@ function renderPanelsView() {
         if (typeof tel.temperature_c === 'number') {
           telemetryParts.push(`${tel.temperature_c.toFixed(1)}°C`);
         }
-        if (tel.in_meeting) {
-          telemetryParts.push('In Meeting');
-        }
+        if (tel.in_meeting) telemetryParts.push('In Meeting');
 
         return el(
           'button',
@@ -1574,7 +4868,7 @@ function renderPanelsView() {
               'span',
               { className: `status-pill ${panel.online ? 'status-ok' : 'status-neutral'}` },
               el('span', { className: 'status-dot', 'aria-hidden': 'true' }),
-              panel.online ? 'Online' : 'Offline',
+              panel.online ? (state.lang === 'zh' ? '在线' : 'Online') : state.lang === 'zh' ? '离线' : 'Offline',
             ),
           ),
           el('div', {
@@ -1598,8 +4892,8 @@ function renderPanelsView() {
 function renderActivePanelHeader() {
   const panel = getSelectedPanel();
   if (!panel) {
-    byId('active-panel-title').textContent = 'No panel selected';
-    byId('active-panel-meta').textContent = 'Select an Android conference panel from the fleet sidebar.';
+    byId('active-panel-title').textContent = t('panels.noPanelSelected');
+    byId('active-panel-meta').textContent = '';
     byId('active-panel-online-pill').className = 'status-pill status-neutral';
     byId('active-panel-online-pill').textContent = 'Offline';
     byId('active-panel-consent-pill').className = 'status-pill status-warn';
@@ -1619,7 +4913,7 @@ function renderActivePanelHeader() {
     `v${panel.app_version || '?'} (${panel.version_code ?? '?'})`,
   ];
   if (typeof tel.battery_pct === 'number' && tel.battery_pct >= 0) {
-    metaParts.push(`Battery ${tel.battery_pct}%${tel.is_charging ? ' charging' : ''}`);
+    metaParts.push(`${tel.battery_pct}%${tel.is_charging ? ' ⚡' : ''}`);
   }
   if (typeof tel.temperature_c === 'number') {
     metaParts.push(`${tel.temperature_c.toFixed(1)}°C`);
@@ -1636,7 +4930,13 @@ function renderActivePanelHeader() {
 
   const consentPill = byId('active-panel-consent-pill');
   consentPill.className = `status-pill ${panel.consent_active ? 'status-ok' : 'status-warn'}`;
-  consentPill.textContent = panel.consent_active ? '✓ Consent Active' : '🔒 Consent Required';
+  consentPill.textContent = panel.consent_active
+    ? state.lang === 'zh'
+      ? '✓ 远控已授权'
+      : '✓ Consent Active'
+    : state.lang === 'zh'
+      ? '🔒 需先授权'
+      : '🔒 Consent Required';
 
   const castCode = panel.cast_code || (tel && tel.active_cast_code) || '------';
   byId('active-cast-code').textContent = castCode;
@@ -1659,7 +4959,6 @@ function renderActivePanelHeader() {
     ),
   );
 
-  // Sync OTA form defaults from selected panel if untouched
   if (panel.app_version && !state.otaDemoLoaded) {
     byId('ota-current-version').value = panel.app_version;
   }
@@ -1673,9 +4972,7 @@ function renderActivePanelHeader() {
 
 function buildDefaultParamsForAction(actionName, panel) {
   const params = {};
-  if (panel) {
-    params.panel_id = panel.panel_id;
-  }
+  if (panel) params.panel_id = panel.panel_id;
   const lower = actionName.toLowerCase();
   if (lower.includes('volume')) {
     params.level = 55;
@@ -1698,13 +4995,14 @@ function renderCordonActions() {
   const panel = getSelectedPanel();
   const tiers = ['l0_read_only', 'l1_reversible_draft', 'l2_human_consent', 'l3_forbidden'];
 
-  const grouped = new Map(tiers.map((t) => [t, []]));
+  const grouped = new Map(tiers.map((tier) => [tier, []]));
   for (const act of state.actions) {
+    // Keep the panel actions console focused on panel.* actions
+    if (act.name && !act.name.startsWith('panel.')) continue;
     const tier = normalizeRiskTier(act.risk_tier) || 'l0_read_only';
     grouped.get(tier).push(act);
   }
 
-  // Always guarantee an L3 Factory Reset hard-deny demo button is visible
   if (grouped.get('l3_forbidden').length === 0) {
     grouped.get('l3_forbidden').push({
       name: 'panel.factory.reset',
@@ -1726,7 +5024,10 @@ function renderCordonActions() {
         el(
           'div',
           { className: 'tier-group-header' },
-          el('span', { className: `risk-pill ${meta.pillClass}`, text: meta.label }),
+          el('span', {
+            className: `risk-pill ${meta.pillClass}`,
+            text: state.lang === 'zh' ? meta.labelZh : meta.labelEn,
+          }),
         ),
         el(
           'div',
@@ -1751,13 +5052,11 @@ function renderCordonActions() {
     );
   }
 
-  if (tierNodes.length === 0) {
-    container.replaceChildren(
-      el('p', { className: 'muted-text', text: 'Loading registered Cordon actions...' }),
-    );
-  } else {
-    container.replaceChildren(...tierNodes);
-  }
+  container.replaceChildren(
+    ...(tierNodes.length > 0
+      ? tierNodes
+      : [el('p', { className: 'muted-text', text: 'Loading registered Cordon actions...' })]),
+  );
 }
 
 function renderInvokeResultBox(tone, heading, payload) {
@@ -1828,34 +5127,31 @@ async function invokePanelAction(actionDef) {
 }
 
 // ============================================================================
-// WebSocket Console (/ws/console/{panel_id}), TPVF Video & Remote Touch
+// Panel WebSocket Console (/ws/console/{panel_id}), TPVF Video & Remote Touch
 // ============================================================================
 
 function updateWsHud() {
   const pill = byId('ws-state-pill');
-  if (!pill) return;
-  const labelMap = {
-    connected: '● WS: Connected',
-    connecting: '◌ WS: Connecting...',
-    disconnected: '○ WS: Disconnected',
-    error: '✕ WS: Error',
-  };
-  pill.textContent = labelMap[state.wsStatus] || `WS: ${state.wsStatus}`;
-
+  if (pill) {
+    const labelMap = {
+      connected: '● WS: Connected',
+      connecting: '◌ WS: Connecting...',
+      disconnected: '○ WS: Disconnected',
+      error: '✕ WS: Error',
+    };
+    pill.textContent = labelMap[state.wsStatus] || `WS: ${state.wsStatus}`;
+  }
   const statsPill = byId('frame-stats-pill');
   if (statsPill) {
     const m = state.lastFrameMeta;
     const kb = m.bytes ? `${(m.bytes / 1024).toFixed(1)} KiB` : '0 KiB';
     statsPill.textContent = `${state.frameFps} FPS · ${m.width}x${m.height} · seq ${m.seq} · ${kb}`;
   }
-
   const touchPill = byId('touch-coords-pill');
   if (touchPill) {
-    if (state.activeTouch) {
-      touchPill.textContent = `Touch: (${state.activeTouch.xNorm.toFixed(3)}, ${state.activeTouch.yNorm.toFixed(3)})`;
-    } else {
-      touchPill.textContent = 'Touch: idle';
-    }
+    touchPill.textContent = state.activeTouch
+      ? `Touch: (${state.activeTouch.xNorm.toFixed(3)}, ${state.activeTouch.yNorm.toFixed(3)})`
+      : 'Touch: idle';
   }
 }
 
@@ -1881,6 +5177,7 @@ function sendWsJson(payload) {
 }
 
 function connectPanelWebSocket(panelId) {
+  if (!state.auth.authenticated) return;
   if (state.wsReconnectTimer) {
     window.clearTimeout(state.wsReconnectTimer);
     state.wsReconnectTimer = null;
@@ -1892,7 +5189,7 @@ function connectPanelWebSocket(panelId) {
       state.ws.onmessage = null;
       state.ws.close();
     } catch {
-      // Ignore close errors
+      // Ignore
     }
     state.ws = null;
   }
@@ -1902,8 +5199,7 @@ function connectPanelWebSocket(panelId) {
   updateWsHud();
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${proto}//${window.location.host}/ws/console/${encodeURIComponent(panelId)}`;
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/console/${encodeURIComponent(panelId)}`);
   ws.binaryType = 'arraybuffer';
   state.ws = ws;
 
@@ -1938,7 +5234,7 @@ function connectPanelWebSocket(panelId) {
     updateWsHud();
     redrawPanelCanvas();
 
-    if (state.selectedPanelId === panelId) {
+    if (state.selectedPanelId === panelId && state.auth.authenticated) {
       const delay = Math.min(8000, 1000 * 2 ** state.wsReconnectAttempt);
       state.wsReconnectAttempt = Math.min(state.wsReconnectAttempt + 1, 4);
       state.wsReconnectTimer = window.setTimeout(() => {
@@ -1981,11 +5277,7 @@ function handleInboundWsJson(raw) {
       panel.consent_active = false;
     }
     const detail = msg.detail || msg.reason || msg.state || 'Session updated';
-    setBanner(
-      'panel-ws-banner',
-      `Session: ${detail}`,
-      panel && panel.consent_active ? 'ok' : 'warn',
-    );
+    setBanner('panel-ws-banner', `Session: ${detail}`, panel && panel.consent_active ? 'ok' : 'warn');
     renderActivePanelHeader();
     redrawPanelCanvas();
   } else if (type === 'cast_update') {
@@ -1995,8 +5287,7 @@ function handleInboundWsJson(raw) {
       if (msg.cast_code !== undefined) panel.cast_code = msg.cast_code;
       renderActivePanelHeader();
     }
-    const detail = msg.detail || msg.reason || `Cast mode: ${msg.cast_mode || msg.mode || 'updated'}`;
-    setBanner('panel-ws-banner', detail, 'info');
+    setBanner('panel-ws-banner', msg.detail || msg.reason || `Cast mode: ${msg.cast_mode || msg.mode || 'updated'}`, 'info');
   } else if (type === 'error') {
     const errText = msg.message || msg.error || 'WebSocket panel error';
     setBanner('panel-ws-banner', `✕ ${errText}`, 'danger');
@@ -2006,9 +5297,7 @@ function handleInboundWsJson(raw) {
 
 async function handleInboundTpvfPacket(arrayBuffer) {
   const decoded = decodeTpvfFrame(arrayBuffer);
-  if (!decoded.ok) {
-    return;
-  }
+  if (!decoded.ok) return;
   const { frame } = decoded;
   state.lastFrameMeta = {
     width: frame.width,
@@ -2028,7 +5317,6 @@ async function handleInboundTpvfPacket(arrayBuffer) {
   updateWsHud();
 
   if (frame.codec !== TPVF_CODEC_JPEG) {
-    // Non-JPEG frame metadata received; draw status HUD cleanly
     redrawPanelCanvas();
     return;
   }
@@ -2058,9 +5346,7 @@ async function handleInboundTpvfPacket(arrayBuffer) {
     state.lastFrameBitmap = img;
     redrawPanelCanvas();
   };
-  img.onerror = () => {
-    URL.revokeObjectURL(objectUrl);
-  };
+  img.onerror = () => URL.revokeObjectURL(objectUrl);
   img.src = objectUrl;
 }
 
@@ -2091,7 +5377,6 @@ function redrawPanelCanvas() {
     state.lastImageRect = { x: 0, y: 0, w: cw, h: ch };
     const panel = getSelectedPanel();
 
-    // Subtle grid backdrop
     ctx.strokeStyle = '#182232';
     ctx.lineWidth = 1;
     for (let x = 40; x < cw; x += 40) {
@@ -2120,7 +5405,7 @@ function redrawPanelCanvas() {
     ctx.font = '400 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     const subline =
       state.wsStatus === 'connected'
-        ? 'Connected via WebSocket. Click "Approve Demo Consent" or "Cast Demo Slide" to stream TPVF JPEG frames.'
+        ? 'Connected via WebSocket. Click "Approve Demo Consent" or "Cast Demo Slide" to stream TPVF frames.'
         : 'Waiting for WebSocket stream (/ws/console/{panel_id})...';
     ctx.fillText(subline, cw / 2, ch / 2 + 10);
 
@@ -2131,7 +5416,6 @@ function redrawPanelCanvas() {
     }
   }
 
-  // Draw crisp touch cursor reticle directly on canvas (zero inline styles)
   if (state.activeTouch) {
     const r = state.lastImageRect;
     const tx = r.x + state.activeTouch.xNorm * r.w;
@@ -2171,7 +5455,7 @@ function sendTouchEvent(action, event, coords) {
     if (action === 'down') {
       setBanner(
         'panel-ws-banner',
-        '🔒 Remote touch is fail-closed prior to explicit consent. Click "Request Remote Consent" or "Approve Demo Consent".',
+        '🔒 Remote touch is fail-closed prior to explicit consent. Click "Approve Demo Consent" or "Request Consent".',
         'warn',
       );
     }
@@ -2198,7 +5482,7 @@ function initCanvasPointerInput() {
     try {
       canvas.setPointerCapture(event.pointerId);
     } catch {
-      // Ignore synthetic capture failures
+      // Ignore
     }
     state.activeTouch = { pointerId: event.pointerId, ...coords };
     updateWsHud();
@@ -2256,8 +5540,7 @@ function canvasToBlob(canvas, quality) {
 }
 
 async function encodeCanvasToTpvfBytes(canvas) {
-  const qualities = [0.72, 0.54, 0.36];
-  for (const q of qualities) {
+  for (const q of [0.72, 0.54, 0.36]) {
     const blob = await canvasToBlob(canvas, q);
     if (!blob) continue;
     const buf = await blob.arrayBuffer();
@@ -2313,9 +5596,9 @@ const DEMO_SLIDES = [
     kicker: 'SLIDE 2 / 4 · CORDON CAPABILITY BUS',
     title: 'Deterministic L0–L3 Risk Tier Policy Matrix',
     bullets: [
-      'L0 Read-Only: panel telemetry, diagnostics, status queries (auto-audited)',
-      'L1 Reversible: volume, HDMI input switch, wake display, meeting notice',
-      'L2 Human Consent: reboot, kiosk mode, silent OTA — Ed25519 HITL ticket',
+      'L0 Read-Only: panel telemetry, diagnostics, workspace summary (auto-audited)',
+      'L1 Reversible: volume, HDMI input switch, tasks, docs, meeting scheduling',
+      'L2 Human Consent: reboot, kiosk mode, OTA — Ed25519 HITL approval ticket',
       'L3 Forbidden: factory reset & destructive wipes hard-denied fail-closed',
     ],
     accent: '#ffc466',
@@ -2351,37 +5634,30 @@ function drawDemoSlideOnCanvas(canvas, ctx) {
   const w = canvas.width;
   const h = canvas.height;
 
-  // Crisp slate backdrop
   ctx.fillStyle = '#0e1522';
   ctx.fillRect(0, 0, w, h);
 
-  // Top accent strip
   ctx.fillStyle = slide.accent;
   ctx.fillRect(0, 0, w, 8);
 
-  // Subtle decorative card panel
   ctx.fillStyle = '#152033';
   ctx.fillRect(48, 48, w - 96, h - 96);
   ctx.strokeStyle = '#2a3c59';
   ctx.lineWidth = 2;
   ctx.strokeRect(48, 48, w - 96, h - 96);
 
-  // Kicker
   ctx.fillStyle = slide.accent;
   ctx.font = '700 15px ui-monospace, Menlo, Consolas, monospace';
   ctx.textAlign = 'left';
   ctx.fillText(slide.kicker, 84, 102);
 
-  // Title
   ctx.fillStyle = '#f1f5fb';
   ctx.font = '700 32px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillText(slide.title, 84, 152);
 
-  // Divider
   ctx.fillStyle = '#2a3c59';
   ctx.fillRect(84, 174, w - 168, 2);
 
-  // Bullets
   ctx.font = '400 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   let y = 224;
   for (const line of slide.bullets) {
@@ -2389,13 +5665,11 @@ function drawDemoSlideOnCanvas(canvas, ctx) {
     ctx.beginPath();
     ctx.arc(96, y - 7, 5, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.fillStyle = '#d7e2f2';
     ctx.fillText(line, 118, y);
     y += 50;
   }
 
-  // Footer telemetry bar
   ctx.fillStyle = '#0b111c';
   ctx.fillRect(49, h - 102, w - 98, 53);
   ctx.fillStyle = '#9aa7ba';
@@ -2423,7 +5697,7 @@ async function startScreenCast() {
     return;
   }
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-    showToast('Browser getDisplayMedia() is unavailable here — starting Built-in Demo Slide cast instead.', 'warn');
+    showToast('getDisplayMedia() unavailable — starting Built-in Demo Slide cast instead.', 'warn');
     startDemoSlideCast();
     return;
   }
@@ -2450,9 +5724,7 @@ async function startScreenCast() {
 
     const [track] = stream.getVideoTracks();
     if (track) {
-      track.addEventListener('ended', () => {
-        stopWirelessCast(true, 'Browser screen share ended');
-      });
+      track.addEventListener('ended', () => stopWirelessCast(true, 'Browser screen share ended'));
     }
 
     const pushScreenFrame = async () => {
@@ -2505,9 +5777,7 @@ function stopWirelessCast(notifyServer = true, reason = 'Presenter stopped wirel
     state.castTimer = null;
   }
   if (state.castStream) {
-    for (const track of state.castStream.getTracks()) {
-      track.stop();
-    }
+    for (const track of state.castStream.getTracks()) track.stop();
     state.castStream = null;
   }
   state.castVideoEl = null;
@@ -2531,10 +5801,8 @@ async function loadOtaDemoManifest() {
     const signedManifest = data.signed_manifest || data;
     byId('ota-manifest-json').value = JSON.stringify(signedManifest, null, 2);
 
-    const artifacts =
-      (signedManifest.manifest && signedManifest.manifest.artifacts) || [];
-    const androidArt =
-      artifacts.find((a) => a.target_os === 'android' && a.android) || artifacts[0];
+    const artifacts = (signedManifest.manifest && signedManifest.manifest.artifacts) || [];
+    const androidArt = artifacts.find((a) => a.target_os === 'android' && a.android) || artifacts[0];
     const androidMeta = androidArt && androidArt.android;
 
     byId('ota-current-version').value =
@@ -2584,10 +5852,7 @@ async function runOtaVerification() {
   };
 
   try {
-    const res = await apiRequest('/api/ota/verify', {
-      method: 'POST',
-      body: payload,
-    });
+    const res = await apiRequest('/api/ota/verify', { method: 'POST', body: payload });
     const ok = res && (res.verified === true || res.valid === true || res.ok === true);
     resultBox.hidden = false;
     resultBox.className = `result-box ${ok ? 'tone-ok' : 'tone-danger'}`;
@@ -2599,15 +5864,13 @@ async function runOtaVerification() {
       }),
       el('pre', { className: 'code-block', text: JSON.stringify(res, null, 2) }),
     );
-    showToast(ok ? 'Weir Android APK OTA manifest verified.' : 'Weir OTA manifest rejected.', ok ? 'ok' : 'danger');
+    showToast(ok ? 'Weir OTA manifest verified.' : 'Weir OTA manifest rejected.', ok ? 'ok' : 'danger');
   } catch (err) {
     resultBox.hidden = false;
     resultBox.className = 'result-box tone-danger';
     resultBox.replaceChildren(
       el('strong', { text: `✕ Weir OTA Verification Blocked (Fail-Closed): ${err.message}` }),
-      err.data
-        ? el('pre', { className: 'code-block', text: JSON.stringify(err.data, null, 2) })
-        : null,
+      err.data ? el('pre', { className: 'code-block', text: JSON.stringify(err.data, null, 2) }) : null,
     );
     showToast(`Weir OTA rejected: ${err.message}`, 'danger');
   }
@@ -2615,6 +5878,10 @@ async function runOtaVerification() {
 
 function initPanelsHandlers() {
   initCanvasPointerInput();
+
+  byId('cast-presenter-name').addEventListener('input', (e) => {
+    e.target.dataset.userEdited = 'true';
+  });
 
   byId('panels-refresh-btn').addEventListener('click', () => {
     Promise.all([loadPanels(), loadActions()]);
@@ -2638,10 +5905,7 @@ function initPanelsHandlers() {
 
   byId('ws-revoke-btn').addEventListener('click', () => {
     stopWirelessCast(false);
-    sendWsJson({
-      type: 'revoke_session',
-      reason: 'Operator ended remote panel session',
-    });
+    sendWsJson({ type: 'revoke_session', reason: 'Operator ended remote panel session' });
   });
 
   byId('cast-screen-btn').addEventListener('click', startScreenCast);
@@ -2674,7 +5938,7 @@ function initPanelsHandlers() {
       if (!panel || !panel.consent_active) {
         setBanner(
           'panel-ws-banner',
-          '🔒 Hardware actions require active session consent. Click "Approve Demo Consent" or "Request Remote Consent".',
+          '🔒 Hardware actions require active session consent. Click "Approve Demo Consent" or "Request Consent".',
           'warn',
         );
         return;
@@ -2683,8 +5947,8 @@ function initPanelsHandlers() {
     });
   }
 
-  byId('panel-text-form').addEventListener('submit', (event) => {
-    event.preventDefault();
+  byId('panel-text-form').addEventListener('submit', (e) => {
+    e.preventDefault();
     const input = byId('panel-text-input');
     const text = input.value;
     if (!text) return;
@@ -2693,39 +5957,168 @@ function initPanelsHandlers() {
       setBanner('panel-ws-banner', '🔒 Text input requires active session consent.', 'warn');
       return;
     }
-    if (sendWsJson({ type: 'text_sequence', text })) {
-      input.value = '';
-    }
+    if (sendWsJson({ type: 'text_sequence', text })) input.value = '';
   });
 
   byId('ota-load-demo-btn').addEventListener('click', loadOtaDemoManifest);
 
-  byId('ota-verify-form').addEventListener('submit', (event) => {
-    event.preventDefault();
+  byId('ota-verify-form').addEventListener('submit', (e) => {
+    e.preventDefault();
     runOtaVerification();
   });
 
   byId('ota-tamper-downgrade-btn').addEventListener('click', async () => {
-    if (!byId('ota-manifest-json').value.trim()) {
-      await loadOtaDemoManifest();
-    }
+    if (!byId('ota-manifest-json').value.trim()) await loadOtaDemoManifest();
     byId('ota-current-code').value = '999999';
     byId('ota-current-version').value = '9.9.9';
     await runOtaVerification();
   });
 
   byId('ota-tamper-cert-btn').addEventListener('click', async () => {
-    if (!byId('ota-manifest-json').value.trim()) {
-      await loadOtaDemoManifest();
-    }
+    if (!byId('ota-manifest-json').value.trim()) await loadOtaDemoManifest();
     byId('ota-cert-pin').value = '0'.repeat(64);
     await runOtaVerification();
   });
 }
 
 // ============================================================================
-// View 4: Living SOPs & SHA-256 Audit Chain
+// VIEW 7: AI COPILOT, MCP GATEWAY, LIVING SOPS & SHA-256 AUDIT CHAIN
 // ============================================================================
+
+function renderCopilotView() {
+  const endpointEl = byId('mcp-endpoint-url');
+  if (endpointEl) {
+    endpointEl.textContent = `POST ${window.location.origin}/api/mcp`;
+  }
+
+  const stream = byId('copilot-messages');
+  if (state.copilotHistory.length === 0) {
+    stream.replaceChildren(
+      el(
+        'div',
+        { className: 'copilot-bubble role-assistant' },
+        el('strong', { text: 'Workdeck Copilot' }),
+        el('p', { text: t('copilot.welcome') }),
+      ),
+    );
+    return;
+  }
+
+  stream.replaceChildren(
+    ...state.copilotHistory.map((item) => {
+      if (item.role === 'user') {
+        return el(
+          'div',
+          { className: 'copilot-bubble role-user' },
+          el('strong', { text: resolveUserName(currentUser() && currentUser().id) || 'You' }),
+          el('p', { text: item.text }),
+        );
+      }
+
+      const r = item.response || {};
+      const statusTone =
+        r.status === 'completed'
+          ? 'status-ok'
+          : r.status === 'consent_required' || r.status === 'sop_started'
+            ? 'status-warn'
+            : r.status === 'denied'
+              ? 'status-danger'
+              : 'status-neutral';
+
+      return el(
+        'div',
+        { className: 'copilot-bubble role-assistant' },
+        el(
+          'div',
+          { className: 'message-meta' },
+          el('strong', { text: 'Workdeck Copilot' }),
+          el(
+            'div',
+            { className: 'btn-group' },
+            r.action_invoked ? el('span', { className: 'badge-neutral mono', text: r.action_invoked }) : null,
+            el('span', { className: `status-pill ${statusTone}`, text: r.status || 'info' }),
+            r.audit_seq !== undefined && r.audit_seq !== null
+              ? el('span', { className: 'badge-neutral mono', text: `audit #${r.audit_seq}` })
+              : null,
+          ),
+        ),
+        el('p', { className: 'message-body', text: r.reply || '' }),
+        r.card ? renderInteractiveCard(r.card) : null,
+        r.pending_consent
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-xs',
+              text: t('approvals.reviewSignBtn'),
+              onClick: () => openConsentDialog(r.pending_consent),
+            })
+          : null,
+        r.data
+          ? el(
+              'details',
+              null,
+              el('summary', { className: 'muted-text', text: 'Structured JSON output' }),
+              el('pre', { className: 'code-block', text: JSON.stringify(r.data, null, 2) }),
+            )
+          : null,
+      );
+    }),
+  );
+  stream.scrollTop = stream.scrollHeight;
+}
+
+async function sendCopilotPrompt(prompt) {
+  const clean = prompt.trim();
+  if (!clean) return;
+
+  state.copilotHistory.push({ role: 'user', text: clean });
+  renderCopilotView();
+
+  try {
+    const reply = await apiRequest('/api/copilot/chat', {
+      method: 'POST',
+      body: { prompt: clean },
+    });
+    state.copilotHistory.push({ role: 'assistant', response: reply });
+    renderCopilotView();
+
+    if (reply && reply.status === 'consent_required' && reply.pending_consent) {
+      await Promise.all([loadConsents(), loadAudit(), loadMessages()]);
+      openConsentDialog(reply.pending_consent);
+    } else {
+      await Promise.all([loadTasks(), loadDocs(), loadCalendarEvents(), loadSops(), loadAudit(), loadSummary()]);
+    }
+  } catch (err) {
+    state.copilotHistory.push({
+      role: 'assistant',
+      response: { status: 'denied', reply: `Error: ${err.message}` },
+    });
+    renderCopilotView();
+    showToast(`Copilot error: ${err.message}`, 'danger');
+  }
+}
+
+async function probeMcpTools() {
+  const out = byId('mcp-probe-output');
+  out.hidden = false;
+  out.textContent = 'Calling POST /api/mcp (tools/list)...';
+  try {
+    const rpcPayload = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {},
+    });
+    const res = await apiRequest('/api/mcp', {
+      method: 'POST',
+      rawBody: rpcPayload,
+    });
+    const tools = (res && res.result && res.result.tools) || [];
+    const summary = tools.map((tool) => ({ name: tool.name, description: tool.description }));
+    out.textContent = JSON.stringify({ tool_count: summary.length, tools: summary }, null, 2);
+  } catch (err) {
+    out.textContent = `MCP probe error: ${err.message}`;
+  }
+}
 
 async function loadSops() {
   try {
@@ -2736,7 +6129,7 @@ async function loadSops() {
     state.sops = extractList(sopsData, ['sops', 'items']);
     state.sopPending = extractList(pendingData, ['pending', 'runs', 'checkpoints', 'items']);
     renderSopsView();
-    renderHeaderAndKpis();
+    renderHeaderAndRail();
   } catch (err) {
     showToast(`Failed to load Waybook SOPs: ${err.message}`, 'danger');
   }
@@ -2746,8 +6139,9 @@ async function loadAudit() {
   try {
     const data = await apiRequest('/api/audit');
     state.auditEntries = extractList(data, ['entries', 'audit', 'items']);
+    if (typeof data.valid === 'boolean') state.auditVerified = data.valid;
     renderAuditTable();
-    renderHeaderAndKpis();
+    renderHeaderAndRail();
   } catch (err) {
     showToast(`Failed to load audit chain: ${err.message}`, 'danger');
   }
@@ -2757,25 +6151,27 @@ async function verifyAuditChain() {
   try {
     const data = await apiRequest('/api/audit/verify');
     const valid =
-      typeof data === 'boolean'
-        ? data
-        : Boolean(data && (data.valid ?? data.verified ?? data.ok));
+      typeof data === 'boolean' ? data : Boolean(data && (data.valid ?? data.verified ?? data.ok));
     state.auditVerified = valid;
     const count = (data && (data.entries ?? data.count)) ?? state.auditEntries.length;
     setBanner(
       'audit-verify-banner',
       valid
-        ? `✓ SHA-256 hash chain cryptographically verified across ${count} record(s) from genesis anchor.`
-        : '✕ SHA-256 hash chain verification FAILED — possible tampering detected!',
+        ? state.lang === 'zh'
+          ? `✓ SHA-256 哈希链完整性校验通过（共 ${count} 条审计记录）。`
+          : `✓ SHA-256 hash chain cryptographically verified across ${count} record(s) from genesis anchor.`
+        : state.lang === 'zh'
+          ? '✕ SHA-256 哈希链校验失败 — 检测到潜在篡改！'
+          : '✕ SHA-256 hash chain verification FAILED — possible tampering detected!',
       valid ? 'ok' : 'danger',
     );
-    renderHeaderAndKpis();
+    renderHeaderAndRail();
     showToast(
       valid ? `SHA-256 audit chain verified (${count} entries).` : 'Audit chain integrity failure!',
       valid ? 'ok' : 'danger',
     );
   } catch (err) {
-    showToast(`Audit verification request failed: ${err.message}`, 'danger');
+    showToast(`Audit verification failed: ${err.message}`, 'danger');
   }
 }
 
@@ -2797,7 +6193,6 @@ function renderSopPanelSelector() {
 function renderSopsView() {
   renderSopPanelSelector();
 
-  // SOP Catalog
   const catalogEl = byId('sop-catalog-list');
   if (state.sops.length === 0) {
     catalogEl.replaceChildren(el('p', { className: 'muted-text', text: 'No SOP definitions registered.' }));
@@ -2823,8 +6218,8 @@ function renderSopsView() {
             ),
             el('button', {
               type: 'button',
-              className: 'btn btn-primary btn-sm',
-              text: 'Run SOP',
+              className: 'btn btn-primary btn-xs',
+              text: t('sops.runBtn'),
               onClick: () => runSopOnSelectedPanel(sopId),
             }),
           ),
@@ -2834,14 +6229,16 @@ function renderSopsView() {
     );
   }
 
-  // Suspended Human Gates
-  byId('sop-pending-badge').textContent = `${state.sopPending.length} Pending`;
+  byId('sop-pending-badge').textContent = `${state.sopPending.length}`;
   const pendingEl = byId('sop-pending-list');
   if (state.sopPending.length === 0) {
     pendingEl.replaceChildren(
       el('p', {
         className: 'muted-text',
-        text: 'No SOP runs currently suspended at a human_gate checkpoint.',
+        text:
+          state.lang === 'zh'
+            ? '当前没有挂起在 human_gate 的 SOP 实例。'
+            : 'No SOP runs currently suspended at a human_gate checkpoint.',
       }),
     );
   } else {
@@ -2850,7 +6247,6 @@ function renderSopsView() {
         const runId = cp.run_id || cp.id;
         const noteInput = el('input', {
           type: 'text',
-          placeholder: 'Operator decision note (recorded in step trace)...',
           value: 'Verified room schedule and signed manifest checks.',
           'aria-label': `Decision note for SOP run ${runId}`,
         });
@@ -2865,7 +6261,7 @@ function renderSopsView() {
           ),
           el('div', {
             className: 'muted-text mono',
-            text: `Run ${runId} · spec digest ${shortHash(cp.spec_digest, 12)}`,
+            text: `Run ${runId} · spec ${shortHash(cp.spec_digest, 12)}`,
           }),
           cp.prompt ? el('p', { text: cp.prompt }) : null,
           noteInput,
@@ -2874,14 +6270,14 @@ function renderSopsView() {
             { className: 'btn-group' },
             el('button', {
               type: 'button',
-              className: 'btn btn-primary btn-sm',
-              text: 'Approve & Resume',
+              className: 'btn btn-primary btn-xs',
+              text: t('sops.approveResume'),
               onClick: () => resumeSopRun(runId, true, noteInput.value.trim()),
             }),
             el('button', {
               type: 'button',
-              className: 'btn btn-danger-outline btn-sm',
-              text: 'Reject & Escalate',
+              className: 'btn btn-danger-outline btn-xs',
+              text: t('sops.rejectEscalate'),
               onClick: () => resumeSopRun(runId, false, noteInput.value.trim() || 'Rejected by operator'),
             }),
           ),
@@ -2922,15 +6318,13 @@ function renderLatestSopTrace() {
   const steps = Array.isArray(trace.steps) ? trace.steps : [];
   byId('sop-trace-steps').replaceChildren(
     ...steps.map((step, index) => {
-      const outcomeStr =
-        typeof step.outcome === 'string' ? step.outcome : JSON.stringify(step.outcome);
+      const outcomeStr = typeof step.outcome === 'string' ? step.outcome : JSON.stringify(step.outcome);
       const tone =
         outcomeStr === 'succeeded' || outcomeStr.includes('approved_by_human')
           ? 'status-ok'
           : outcomeStr.includes('failed') || outcomeStr.includes('rejected')
             ? 'status-danger'
             : 'status-warn';
-
       return el(
         'li',
         { className: 'trace-step' },
@@ -2949,9 +6343,7 @@ function renderLatestSopTrace() {
               text: `Cordon Audit #${step.audit_seq} · ${shortHash(step.audit_hash, 14)}`,
             })
           : null,
-        step.intervention_note
-          ? el('p', { className: 'muted-text', text: `Note: ${step.intervention_note}` })
-          : null,
+        step.intervention_note ? el('p', { className: 'muted-text', text: `Note: ${step.intervention_note}` }) : null,
         step.output && Object.keys(step.output).length > 0
           ? el('pre', { className: 'code-block', text: JSON.stringify(step.output, null, 2) })
           : null,
@@ -2964,10 +6356,9 @@ async function runSopOnSelectedPanel(sopId) {
   const select = byId('sop-target-panel');
   const panelId = (select && select.value) || state.selectedPanelId;
   if (!panelId) {
-    showToast('Select a target conference panel to run this SOP.', 'warn');
+    showToast('Select a target conference panel first.', 'warn');
     return;
   }
-
   try {
     const res = await apiRequest(`/api/panels/${encodeURIComponent(panelId)}/sop/run`, {
       method: 'POST',
@@ -3062,7 +6453,28 @@ function exportAuditJsonl() {
   URL.revokeObjectURL(url);
 }
 
-function initSopsHandlers() {
+function initCopilotAndSopsHandlers() {
+  byId('copilot-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = byId('copilot-input');
+    const prompt = input.value.trim();
+    if (!prompt) return;
+    input.value = '';
+    await sendCopilotPrompt(prompt);
+  });
+
+  for (const chip of document.querySelectorAll('[data-copilot-prompt]')) {
+    chip.addEventListener('click', () => {
+      const prompt = chip.dataset.copilotPrompt;
+      if (prompt) sendCopilotPrompt(prompt);
+    });
+  }
+
+  byId('mcp-probe-btn').addEventListener('click', probeMcpTools);
+  byId('mcp-copy-btn').addEventListener('click', () => {
+    copyText(`${window.location.origin}/api/mcp`, '/api/mcp');
+  });
+
   byId('sops-refresh-btn').addEventListener('click', () => {
     Promise.all([loadSops(), loadAudit()]);
   });
@@ -3071,60 +6483,372 @@ function initSopsHandlers() {
 }
 
 // ============================================================================
-// Bootstrap & Workspace Synchronization
+// VIEW 8: DIRECTORY & ADMIN (Departments, Members, Invites, Verified Backup)
+// ============================================================================
+
+async function loadDirectory() {
+  try {
+    const [deptData, memData] = await Promise.all([
+      apiRequest('/api/org/departments'),
+      apiRequest('/api/org/members'),
+    ]);
+    state.departments = extractList(deptData, ['departments', 'items']);
+    state.members = extractList(memData, ['members', 'users', 'items']);
+
+    if (isAdminOrOwner()) {
+      try {
+        const invData = await apiRequest('/api/org/invites');
+        state.invites = extractList(invData, ['invites', 'items']);
+      } catch {
+        state.invites = [];
+      }
+    } else {
+      state.invites = [];
+    }
+
+    renderDirectoryView();
+    renderMessengerView();
+    renderTasksView();
+    renderApprovalsView();
+    renderCalendarView();
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load organization directory: ${err.message}`, 'danger');
+  }
+}
+
+function renderDirectoryView() {
+  const admin = isAdminOrOwner();
+  byId('new-dept-form').hidden = !admin;
+  byId('admin-backup-card').hidden = !admin;
+  byId('admin-invites-card').hidden = !admin;
+
+  // Department tree
+  byId('dept-count-pill').textContent = String(state.departments.length);
+  const deptUl = byId('dept-tree-list');
+  const roots = state.departments.filter((d) => !d.parent_id);
+  const childrenMap = new Map();
+  for (const d of state.departments) {
+    if (d.parent_id) {
+      if (!childrenMap.has(d.parent_id)) childrenMap.set(d.parent_id, []);
+      childrenMap.get(d.parent_id).push(d);
+    }
+  }
+
+  const deptRows = [];
+  const pushDept = (dept, isChild = false) => {
+    const memberCount = state.members.filter((m) => m.department_id === dept.id).length;
+    deptRows.push(
+      el(
+        'li',
+        { className: `dept-item${isChild ? ' dept-child' : ''}` },
+        el('span', { text: `${isChild ? '↳ ' : '🏢 '}${dept.name}` }),
+        el('span', { className: 'badge-neutral tabular', text: String(memberCount) }),
+      ),
+    );
+    for (const child of childrenMap.get(dept.id) || []) {
+      pushDept(child, true);
+    }
+  };
+  for (const r of roots) pushDept(r, false);
+  deptUl.replaceChildren(
+    ...(deptRows.length > 0 ? deptRows : [el('li', { className: 'muted-text', text: 'No departments.' })]),
+  );
+
+  // Department selects (new dept parent + invite dept)
+  const parentSel = byId('new-dept-parent');
+  const inviteDeptSel = byId('invite-dept-select');
+  const deptOptions = [
+    el('option', { value: '', text: t('directory.topLevel') }),
+    ...state.departments.map((d) => el('option', { value: d.id, text: d.name })),
+  ];
+  parentSel.replaceChildren(...deptOptions.map((o) => o.cloneNode(true)));
+  inviteDeptSel.replaceChildren(
+    el('option', { value: '', text: '—' }),
+    ...state.departments.map((d) => el('option', { value: d.id, text: d.name })),
+  );
+
+  // Members list
+  byId('members-count-pill').textContent = String(state.members.length);
+  const onlineIds = new Set(state.onlineUsers.map((u) => u.user_id));
+  const me = currentUser();
+  const deptNameById = new Map(state.departments.map((d) => [d.id, d.name]));
+
+  byId('members-list').replaceChildren(
+    ...state.members.map((m) => {
+      const isOnline = onlineIds.has(m.id);
+      const isSelf = Boolean(me && me.id === m.id);
+      const roleSelect = el(
+        'select',
+        {
+          'aria-label': `Role for ${m.display_name}`,
+          disabled: !admin || isSelf,
+        },
+        ...['owner', 'admin', 'operator', 'member', 'guest'].map((role) =>
+          el('option', { value: role, selected: m.role === role, text: role }),
+        ),
+      );
+      roleSelect.addEventListener('change', async () => {
+        try {
+          await apiRequest(`/api/org/members/${encodeURIComponent(m.id)}/role`, {
+            method: 'PATCH',
+            body: { role: roleSelect.value },
+          });
+          await loadDirectory();
+          showToast(`Updated ${m.display_name} role to ${roleSelect.value}.`, 'ok');
+        } catch (err) {
+          showToast(`Role update failed: ${err.message}`, 'danger');
+          await loadDirectory();
+        }
+      });
+
+      return el(
+        'article',
+        { className: 'member-card' },
+        el(
+          'div',
+          { className: 'member-info' },
+          el('span', { className: 'avatar-circle', text: userInitials(m.display_name) }),
+          el(
+            'div',
+            null,
+            el(
+              'div',
+              { className: 'title-row' },
+              el('strong', { text: m.display_name }),
+              isOnline ? el('span', { className: 'status-pill status-ok', text: 'Online' }) : null,
+              !m.active ? el('span', { className: 'status-pill status-danger', text: 'Disabled' }) : null,
+            ),
+            el('div', {
+              className: 'muted-text mono',
+              text: `${m.email} · ${m.title || 'Member'}${m.department_id && deptNameById.has(m.department_id) ? ` · ${deptNameById.get(m.department_id)}` : ''}`,
+            }),
+          ),
+        ),
+        el(
+          'div',
+          { className: 'member-controls' },
+          admin
+            ? roleSelect
+            : el('span', { className: 'badge-neutral mono', text: m.role }),
+          !isSelf && m.active
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-secondary btn-xs',
+                text: `💬 ${t('directory.dmBtn')}`,
+                onClick: () => openDmWithUser(m.id),
+              })
+            : null,
+          admin && !isSelf
+            ? el('button', {
+                type: 'button',
+                className: `btn btn-xs ${m.active ? 'btn-danger-outline' : 'btn-emerald'}`,
+                text: m.active ? t('directory.deactivate') : t('directory.activate'),
+                onClick: async () => {
+                  try {
+                    await apiRequest(`/api/org/members/${encodeURIComponent(m.id)}/active`, {
+                      method: 'PATCH',
+                      body: { active: !m.active },
+                    });
+                    await loadDirectory();
+                    showToast(
+                      `${m.display_name} ${!m.active ? 'activated' : 'deactivated'}.`,
+                      'info',
+                    );
+                  } catch (err) {
+                    showToast(`Status update failed: ${err.message}`, 'danger');
+                  }
+                },
+              })
+            : null,
+        ),
+      );
+    }),
+  );
+
+  // Invite codes list
+  const invitesEl = byId('invites-list');
+  if (state.invites.length === 0) {
+    invitesEl.replaceChildren(
+      el('p', {
+        className: 'muted-text',
+        text: state.lang === 'zh' ? '暂无有效邀请码，可在上方生成。' : 'No invite codes generated yet.',
+      }),
+    );
+  } else {
+    invitesEl.replaceChildren(
+      ...state.invites.map((inv) =>
+        el(
+          'div',
+          { className: 'invite-row' },
+          el(
+            'div',
+            null,
+            el('strong', { className: 'mono', text: inv.code }),
+            el('div', {
+              className: 'muted-text tabular',
+              text: `role: ${inv.role} · uses: ${inv.uses}/${inv.max_uses} · expires: ${formatTimestamp(inv.expires_at)}`,
+            }),
+          ),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            text: t('common.copy'),
+            onClick: () => copyText(inv.code, inv.code),
+          }),
+        ),
+      ),
+    );
+  }
+}
+
+async function downloadVerifiedBackup() {
+  setBanner('backup-status-banner', state.lang === 'zh' ? '正在生成 SHA-256 校验快照...' : 'Exporting verified snapshot...', 'info');
+  try {
+    const bundle = await apiRequest('/api/admin/export');
+    const jsonText = JSON.stringify(bundle, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const link = el('a', { href: url, download: `workdeck-verified-backup-${ts}.json` });
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+
+    setBanner(
+      'backup-status-banner',
+      `✓ Backup downloaded · SHA-256: ${shortHash(bundle.sha256_hex, 24)}`,
+      'ok',
+    );
+    showToast('Downloaded SHA-256 verified workspace backup.', 'ok');
+  } catch (err) {
+    setBanner('backup-status-banner', `✕ Export failed: ${err.message}`, 'danger');
+    showToast(`Backup export failed: ${err.message}`, 'danger');
+  }
+}
+
+function initDirectoryHandlers() {
+  byId('directory-refresh-btn').addEventListener('click', loadDirectory);
+
+  byId('new-dept-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = byId('new-dept-name').value.trim();
+    const parentId = byId('new-dept-parent').value || null;
+    if (!name) return;
+    try {
+      await apiRequest('/api/org/departments', {
+        method: 'POST',
+        body: { name, parent_id: parentId },
+      });
+      byId('new-dept-name').value = '';
+      await loadDirectory();
+      showToast(`Department '${name}' created.`, 'ok');
+    } catch (err) {
+      showToast(`Create department failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('create-invite-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await apiRequest('/api/org/invites', {
+        method: 'POST',
+        body: {
+          role: byId('invite-role-select').value,
+          department_id: byId('invite-dept-select').value || null,
+          ttl_hours: Number.parseInt(byId('invite-ttl-input').value, 10) || 72,
+          max_uses: Number.parseInt(byId('invite-uses-input').value, 10) || 5,
+        },
+      });
+      await loadDirectory();
+      if (res && res.invite && res.invite.code) {
+        showToast(`Invite code created: ${res.invite.code}`, 'ok');
+      }
+    } catch (err) {
+      showToast(`Create invite failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('download-backup-btn').addEventListener('click', downloadVerifiedBackup);
+}
+
+// ============================================================================
+// Bootstrap & Full Workspace Synchronization
 // ============================================================================
 
 async function loadSummary() {
   try {
     state.summary = await apiRequest('/api/workspace/summary');
-    renderHeaderAndKpis();
+    renderHeaderAndRail();
   } catch {
-    const modePill = byId('server-mode-pill');
-    const modeText = byId('server-mode-text');
-    if (modePill && modeText) {
-      modePill.className = 'status-pill status-danger';
-      modeText.textContent = 'Server Unreachable';
-    }
+    // Handled by loadAuthStatus / apiRequest
   }
 }
 
-async function refreshAll() {
+async function refreshAllData() {
+  if (!state.auth.authenticated) return;
   await Promise.all([
     loadSummary(),
-    loadPanels(),
-    loadActions(),
-    loadConsents(),
+    loadDirectory(),
+    loadChannels(),
     loadMessages(),
     loadDocs(),
+    loadTasks(),
+    loadApprovals(),
+    loadConsents(),
+    loadCalendarEvents(),
+    loadPanels(),
+    loadActions(),
     loadSops(),
     loadAudit(),
   ]);
 }
 
+async function onAuthenticatedRefresh() {
+  const status = await loadAuthStatus();
+  if (!status.authenticated) {
+    openAuthDialog();
+    return;
+  }
+  connectWorkspaceWebSocket();
+  await refreshAllData();
+}
+
 function bootstrap() {
   initThemeSwitcher();
+  initLanguageToggle();
   initNavigation();
+  initAuthHandlers();
+  initSearchDialog();
   initConsentDialog();
-  initFeedHandlers();
+  initMessengerHandlers();
   initDocsHandlers();
+  initTasksHandlers();
+  initApprovalsHandlers();
+  initCalendarAndMeetingHandlers();
   initPanelsHandlers();
-  initSopsHandlers();
+  initCopilotAndSopsHandlers();
+  initDirectoryHandlers();
 
-  byId('refresh-all-btn').addEventListener('click', () => {
-    refreshAll();
-    showToast('Workspace synchronized.', 'info');
+  byId('refresh-all-btn').addEventListener('click', async () => {
+    await onAuthenticatedRefresh();
+    showToast(state.lang === 'zh' ? '工作区数据已同步' : 'Workspace synchronized.', 'info');
   });
 
   byId('pending-approvals-jump').addEventListener('click', () => {
     if (state.consents.length > 0) {
       openConsentDialog(state.consents[0]);
     } else {
-      switchView('feed');
+      selectApprovalTab('oa');
+      switchView('approvals');
     }
   });
 
   window.addEventListener('beforeunload', () => {
     stopWirelessCast(false);
+    leaveWebRtcMeeting(false);
+    disconnectWorkspaceWebSocket();
     if (state.ws) {
       try {
         state.ws.close();
@@ -3134,8 +6858,9 @@ function bootstrap() {
     }
   });
 
+  applyI18n();
   redrawPanelCanvas();
-  refreshAll();
+  onAuthenticatedRefresh();
 }
 
 if (document.readyState === 'loading') {
