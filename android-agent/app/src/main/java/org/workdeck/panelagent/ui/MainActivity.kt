@@ -8,10 +8,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
@@ -35,6 +38,7 @@ import org.workdeck.panelagent.agent.AgentRuntimeState
 import org.workdeck.panelagent.agent.AgentUrlPolicy
 import org.workdeck.panelagent.agent.AgentWebSocketService
 import org.workdeck.panelagent.agent.ConnectionState
+import org.workdeck.panelagent.agent.ProvisioningConfigParser
 import org.workdeck.panelagent.agent.UrlPolicyResult
 import org.workdeck.panelagent.bridge.RustBridge
 import org.workdeck.panelagent.capture.CastReceiverActivity
@@ -62,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var textConnectionDetail: TextView
     private lateinit var buttonConnect: Button
     private lateinit var buttonDisconnect: Button
+    private lateinit var buttonImportProvisioning: Button
 
     private lateinit var badgeDeviceOwner: TextView
     private lateinit var badgeAccessibility: TextView
@@ -76,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buttonCopyProvisioning: Button
 
     private var activeConsentDialog: AlertDialog? = null
+    private var importProvisioningDialog: AlertDialog? = null
     private var displayedPromptRequestId: String? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -120,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         activeConsentDialog?.dismiss()
         activeConsentDialog = null
+        importProvisioningDialog?.dismiss()
+        importProvisioningDialog = null
         displayedPromptRequestId = null
         super.onDestroy()
     }
@@ -138,6 +146,7 @@ class MainActivity : AppCompatActivity() {
         textConnectionDetail = findViewById(R.id.textConnectionDetail)
         buttonConnect = findViewById(R.id.buttonConnect)
         buttonDisconnect = findViewById(R.id.buttonDisconnect)
+        buttonImportProvisioning = findViewById(R.id.buttonImportProvisioning)
 
         badgeDeviceOwner = findViewById(R.id.badgeDeviceOwner)
         badgeAccessibility = findViewById(R.id.badgeAccessibility)
@@ -214,6 +223,10 @@ class MainActivity : AppCompatActivity() {
             startService(AgentWebSocketService.disconnectIntent(this))
         }
 
+        buttonImportProvisioning.setOnClickListener {
+            showImportProvisioningDialog()
+        }
+
         buttonOpenAccessibility.setOnClickListener {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             startActivity(intent)
@@ -249,6 +262,110 @@ class MainActivity : AppCompatActivity() {
             )
             Toast.makeText(this, "Provisioning command copied.", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun showImportProvisioningDialog() {
+        importProvisioningDialog?.dismiss()
+
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (8 * density).toInt()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, padV)
+        }
+
+        val jsonInput = EditText(this).apply {
+            hint = getString(R.string.hint_provisioning_json)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSingleLine = false
+            setHorizontallyScrolling(false)
+            minLines = 6
+            maxLines = 12
+            gravity = Gravity.TOP or Gravity.START
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+        }
+
+        val errorText = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_danger))
+            setPadding(0, padV, 0, 0)
+        }
+
+        container.addView(
+            jsonInput,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        container.addView(
+            errorText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_import_provisioning_title)
+            .setMessage(R.string.dialog_import_provisioning_message)
+            .setView(container)
+            .setNegativeButton(R.string.btn_cancel, null)
+            .setPositiveButton(R.string.btn_import_apply, null)
+            .create()
+
+        dialog.setOnShowListener {
+            jsonInput.requestFocus()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val rawJson = jsonInput.text?.toString().orEmpty()
+                ProvisioningConfigParser.parseAndValidate(rawJson)
+                    .onSuccess { bundle ->
+                        configStore.applyProvisioningBundle(bundle)
+                        populateInitialConfig()
+                        val summary = buildString {
+                            append(
+                                getString(
+                                    R.string.provisioning_import_success,
+                                    bundle.panelId,
+                                    bundle.roomName,
+                                ),
+                            )
+                            val anchors = mutableListOf<String>()
+                            if (bundle.otaPublicKeyHex.isNotEmpty()) anchors.add("OTA key pinned")
+                            if (bundle.pinnedCertSha256.isNotEmpty()) anchors.add("APK cert pinned")
+                            if (anchors.isNotEmpty()) {
+                                append(" [")
+                                append(anchors.joinToString(", "))
+                                append("]")
+                            }
+                        }
+                        textConnectionDetail.text = summary
+                        Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+                        dialog.dismiss()
+                    }
+                    .onFailure { err ->
+                        val reason = err.message ?: "Invalid provisioning JSON"
+                        val msg = getString(R.string.provisioning_import_failed, reason)
+                        errorText.text = msg
+                        errorText.visibility = View.VISIBLE
+                        textConnectionDetail.text = msg
+                    }
+            }
+        }
+        dialog.setOnDismissListener {
+            if (importProvisioningDialog === dialog) {
+                importProvisioningDialog = null
+            }
+        }
+
+        importProvisioningDialog = dialog
+        dialog.show()
     }
 
     private fun observeRuntimeState() {

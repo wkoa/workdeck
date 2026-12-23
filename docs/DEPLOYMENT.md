@@ -48,7 +48,16 @@ WORKDECK_DOMAIN=workdeck.example.com \
 
 What this brings up automatically:
 - **Caddy (Apache-2.0)**: automatic Let's Encrypt TLS certificates, HTTP/2, WebSocket streaming (`flush_interval -1`), and HSTS.
-- **`workdeck-server`**: binds internally on `:8787`, enforces CSWSH `Origin` allowlisting (`--allowed-origin https://$WORKDECK_DOMAIN`), per-request CSP nonces, and stores all state + attachment blobs in the `workdeck_data` Docker volume.
+- **`workdeck-server`**: binds internally on `:8787`, enforces CSWSH `Origin` allowlisting (`--allowed-origin https://$WORKDECK_DOMAIN`), per-request CSP nonces, pure-Rust auth rate limiting, Prometheus `/metrics`, and stores all state + streaming attachment blobs in the `workdeck_data` Docker volume.
+
+### Enabling Enterprise TURN Relay for Strict Corporate NATs (Optional)
+
+For WebRTC meetings across restrictive corporate firewalls or symmetric NATs, start the bundled BSD-3-Clause `coturn` profile alongside Workdeck after editing [deploy/coturn/turnserver.conf](../deploy/coturn/turnserver.conf):
+
+```bash
+WORKDECK_DOMAIN=workdeck.example.com \
+  docker compose -f deploy/docker-compose.prod.yml --profile turn up -d --build
+```
 
 ---
 

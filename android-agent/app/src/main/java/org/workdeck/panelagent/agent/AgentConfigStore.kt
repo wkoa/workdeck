@@ -67,6 +67,44 @@ class AgentConfigStore(context: Context) {
             .apply()
     }
 
+    fun getOtaPublicKeyHex(): String =
+        prefs.getString(KEY_OTA_PUBLIC_KEY, "").orEmpty()
+
+    fun setOtaPublicKeyHex(otaPublicKeyHex: String) {
+        prefs.edit()
+            .putString(KEY_OTA_PUBLIC_KEY, otaPublicKeyHex.trim().lowercase())
+            .apply()
+    }
+
+    fun getPinnedCertSha256(): String =
+        prefs.getString(KEY_PINNED_CERT_SHA256, "").orEmpty()
+
+    fun setPinnedCertSha256(pinnedCertSha256: String) {
+        prefs.edit()
+            .putString(KEY_PINNED_CERT_SHA256, pinnedCertSha256.trim().lowercase())
+            .apply()
+    }
+
+    /**
+     * Persists a validated [PanelProvisioningBundle]. Non-empty OTA trust anchors in the bundle
+     * update local pins; empty anchor fields preserve any existing local pins.
+     */
+    fun applyProvisioningBundle(bundle: PanelProvisioningBundle) {
+        val editor = prefs.edit()
+            .putString(KEY_PANEL_ID, bundle.panelId.trim())
+            .putString(KEY_ROOM_NAME, bundle.roomName.trim())
+            .putString(KEY_SERVER_URL, bundle.serverUrl.trim())
+            .putString(KEY_AUTH_TOKEN, bundle.authToken)
+            .putBoolean(KEY_ALLOW_DEV_WS, bundle.allowLocalDevWs)
+        if (bundle.otaPublicKeyHex.isNotBlank()) {
+            editor.putString(KEY_OTA_PUBLIC_KEY, bundle.otaPublicKeyHex.trim().lowercase())
+        }
+        if (bundle.pinnedCertSha256.isNotBlank()) {
+            editor.putString(KEY_PINNED_CERT_SHA256, bundle.pinnedCertSha256.trim().lowercase())
+        }
+        editor.apply()
+    }
+
     /**
      * Stores OTA trust anchors if not already explicitly pinned locally.
      * Existing locally provisioned trust pins always take precedence.

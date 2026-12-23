@@ -217,6 +217,13 @@
                     android:layout_weight="1"
                     android:text="@string/btn_disconnect" />
             </LinearLayout>
+
+            <Button
+                android:id="@+id/buttonImportProvisioning"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/btn_import_provisioning" />
         </LinearLayout>
 
         <!-- Capabilities Card -->

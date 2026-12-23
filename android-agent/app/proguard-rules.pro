@@ -16,6 +16,13 @@
 -keepclasseswithmembers class org.workdeck.panelagent.protocol.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class org.workdeck.panelagent.agent.PanelProvisioningBundle** { *; }
+-keepclassmembers class org.workdeck.panelagent.agent.PanelProvisioningBundle {
+    *** Companion;
+}
+-keepclasseswithmembers class org.workdeck.panelagent.agent.PanelProvisioningBundle {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Keep optional Rust JNI bridge entry points (libworkdeck_android_core.so).
 -keep class org.workdeck.panelagent.bridge.RustBridge {

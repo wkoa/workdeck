@@ -2,6 +2,26 @@
 
 All notable changes to Workdeck are documented in this file.
 
+## [0.4.0] - 2026-12-23
+
+Enterprise-scale Feishu/DingTalk integrations, zero-trust LLM Copilot, 2FA/OIDC security, streaming attachments, and real-device Android H.264/QR provisioning (`MIT OR Apache-2.0`):
+
+- **Storage, Streaming Blobs & TOTP 2FA (`workdeck-storage`)**:
+  - 64 MiB streaming binary uploads (`BlobStore::put_from_reader`) with incremental SHA-256 + RFC 9110 `Range` / `206 Partial Content` downloads (`POST /api/files/stream`, `GET /api/files/{blob_id}`).
+  - Pure-Rust RFC 6238 HMAC-SHA1 TOTP 2FA (`TotpSecret` with `ZeroizeOnDrop`, ±1 step clock skew, constant-time verify, `otpauth://` URI) + single-use recovery codes.
+  - Crash-safe WAL journal compaction (`compact_snapshot`) and storage diagnostics (`StorageStats`).
+- **Enterprise Integrations, Webhooks, LLM Copilot & OIDC (`workdeck-core`, `workdeck-server`)**:
+  - Feishu/Lark (`text`/`post`/`interactive`), DingTalk (`text`/`markdown`), and Workdeck incoming bot webhooks (`POST /api/hooks/in/{token}` with optional HMAC-SHA256 verification) + SSRF-hardened signed outgoing event webhooks (`X-Workdeck-Signature-256`) with delivery history and test ping.
+  - Pluggable OpenAI-compatible / Ollama / vLLM LLM Copilot (`GET/PUT /api/admin/llm`, `POST /api/admin/llm/test`) whose tool calls execute strictly through `Cordon` `L0–L2` (`L3Forbidden` actions never exposed; `L2` triggers real Ed25519 approval cards), with graceful fallback to the deterministic bilingual engine.
+  - Enterprise OIDC SSO (`GET/PUT /api/admin/sso`, `GET /api/auth/oidc/{start,callback}`) with RFC 7636 PKCE `S256`, `state`/`nonce` CSRF cookie binding, email linking, auto-provisioning, and `admin_groups` role mapping.
+  - Verified backup hot-swap restore (`POST /api/admin/restore`), WAL compaction (`POST /api/admin/compact`), cursor message pagination (`?before=&limit=`), Prometheus `/metrics` exposition, and Android `workdeck-panel-provision-v1` bundle generator.
+- **Enterprise Web Console (`web/`)**:
+  - Streaming raw binary attachment upload, "Load older messages" cursor pagination, native `<dialog>` TOTP 2FA enrollment + login 2FA/SSO flow, Copilot live engine badge, Admin Enterprise Integrations console (LLM, Incoming/Outgoing Webhook Bots, OIDC SSO, Storage Compaction & Verified Backup Restore), and Android Panel Provisioning Bundle dialog.
+- **Android Conference Panel Agent (`v0.4.0`, `versionCode = 4`) & TURN Deployment (`android-agent/`, `deploy/`)**:
+  - One-tap `workdeck-panel-provision-v1` provisioning JSON/QR import in `MainActivity` + OTA trust pin persistence.
+  - Pure-Kotlin H.264 Annex-B NAL inspector (`H264FrameInspector`) and `MediaCodec` `csd-0`/`csd-1` SPS/PPS keyframe readiness in `CastReceiverActivity`.
+  - Turnkey `coturn` TURN relay config (`deploy/coturn/turnserver.conf`) + optional Docker Compose `--profile turn` for corporate NAT traversal.
+
 ## [0.3.0] - 2026-12-23
 
 Three-platform release-ready milestone (**Server + Web/PWA**, **Native Desktop Tauri 2**, and **Android Conference Panel Agent APK**) under `MIT OR Apache-2.0`:

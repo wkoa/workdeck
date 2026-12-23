@@ -22,6 +22,14 @@
     <string name="checkbox_allow_dev_ws">Allow local dev cleartext ws:// (loopback / local net only)</string>
     <string name="btn_connect">Connect Agent</string>
     <string name="btn_disconnect">Disconnect</string>
+    <string name="btn_import_provisioning">Import Provisioning JSON</string>
+    <string name="dialog_import_provisioning_title">Import Provisioning JSON</string>
+    <string name="dialog_import_provisioning_message">Paste or scan a workdeck-panel-provision-v1 JSON payload from Workdeck Web Console.</string>
+    <string name="hint_provisioning_json">Paste workdeck-panel-provision-v1 JSON payload</string>
+    <string name="btn_import_apply">Validate &amp; Apply</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="provisioning_import_success">Provisioning bundle applied for %1$s (%2$s).</string>
+    <string name="provisioning_import_failed">Provisioning bundle rejected: %1$s</string>
 
     <string name="section_capabilities">Panel Capabilities &amp; Status</string>
     <string name="section_actions">Quick Actions</string>
