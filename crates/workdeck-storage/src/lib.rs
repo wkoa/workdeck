@@ -1,0 +1,92 @@
+//! Pure-Rust, zero-`unsafe` storage and authentication primitives for Workdeck.
+//!
+//! This crate provides five self-contained, clean-room building blocks dual-licensed
+//! under `MIT OR Apache-2.0`:
+//!
+//! - [`error`]: Unified [`StorageError`] and [`StorageResult`] types.
+//! - [`auth`]: Constant-time PBKDF2-HMAC-SHA256 [`PasswordHasher`] and post-quantum-safe
+//!   symmetric HMAC-SHA256 [`SessionAuthority`] / [`SessionSecret`] cookie tokens.
+//! - [`snapshot`]: Cross-platform crash-safe [`AtomicJsonStore`], [`FileLockGuard`],
+//!   append-only JSONL event journal, and [`VerifiedBackupBundle`] export.
+//! - [`blobs`]: Content-addressed [`BlobStore`] (`blobs/<sha256>`) with strict path
+//!   traversal rejection, filename sanitization, and safe MIME / `Content-Disposition` policy.
+//! - [`search`]: Lightweight CJK + English full-text ranking via [`search_documents`].
+//!
+//! # Quick Start
+//!
+//! ```rust
+//! use workdeck_storage::{
+//!     BlobStore, PasswordHasher, SessionAuthority, SessionSecret, is_safe_inline_mime,
+//! };
+//!
+//! # fn main() -> Result<(), workdeck_storage::StorageError> {
+//! // 1. Constant-time password hashing & verification
+//! let hash = PasswordHasher::hash_password_with_rounds("correct-horse-battery", 1_000)?;
+//! assert!(PasswordHasher::verify_password("correct-horse-battery", &hash)?);
+//! assert!(!PasswordHasher::verify_password("wrong-password", &hash)?);
+//!
+//! // 2. Tamper-proof HMAC-SHA256 session tokens
+//! let authority = SessionAuthority::new(SessionSecret::generate());
+//! let (token, claims) = authority.issue_at("alice@example.com", 3600, 1_700_000_000)?;
+//! let verified = authority.verify(&token, 1_700_000_100)?;
+//! assert_eq!(verified.user_id, claims.user_id);
+//!
+//! // 3. Content-addressed attachment storage with safe MIME enforcement
+//! let blobs = BlobStore::in_memory();
+//! let meta = blobs.put("diagram.png", "image/png", "alice@example.com", b"png-bytes")?;
+//! assert!(is_safe_inline_mime(&meta.content_type));
+//! assert_eq!(blobs.get_bytes(&meta.sha256_hex)?, Some(b"png-bytes".to_vec()));
+//! # Ok(())
+//! # }
+//! ```
+
+#![forbid(unsafe_code)]
+
+pub mod auth;
+pub mod blobs;
+pub mod error;
+pub mod search;
+pub mod snapshot;
+
+pub use auth::{
+    PasswordHasher, SessionAuthority, SessionClaims, SessionSecret, DEFAULT_PBKDF2_ROUNDS,
+    MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PASSWORD_SCHEME_PREFIX,
+};
+pub use blobs::{
+    content_disposition_for, is_safe_inline_mime, is_valid_sha256_hex, normalize_content_type,
+    sanitize_filename, BlobStore, StoredBlobMeta, MAX_BLOB_BYTES,
+};
+pub use error::{StorageError, StorageResult};
+pub use search::{search_documents, SearchDocument, SearchHit};
+pub use snapshot::{AtomicJsonStore, FileLockGuard, VerifiedBackupBundle, DEFAULT_LOCK_TIMEOUT};
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use uuid::Uuid;
+
+    pub(crate) struct TempTestDir {
+        path: PathBuf,
+    }
+
+    impl TempTestDir {
+        pub(crate) fn new(prefix: &str) -> Result<Self, std::io::Error> {
+            let path =
+                std::env::temp_dir().join(format!("workdeck-storage-{prefix}-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path)?;
+            Ok(Self { path })
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
