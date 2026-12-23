@@ -173,6 +173,11 @@
             <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="false" data-i18n="theme.dark">Dark</button>
           </div>
 
+          <button type="button" id="totp-open-btn" class="btn btn-secondary btn-sm" hidden>
+            <span aria-hidden="true">&#128274;</span>
+            <span id="totp-open-label" data-i18n="topbar.totpBtn">2FA</span>
+          </button>
+
           <button type="button" id="auth-account-btn" class="btn btn-secondary btn-sm" data-i18n="topbar.signOut">
             Sign Out
           </button>
@@ -288,6 +293,10 @@
                     <button type="button" id="cancel-edit-channel-btn" class="btn btn-secondary btn-xs" data-i18n="common.cancel">Cancel</button>
                   </div>
                 </form>
+
+                <div id="load-older-messages-bar" class="load-older-bar" hidden>
+                  <button type="button" id="load-older-messages-btn" class="btn btn-secondary btn-xs" data-i18n="messenger.loadOlder">Load older messages</button>
+                </div>
 
                 <div id="messenger-stream" class="message-stream" aria-live="polite"></div>
 
@@ -806,6 +815,7 @@
               <p class="view-subtitle" data-i18n="panels.subtitle">Real-time Telepane screen viewer, remote touch &amp; Android key control, 40-byte TPVF wireless screen casting, Cordon L0–L3 policy controls, and Weir APK OTA verification.</p>
             </div>
             <div class="view-actions">
+              <button type="button" id="panel-provision-btn" class="btn btn-primary btn-sm" hidden data-i18n="panels.provisionBtn">Provision Panel (JSON / ADB)</button>
               <button type="button" id="panels-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="panels.refreshFleet">Refresh Fleet</button>
             </div>
           </div>
@@ -978,7 +988,10 @@
                   <h2 id="copilot-chat-heading" data-i18n="copilot.chatTitle">Workdeck AI Copilot</h2>
                   <p class="muted-text" data-i18n="copilot.chatDesc">Executes every office &amp; panel command strictly through Cordon L0–L3 policies with automatic Ed25519 L2 prompts.</p>
                 </div>
-                <span class="risk-pill risk-l1">Cordon L0–L3</span>
+                <div class="btn-group">
+                  <span id="copilot-engine-badge" class="status-pill status-info" data-i18n="copilot.engineDeterministic">Deterministic Local Engine</span>
+                  <span class="risk-pill risk-l1">Cordon L0–L3</span>
+                </div>
               </div>
 
               <div class="quick-prompts" role="group" aria-label="Quick Copilot prompts">
@@ -1202,6 +1215,285 @@
               </section>
             </div>
           </div>
+
+          <!-- ENTERPRISE INTEGRATIONS & OPS CONSOLE (ADMIN / OWNER ONLY) -->
+          <section id="admin-enterprise-section" class="enterprise-section stack-md" aria-labelledby="enterprise-console-heading" hidden>
+            <div class="view-header enterprise-sub-header">
+              <div>
+                <h2 id="enterprise-console-heading" data-i18n="enterprise.title">Enterprise Integrations &amp; Ops Console</h2>
+                <p class="view-subtitle" data-i18n="enterprise.subtitle">Configure pluggable OpenAI-compatible LLM Copilot, Feishu/DingTalk/Workdeck webhook bots, OIDC Single Sign-On, and WAL storage maintenance.</p>
+              </div>
+              <div class="view-actions">
+                <button type="button" id="enterprise-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="enterprise.refresh">Sync Ops Config</button>
+              </div>
+            </div>
+
+            <div class="enterprise-grid">
+              <!-- CARD A: PLUGGABLE LLM COPILOT -->
+              <section class="panel-card" aria-labelledby="admin-llm-heading">
+                <div class="card-header">
+                  <div>
+                    <h3 id="admin-llm-heading" data-i18n="llm.heading">Pluggable LLM Copilot</h3>
+                    <p class="muted-text" data-i18n="llm.desc">Connect an OpenAI-compatible endpoint (cloud or local Ollama/vLLM) governed strictly by Cordon L0–L3 tool guardrails.</p>
+                  </div>
+                  <span id="llm-key-badge" class="badge-neutral">No Key</span>
+                </div>
+
+                <form id="admin-llm-form" class="stack-sm" aria-labelledby="admin-llm-heading">
+                  <div class="checkbox-field">
+                    <input id="llm-enabled" name="enabled" type="checkbox">
+                    <label for="llm-enabled" data-i18n="llm.enabled">Enable LLM Copilot completions</label>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="field">
+                      <label for="llm-provider-name" data-i18n="llm.providerName">Provider Name</label>
+                      <input id="llm-provider-name" name="provider_name" type="text" required autocomplete="off" placeholder="OpenAI / Ollama / vLLM">
+                    </div>
+                    <div class="field">
+                      <label for="llm-model" data-i18n="llm.model">Model</label>
+                      <input id="llm-model" name="model" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="gpt-4o-mini">
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="llm-base-url" data-i18n="llm.baseUrl">OpenAI-Compatible Base URL</label>
+                    <input id="llm-base-url" name="base_url" type="url" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://api.example.com/v1">
+                  </div>
+                  <div class="field">
+                    <label for="llm-api-key" data-i18n="llm.apiKey">API Key (Write-Only)</label>
+                    <input id="llm-api-key" name="api_key" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" data-i18n-placeholder="llm.apiKeyPlaceholder" placeholder="Leave blank to keep existing or omit for local Ollama">
+                  </div>
+                  <div id="llm-clear-key-wrap" class="checkbox-field" hidden>
+                    <input id="llm-clear-api-key" name="clear_api_key" type="checkbox">
+                    <label for="llm-clear-api-key" data-i18n="llm.clearApiKey">Clear stored API key on save</label>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="field">
+                      <label for="llm-temperature" data-i18n="llm.temperature">Temperature (0.0–2.0)</label>
+                      <input id="llm-temperature" name="temperature" type="number" min="0" max="2" step="0.1" value="0.2" required>
+                    </div>
+                    <div class="field">
+                      <label for="llm-max-tokens" data-i18n="llm.maxTokens">Max Tokens</label>
+                      <input id="llm-max-tokens" name="max_tokens" type="number" min="64" max="32768" step="64" value="1024" required>
+                    </div>
+                  </div>
+                  <div class="form-actions">
+                    <button type="button" id="llm-test-btn" class="btn btn-secondary btn-sm" data-i18n="llm.testBtn">Test Connection</button>
+                    <button type="submit" class="btn btn-primary btn-sm" data-i18n="llm.saveBtn">Save LLM Config</button>
+                  </div>
+                </form>
+                <div id="llm-status-banner" class="inline-banner" role="status" hidden></div>
+              </section>
+
+              <!-- CARD B: FEISHU / DINGTALK / WORKDECK WEBHOOK BOTS -->
+              <section class="panel-card" aria-labelledby="admin-webhooks-heading">
+                <div class="card-header">
+                  <div>
+                    <h3 id="admin-webhooks-heading" data-i18n="webhooks.heading">Feishu / DingTalk / Workdeck Webhook Bots</h3>
+                    <p class="muted-text" data-i18n="webhooks.desc">Create incoming channel bots (Feishu, DingTalk, or Workdeck JSON) and HMAC-SHA256 signed outgoing event webhooks.</p>
+                  </div>
+                </div>
+
+                <div class="stack-md">
+                  <div class="stack-sm">
+                    <h4 class="subheading" data-i18n="webhooks.incomingTitle">Incoming Channel Bots</h4>
+                    <form id="webhook-in-form" class="stack-xs" aria-label="Create incoming webhook bot">
+                      <div class="form-row-2">
+                        <div class="field">
+                          <label for="wh-in-name" data-i18n="webhooks.botName">Bot Name</label>
+                          <input id="wh-in-name" name="name" type="text" required autocomplete="off" placeholder="CI Release Bot">
+                        </div>
+                        <div class="field">
+                          <label for="wh-in-channel" data-i18n="webhooks.targetChannel">Target Channel</label>
+                          <select id="wh-in-channel" name="channel_id" required></select>
+                        </div>
+                      </div>
+                      <div class="checkbox-field">
+                        <input id="wh-in-signing" name="with_signing_secret" type="checkbox">
+                        <label for="wh-in-signing" data-i18n="webhooks.requireHmac">Require HMAC-SHA256 signing secret</label>
+                      </div>
+                      <div class="form-actions">
+                        <button type="submit" class="btn btn-primary btn-xs" data-i18n="webhooks.createInBtn">Create Incoming Bot</button>
+                      </div>
+                    </form>
+
+                    <div id="wh-in-created-box" class="secret-reveal-box stack-xs" hidden>
+                      <div class="secret-reveal-top">
+                        <strong data-i18n="webhooks.oneTimeUrl">One-Time Invoke URL (shown once)</strong>
+                        <button type="button" id="wh-in-copy-url-btn" class="btn btn-secondary btn-xs" data-i18n="common.copy">Copy</button>
+                      </div>
+                      <pre id="wh-in-created-url" class="code-block"></pre>
+                      <div id="wh-in-created-secret-wrap" class="stack-xs" hidden>
+                        <div class="secret-reveal-top">
+                          <strong data-i18n="webhooks.oneTimeSecret">HMAC-SHA256 Signing Secret (shown once)</strong>
+                          <button type="button" id="wh-in-copy-secret-btn" class="btn btn-secondary btn-xs" data-i18n="common.copy">Copy</button>
+                        </div>
+                        <pre id="wh-in-created-secret" class="code-block"></pre>
+                      </div>
+                      <div class="secret-reveal-top">
+                        <strong data-i18n="webhooks.curlSnippet">Feishu / DingTalk / Workdeck cURL Example</strong>
+                        <button type="button" id="wh-in-copy-curl-btn" class="btn btn-secondary btn-xs" data-i18n="common.copy">Copy</button>
+                      </div>
+                      <pre id="wh-in-curl-snippet" class="code-block"></pre>
+                    </div>
+
+                    <div id="wh-in-list" class="stack-xs"></div>
+                  </div>
+
+                  <div class="sidebar-divider"></div>
+
+                  <div class="stack-sm">
+                    <h4 class="subheading" data-i18n="webhooks.outgoingTitle">Outgoing Signed Event Webhooks</h4>
+                    <form id="webhook-out-form" class="stack-xs" aria-label="Create outgoing webhook">
+                      <div class="form-row-2">
+                        <div class="field">
+                          <label for="wh-out-name" data-i18n="webhooks.subName">Subscription Name</label>
+                          <input id="wh-out-name" name="name" type="text" required autocomplete="off" placeholder="Ops Alert Sink">
+                        </div>
+                        <div class="field">
+                          <label for="wh-out-url" data-i18n="webhooks.destUrl">Destination HTTPS URL</label>
+                          <input id="wh-out-url" name="url" type="url" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://hooks.example.com/workdeck">
+                        </div>
+                      </div>
+                      <div class="field">
+                        <label for="wh-out-events" data-i18n="webhooks.eventsCsv">Subscribed Events (comma-separated)</label>
+                        <input id="wh-out-events" name="events" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" value="message.posted,approval.submitted,approval.decided,task.updated">
+                        <span class="field-hint" data-i18n="webhooks.eventsHint">Supported: message.posted, task.created, task.updated, approval.submitted, approval.decided, calendar.event_created, consent.resolved, or *.</span>
+                      </div>
+                      <div class="form-actions">
+                        <button type="submit" class="btn btn-primary btn-xs" data-i18n="webhooks.createOutBtn">Create Outgoing Webhook</button>
+                      </div>
+                    </form>
+
+                    <div id="wh-out-created-box" class="secret-reveal-box stack-xs" hidden>
+                      <div class="secret-reveal-top">
+                        <strong data-i18n="webhooks.outSecretTitle">Outgoing HMAC-SHA256 Secret (shown once)</strong>
+                        <button type="button" id="wh-out-copy-secret-btn" class="btn btn-secondary btn-xs" data-i18n="common.copy">Copy</button>
+                      </div>
+                      <pre id="wh-out-created-secret" class="code-block"></pre>
+                    </div>
+
+                    <div id="wh-out-list" class="stack-xs"></div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- CARD C: ENTERPRISE OIDC SSO -->
+              <section class="panel-card" aria-labelledby="admin-sso-heading">
+                <div class="card-header">
+                  <div>
+                    <h3 id="admin-sso-heading" data-i18n="sso.heading">Enterprise OIDC Single Sign-On</h3>
+                    <p class="muted-text" data-i18n="sso.desc">Authenticate workspace members via OIDC Authorization Code + PKCE (S256) with IdP group-to-admin mapping.</p>
+                  </div>
+                  <span id="sso-secret-badge" class="badge-neutral">No Secret</span>
+                </div>
+
+                <form id="admin-sso-form" class="stack-sm" aria-labelledby="admin-sso-heading">
+                  <div class="checkbox-field">
+                    <input id="sso-enabled" name="enabled" type="checkbox">
+                    <label for="sso-enabled" data-i18n="sso.enabled">Enable OIDC Single Sign-On</label>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="field">
+                      <label for="sso-display-name" data-i18n="sso.displayName">Provider Display Name</label>
+                      <input id="sso-display-name" name="display_name" type="text" autocomplete="off" placeholder="Enterprise SSO">
+                    </div>
+                    <div class="field">
+                      <label for="sso-client-id" data-i18n="sso.clientId">OAuth 2.0 Client ID</label>
+                      <input id="sso-client-id" name="client_id" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="workdeck-web">
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="sso-issuer-url" data-i18n="sso.issuerUrl">Issuer URL</label>
+                    <input id="sso-issuer-url" name="issuer_url" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://idp.example.com">
+                  </div>
+                  <div class="field">
+                    <label for="sso-auth-endpoint" data-i18n="sso.authEndpoint">Authorization Endpoint</label>
+                    <input id="sso-auth-endpoint" name="authorization_endpoint" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://idp.example.com/oauth2/authorize">
+                  </div>
+                  <div class="form-row-2">
+                    <div class="field">
+                      <label for="sso-token-endpoint" data-i18n="sso.tokenEndpoint">Token Endpoint</label>
+                      <input id="sso-token-endpoint" name="token_endpoint" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://idp.example.com/oauth2/token">
+                    </div>
+                    <div class="field">
+                      <label for="sso-userinfo-endpoint" data-i18n="sso.userinfoEndpoint">UserInfo Endpoint</label>
+                      <input id="sso-userinfo-endpoint" name="userinfo_endpoint" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://idp.example.com/oauth2/userinfo">
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="sso-client-secret" data-i18n="sso.clientSecret">Client Secret (Write-Only)</label>
+                    <input id="sso-client-secret" name="client_secret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" data-i18n-placeholder="sso.clientSecretPlaceholder" placeholder="Leave blank to keep existing or omit for public PKCE">
+                  </div>
+                  <div id="sso-clear-secret-wrap" class="checkbox-field" hidden>
+                    <input id="sso-clear-secret" name="clear_client_secret" type="checkbox">
+                    <label for="sso-clear-secret" data-i18n="sso.clearSecret">Clear stored client secret on save</label>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="field">
+                      <label for="sso-default-role" data-i18n="sso.defaultRole">Default Role</label>
+                      <select id="sso-default-role" name="default_role">
+                        <option value="member">member</option>
+                        <option value="operator">operator</option>
+                        <option value="admin">admin</option>
+                        <option value="guest">guest</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="sso-admin-groups" data-i18n="sso.adminGroups">Admin Groups (CSV)</label>
+                      <input id="sso-admin-groups" name="admin_groups" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="workdeck-admins,it-ops">
+                    </div>
+                  </div>
+                  <div class="checkbox-field">
+                    <input id="sso-auto-provision" name="auto_provision" type="checkbox" checked>
+                    <label for="sso-auto-provision" data-i18n="sso.autoProvision">Auto-provision new users on first SSO sign-in</label>
+                  </div>
+                  <div class="form-actions">
+                    <button type="submit" class="btn btn-primary btn-sm" data-i18n="sso.saveBtn">Save SSO Config</button>
+                  </div>
+                </form>
+                <div id="sso-status-banner" class="inline-banner" role="status" hidden></div>
+              </section>
+
+              <!-- CARD D: STORAGE MAINTENANCE & VERIFIED BACKUP RESTORE -->
+              <section class="panel-card" aria-labelledby="admin-storage-heading">
+                <div class="card-header">
+                  <div>
+                    <h3 id="admin-storage-heading" data-i18n="storage.heading">Storage Maintenance &amp; Verified Restore</h3>
+                    <p class="muted-text" data-i18n="storage.desc">Inspect snapshot and WAL journal footprint, compact append-only journals, or restore a SHA-256 verified JSON backup.</p>
+                  </div>
+                  <button type="button" id="storage-refresh-btn" class="btn btn-secondary btn-xs" data-i18n="common.refresh">Refresh</button>
+                </div>
+
+                <dl class="consent-details">
+                  <div class="detail-row">
+                    <dt data-i18n="storage.modeLabel">Storage Mode</dt>
+                    <dd id="storage-mode-val" class="mono">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="storage.snapshotLabel">Snapshot Size</dt>
+                    <dd id="storage-snapshot-bytes" class="mono tabular">0 B</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="storage.journalBytesLabel">WAL Journal Size</dt>
+                    <dd id="storage-journal-bytes" class="mono tabular">0 B</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="storage.journalEntriesLabel">WAL Journal Entries</dt>
+                    <dd id="storage-journal-entries" class="mono tabular">0</dd>
+                  </div>
+                </dl>
+
+                <div class="btn-group storage-actions-row">
+                  <button type="button" id="storage-compact-btn" class="btn btn-primary btn-sm" data-i18n="storage.compactBtn">Compact WAL</button>
+                  <label class="btn btn-danger-outline btn-sm file-upload-label" for="restore-backup-file">
+                    <span data-i18n="storage.restoreBtn">Restore Verified Backup (.json)</span>
+                  </label>
+                  <input id="restore-backup-file" type="file" accept=".json,application/json" class="visually-hidden">
+                </div>
+                <div id="storage-status-banner" class="inline-banner" role="status" hidden></div>
+              </section>
+            </div>
+          </section>
         </section>
       </main>
     </div>
@@ -1236,9 +1528,17 @@
           <label for="auth-login-password" data-i18n="auth.password">Password</label>
           <input id="auth-login-password" type="password" required autocomplete="current-password">
         </div>
+        <div id="auth-login-totp-wrap" class="field" hidden>
+          <label for="auth-login-totp" data-i18n="auth.totpCode">2FA Verification or Recovery Code</label>
+          <input id="auth-login-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" class="mono-input" data-i18n-placeholder="auth.totpPlaceholder" placeholder="6-digit authenticator or recovery code">
+        </div>
         <div class="dialog-actions">
           <button type="button" id="auth-cancel-btn" class="btn btn-secondary" data-i18n="common.cancel">Cancel</button>
           <button type="submit" class="btn btn-primary" data-i18n="auth.signInBtn">Sign In</button>
+        </div>
+        <div id="auth-oidc-wrap" class="oidc-login-wrap" hidden>
+          <div class="oidc-divider"><span data-i18n="auth.orSso">or</span></div>
+          <a id="auth-oidc-btn" class="btn btn-secondary oidc-login-btn" href="/api/auth/oidc/start" data-i18n="auth.ssoBtn">Sign in with SSO</a>
         </div>
       </form>
 
@@ -1374,6 +1674,181 @@
       <form method="dialog" class="dialog-actions">
         <button type="submit" value="reject" class="btn btn-danger-outline" autofocus data-i18n="consent.rejectBtn">Reject / Cancel</button>
         <button type="submit" value="approve" class="btn btn-primary" data-i18n="consent.approveBtn">Approve &amp; Sign Ed25519 Ticket</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- =======================================================================
+       NATIVE <dialog> 4: TOTP TWO-FACTOR AUTHENTICATION (2FA)
+       ======================================================================= -->
+  <dialog id="totp-dialog" aria-labelledby="totp-dialog-title">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <div class="title-row">
+          <span class="risk-pill risk-l1" data-i18n="totp.badge">Account Security · 2FA</span>
+          <span id="totp-status-pill" class="status-pill status-neutral">Disabled</span>
+        </div>
+        <h1 id="totp-dialog-title" data-i18n="totp.title">Two-Factor Authentication (TOTP)</h1>
+        <p class="dialog-summary" data-i18n="totp.subtitle">Protect your Workdeck account with RFC 6238 authenticator codes and single-use recovery codes.</p>
+      </header>
+
+      <div id="totp-banner" class="inline-banner" role="status" hidden></div>
+
+      <div id="totp-setup-pane" class="stack-sm">
+        <p class="muted-text" data-i18n="totp.setupIntro">Generate a secret key to pair with your authenticator app, then verify a 6-digit code to activate 2FA.</p>
+        <div>
+          <button type="button" id="totp-start-setup-btn" class="btn btn-primary btn-sm" data-i18n="totp.startSetupBtn">Generate TOTP Secret</button>
+        </div>
+
+        <div id="totp-setup-details" class="stack-sm" hidden>
+          <div class="secret-reveal-box stack-xs">
+            <div class="secret-reveal-top">
+              <strong data-i18n="totp.secretLabel">Base32 Secret Key</strong>
+              <button type="button" id="totp-copy-secret-btn" class="btn btn-secondary btn-xs" data-i18n="common.copy">Copy</button>
+            </div>
+            <pre id="totp-secret-b32" class="code-block"></pre>
+            <div class="secret-reveal-top">
+              <strong data-i18n="totp.uriLabel">Authenticator URI (otpauth://)</strong>
+              <button type="button" id="totp-copy-uri-btn" class="btn btn-secondary btn-xs" data-i18n="common.copy">Copy</button>
+            </div>
+            <pre id="totp-otpauth-uri" class="code-block"></pre>
+          </div>
+
+          <form id="totp-enable-form" class="inline-form">
+            <div class="field field-grow">
+              <label for="totp-enable-code" data-i18n="totp.verifyCodeLabel">Enter 6-digit code from authenticator</label>
+              <input id="totp-enable-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" required class="mono-input" placeholder="123456">
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm align-end" data-i18n="totp.enableBtn">Enable 2FA</button>
+          </form>
+        </div>
+
+        <div id="totp-recovery-pane" class="secret-reveal-box stack-xs" hidden>
+          <div class="secret-reveal-top">
+            <strong data-i18n="totp.recoveryTitle">Save Your 8 One-Time Recovery Codes</strong>
+            <button type="button" id="totp-copy-recovery-btn" class="btn btn-secondary btn-xs" data-i18n="totp.copyAllBtn">Copy All</button>
+          </div>
+          <p class="muted-text" data-i18n="totp.recoveryWarning">These codes are displayed only once. Store them in a secure password manager.</p>
+          <div id="totp-recovery-codes-list" class="recovery-codes-grid"></div>
+        </div>
+      </div>
+
+      <div id="totp-disable-pane" class="stack-sm" hidden>
+        <p class="muted-text" data-i18n="totp.activeDesc">TOTP two-factor authentication is currently active on your account. Enter a current 6-digit authenticator code or unused recovery code to disable it.</p>
+        <form id="totp-disable-form" class="inline-form">
+          <div class="field field-grow">
+            <label for="totp-disable-code" data-i18n="totp.disableCodeLabel">Current 2FA or Recovery Code</label>
+            <input id="totp-disable-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" required class="mono-input" placeholder="123456">
+          </div>
+          <button type="submit" class="btn btn-danger-outline btn-sm align-end" data-i18n="totp.disableBtn">Disable 2FA</button>
+        </form>
+      </div>
+
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" id="totp-close-btn" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- =======================================================================
+       NATIVE <dialog> 5: VERIFIED BACKUP RESTORE CONFIRMATION
+       ======================================================================= -->
+  <dialog id="restore-confirm-dialog" aria-labelledby="restore-confirm-title">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <span class="risk-pill risk-l3" data-i18n="restore.badge">Destructive Admin Operation</span>
+        <h1 id="restore-confirm-title" data-i18n="restore.title">Restore Verified Workspace Backup?</h1>
+        <p class="dialog-summary" data-i18n="restore.summary">This replaces the entire live workspace state with the verified JSON snapshot and notifies all connected users.</p>
+      </header>
+
+      <dl class="consent-details">
+        <div class="detail-row">
+          <dt data-i18n="restore.fileLabel">Backup File</dt>
+          <dd id="restore-confirm-filename" class="mono">—</dd>
+        </div>
+        <div class="detail-row">
+          <dt data-i18n="restore.exportedAtLabel">Exported At</dt>
+          <dd id="restore-confirm-exported-at" class="mono tabular">—</dd>
+        </div>
+        <div class="detail-row">
+          <dt data-i18n="restore.shaLabel">SHA-256 Digest</dt>
+          <dd id="restore-confirm-sha256" class="mono digest-value">—</dd>
+        </div>
+        <div class="detail-row">
+          <dt data-i18n="restore.sizeLabel">Snapshot Size</dt>
+          <dd id="restore-confirm-size" class="mono tabular">—</dd>
+        </div>
+      </dl>
+
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="cancel" class="btn btn-secondary" autofocus data-i18n="common.cancel">Cancel</button>
+        <button type="submit" value="restore" class="btn btn-danger-outline" data-i18n="restore.confirmBtn">Restore Workspace</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- =======================================================================
+       NATIVE <dialog> 6: ANDROID CONFERENCE PANEL PROVISIONING BUNDLE
+       ======================================================================= -->
+  <dialog id="provision-dialog" aria-labelledby="provision-dialog-title">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <span class="risk-pill risk-l1" data-i18n="provision.badge">Android MDM · Provisioning</span>
+        <h1 id="provision-dialog-title" data-i18n="provision.title">Provision Conference Panel (JSON / ADB)</h1>
+        <p class="dialog-summary" data-i18n="provision.subtitle">Generate a signed-trust workdeck-panel-provision-v1 bundle and Device Owner ADB bootstrap command for an Android conference panel.</p>
+      </header>
+
+      <div id="provision-error-banner" class="inline-banner tone-danger" role="alert" hidden></div>
+
+      <form id="provision-form" class="stack-sm">
+        <div class="form-row-2">
+          <div class="field">
+            <label for="provision-panel-id" data-i18n="provision.panelId">Panel ID</label>
+            <input id="provision-panel-id" name="panel_id" type="text" required pattern="[A-Za-z0-9._-]+" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="panel-room-401">
+          </div>
+          <div class="field">
+            <label for="provision-room-name" data-i18n="provision.roomName">Room Name</label>
+            <input id="provision-room-name" name="room_name" type="text" required autocomplete="off" placeholder="Conference Room 401">
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label for="provision-server-url" data-i18n="provision.serverUrl">Server URL</label>
+            <input id="provision-server-url" name="server_url" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://workdeck.example.com">
+          </div>
+          <div class="field">
+            <label for="provision-ota-channel" data-i18n="provision.otaChannel">OTA Channel</label>
+            <input id="provision-ota-channel" name="ota_channel" type="text" value="stable" pattern="[A-Za-z0-9_-]+" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input">
+          </div>
+        </div>
+        <div class="checkbox-field">
+          <input id="provision-allow-local-ws" name="allow_local_dev_ws" type="checkbox">
+          <label for="provision-allow-local-ws" data-i18n="provision.allowLocalWs">Allow Local Dev ws:// (loopback / local dev network only)</label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="provision.generateBtn">Generate Provisioning Bundle</button>
+        </div>
+      </form>
+
+      <div id="provision-result-wrap" class="stack-sm" hidden>
+        <div class="secret-reveal-box stack-xs">
+          <div class="secret-reveal-top">
+            <strong data-i18n="provision.jsonLabel">workdeck-panel-provision-v1 JSON</strong>
+            <button type="button" id="provision-copy-json-btn" class="btn btn-secondary btn-xs" data-i18n="provision.copyJsonBtn">Copy JSON</button>
+          </div>
+          <pre id="provision-json-output" class="code-block"></pre>
+        </div>
+        <div class="secret-reveal-box stack-xs">
+          <div class="secret-reveal-top">
+            <strong data-i18n="provision.adbLabel">Device Owner ADB Bootstrap Command</strong>
+            <button type="button" id="provision-copy-adb-btn" class="btn btn-secondary btn-xs" data-i18n="provision.copyAdbBtn">Copy ADB</button>
+          </div>
+          <pre id="provision-adb-output" class="code-block"></pre>
+        </div>
+      </div>
+
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
       </form>
     </div>
   </dialog>

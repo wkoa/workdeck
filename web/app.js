@@ -67,6 +67,8 @@ const I18N = {
     'topbar.notifyOn': 'Alerts On',
     'topbar.notifyOff': 'Alerts',
     'topbar.notifyTooltip': 'Toggle browser notifications for background messages & L2 approvals',
+    'topbar.totpBtn': '2FA',
+    'topbar.totpActive': '2FA ✓',
     'status.connecting': 'Connecting...',
     'status.demoMode': 'Demo Mode',
     'status.persistentMode': 'Persistent Mode',
@@ -119,6 +121,9 @@ const I18N = {
     'messenger.repliesLabel': 'replies',
     'messenger.replyAction': 'Reply',
     'messenger.typing': 'is typing...',
+    'messenger.loadOlder': 'Load older messages',
+    'messenger.loadingOlder': 'Loading older messages...',
+    'messenger.uploadTooLarge': 'Attachment exceeds the 64 MiB streaming upload limit.',
     'docs.title': 'Docs & Wiki',
     'docs.subtitle': 'Dual-representation Workgraph documents with atomic block patches, revision history, comments, and bidirectional entity backlinks.',
     'docs.reload': 'Reload Docs',
@@ -242,6 +247,7 @@ const I18N = {
     'panels.title': 'Conference Panels & Casting',
     'panels.subtitle': 'Real-time Telepane screen viewer, remote touch & Android key control, 40-byte TPVF wireless screen casting, Cordon L0–L3 policy controls, and Weir APK OTA verification.',
     'panels.refreshFleet': 'Refresh Fleet',
+    'panels.provisionBtn': 'Provision Panel (JSON / ADB)',
     'panels.fleet': 'Panel Fleet',
     'panels.noPanelSelected': 'No panel selected',
     'panels.castCode': 'Cast Code',
@@ -291,6 +297,11 @@ const I18N = {
     'copilot.inputPlaceholder': 'Try /summary, /task ..., /diagnose panel-room-301, /restart panel-room-301, or natural Chinese/English...',
     'copilot.sendBtn': 'Ask Copilot',
     'copilot.welcome': 'Workdeck Copilot ready. Every request runs through Cordon L0–L3 policies and records to the SHA-256 audit chain. Try a quick prompt above!',
+    'copilot.engineDeterministic': 'Deterministic Local Engine',
+    'copilot.engineLlmPrefix': 'LLM + Cordon Guard',
+    'copilot.pillLlm': 'LLM',
+    'copilot.pillDeterministic': 'Deterministic',
+    'copilot.pillFallback': 'Fallback · Deterministic',
     'mcp.heading': 'External MCP Gateway',
     'mcp.desc': 'Connect external AI agents via JSON-RPC 2.0 over authenticated HTTP.',
     'mcp.endpointLabel': 'Endpoint',
@@ -359,6 +370,118 @@ const I18N = {
     'auth.orgName': 'Organization Name',
     'auth.ownerEmail': 'Owner Email',
     'auth.setupBtn': 'Initialize Organization',
+    'auth.totpCode': '2FA Verification or Recovery Code',
+    'auth.totpPlaceholder': '6-digit authenticator or recovery code',
+    'auth.totpPrompt': 'Two-factor authentication is enabled on this account. Enter your 6-digit authenticator code or a recovery code.',
+    'auth.orSso': 'or',
+    'auth.ssoBtn': 'Sign in with SSO',
+    'totp.badge': 'Account Security · 2FA',
+    'totp.title': 'Two-Factor Authentication (TOTP)',
+    'totp.subtitle': 'Protect your Workdeck account with RFC 6238 authenticator codes and single-use recovery codes.',
+    'totp.setupIntro': 'Generate a secret key to pair with your authenticator app, then verify a 6-digit code to activate 2FA.',
+    'totp.startSetupBtn': 'Generate TOTP Secret',
+    'totp.secretLabel': 'Base32 Secret Key',
+    'totp.uriLabel': 'Authenticator URI (otpauth://)',
+    'totp.verifyCodeLabel': 'Enter 6-digit code from authenticator',
+    'totp.enableBtn': 'Enable 2FA',
+    'totp.recoveryTitle': 'Save Your 8 One-Time Recovery Codes',
+    'totp.copyAllBtn': 'Copy All',
+    'totp.recoveryWarning': 'These codes are displayed only once. Store them in a secure password manager.',
+    'totp.activeDesc': 'TOTP two-factor authentication is currently active on your account. Enter a current 6-digit authenticator code or unused recovery code to disable it.',
+    'totp.disableCodeLabel': 'Current 2FA or Recovery Code',
+    'totp.disableBtn': 'Disable 2FA',
+    'totp.statusActive': 'Active',
+    'totp.statusDisabled': 'Not Enabled',
+    'enterprise.title': 'Enterprise Integrations & Ops Console',
+    'enterprise.subtitle': 'Configure pluggable OpenAI-compatible LLM Copilot, Feishu/DingTalk/Workdeck webhook bots, OIDC Single Sign-On, and WAL storage maintenance.',
+    'enterprise.refresh': 'Sync Ops Config',
+    'llm.heading': 'Pluggable LLM Copilot',
+    'llm.desc': 'Connect an OpenAI-compatible endpoint (cloud or local Ollama/vLLM) governed strictly by Cordon L0–L3 tool guardrails.',
+    'llm.enabled': 'Enable LLM Copilot completions',
+    'llm.providerName': 'Provider Name',
+    'llm.model': 'Model',
+    'llm.baseUrl': 'OpenAI-Compatible Base URL',
+    'llm.apiKey': 'API Key (Write-Only)',
+    'llm.apiKeyPlaceholder': 'Leave blank to keep existing or omit for local Ollama',
+    'llm.apiKeyConfiguredPlaceholder': 'API key configured on server (leave blank to keep)',
+    'llm.clearApiKey': 'Clear stored API key on save',
+    'llm.temperature': 'Temperature (0.0–2.0)',
+    'llm.maxTokens': 'Max Tokens',
+    'llm.testBtn': 'Test Connection',
+    'llm.saveBtn': 'Save LLM Config',
+    'llm.keyConfigured': 'Key Configured',
+    'llm.keyNotSet': 'No Key',
+    'webhooks.heading': 'Feishu / DingTalk / Workdeck Webhook Bots',
+    'webhooks.desc': 'Create incoming channel bots (Feishu, DingTalk, or Workdeck JSON) and HMAC-SHA256 signed outgoing event webhooks.',
+    'webhooks.incomingTitle': 'Incoming Channel Bots',
+    'webhooks.botName': 'Bot Name',
+    'webhooks.targetChannel': 'Target Channel',
+    'webhooks.requireHmac': 'Require HMAC-SHA256 signing secret',
+    'webhooks.createInBtn': 'Create Incoming Bot',
+    'webhooks.oneTimeUrl': 'One-Time Invoke URL (shown once)',
+    'webhooks.oneTimeSecret': 'HMAC-SHA256 Signing Secret (shown once)',
+    'webhooks.curlSnippet': 'Feishu / DingTalk / Workdeck cURL Example',
+    'webhooks.outgoingTitle': 'Outgoing Signed Event Webhooks',
+    'webhooks.subName': 'Subscription Name',
+    'webhooks.destUrl': 'Destination HTTPS URL',
+    'webhooks.eventsCsv': 'Subscribed Events (comma-separated)',
+    'webhooks.eventsHint': 'Supported: message.posted, task.created, task.updated, approval.submitted, approval.decided, calendar.event_created, consent.resolved, or *.',
+    'webhooks.createOutBtn': 'Create Outgoing Webhook',
+    'webhooks.outSecretTitle': 'Outgoing HMAC-SHA256 Secret (shown once)',
+    'webhooks.revokeBtn': 'Revoke',
+    'webhooks.testPingBtn': 'Test Ping',
+    'webhooks.emptyIn': 'No incoming webhook bots configured yet.',
+    'webhooks.emptyOut': 'No outgoing webhook subscriptions configured yet.',
+    'sso.heading': 'Enterprise OIDC Single Sign-On',
+    'sso.desc': 'Authenticate workspace members via OIDC Authorization Code + PKCE (S256) with IdP group-to-admin mapping.',
+    'sso.enabled': 'Enable OIDC Single Sign-On',
+    'sso.displayName': 'Provider Display Name',
+    'sso.clientId': 'OAuth 2.0 Client ID',
+    'sso.issuerUrl': 'Issuer URL',
+    'sso.authEndpoint': 'Authorization Endpoint',
+    'sso.tokenEndpoint': 'Token Endpoint',
+    'sso.userinfoEndpoint': 'UserInfo Endpoint',
+    'sso.clientSecret': 'Client Secret (Write-Only)',
+    'sso.clientSecretPlaceholder': 'Leave blank to keep existing or omit for public PKCE',
+    'sso.clientSecretConfiguredPlaceholder': 'Client secret configured on server (leave blank to keep)',
+    'sso.clearSecret': 'Clear stored client secret on save',
+    'sso.defaultRole': 'Default Role',
+    'sso.adminGroups': 'Admin Groups (CSV)',
+    'sso.autoProvision': 'Auto-provision new users on first SSO sign-in',
+    'sso.saveBtn': 'Save SSO Config',
+    'sso.secretConfigured': 'Secret Configured',
+    'sso.secretNotSet': 'No Secret',
+    'storage.heading': 'Storage Maintenance & Verified Restore',
+    'storage.desc': 'Inspect snapshot and WAL journal footprint, compact append-only journals, or restore a SHA-256 verified JSON backup.',
+    'storage.modeLabel': 'Storage Mode',
+    'storage.snapshotLabel': 'Snapshot Size',
+    'storage.journalBytesLabel': 'WAL Journal Size',
+    'storage.journalEntriesLabel': 'WAL Journal Entries',
+    'storage.compactBtn': 'Compact WAL',
+    'storage.restoreBtn': 'Restore Verified Backup (.json)',
+    'storage.modePersistent': 'Persistent (Snapshot + WAL)',
+    'storage.modeInMemory': 'In-Memory / Demo',
+    'restore.badge': 'Destructive Admin Operation',
+    'restore.title': 'Restore Verified Workspace Backup?',
+    'restore.summary': 'This replaces the entire live workspace state with the verified JSON snapshot and notifies all connected users.',
+    'restore.fileLabel': 'Backup File',
+    'restore.exportedAtLabel': 'Exported At',
+    'restore.shaLabel': 'SHA-256 Digest',
+    'restore.sizeLabel': 'Snapshot Size',
+    'restore.confirmBtn': 'Restore Workspace',
+    'provision.badge': 'Android MDM · Provisioning',
+    'provision.title': 'Provision Conference Panel (JSON / ADB)',
+    'provision.subtitle': 'Generate a signed-trust workdeck-panel-provision-v1 bundle and Device Owner ADB bootstrap command for an Android conference panel.',
+    'provision.panelId': 'Panel ID',
+    'provision.roomName': 'Room Name',
+    'provision.serverUrl': 'Server URL',
+    'provision.otaChannel': 'OTA Channel',
+    'provision.allowLocalWs': 'Allow Local Dev ws:// (loopback / local dev network only)',
+    'provision.generateBtn': 'Generate Provisioning Bundle',
+    'provision.jsonLabel': 'workdeck-panel-provision-v1 JSON',
+    'provision.copyJsonBtn': 'Copy JSON',
+    'provision.adbLabel': 'Device Owner ADB Bootstrap Command',
+    'provision.copyAdbBtn': 'Copy ADB',
     'search.title': 'Quick Workspace Search',
     'search.subtitle': 'Search across messages, documents, Kanban tasks, meetings, people, and Android conference panels.',
     'search.inputLabel': 'Search query',
@@ -402,6 +525,8 @@ const I18N = {
     'topbar.notifyOn': '通知已开',
     'topbar.notifyOff': '桌面通知',
     'topbar.notifyTooltip': '切换后台消息与 L2 签批的浏览器桌面通知',
+    'topbar.totpBtn': '两步验证',
+    'topbar.totpActive': '两步验证 ✓',
     'status.connecting': '连接中...',
     'status.demoMode': '演示模式',
     'status.persistentMode': '持久化模式',
@@ -454,6 +579,9 @@ const I18N = {
     'messenger.repliesLabel': '条回复',
     'messenger.replyAction': '回复',
     'messenger.typing': '正在输入...',
+    'messenger.loadOlder': '加载更早消息',
+    'messenger.loadingOlder': '正在加载更早消息...',
+    'messenger.uploadTooLarge': '附件大小超过 64 MiB 流式上传上限。',
     'docs.title': '协同文档与知识库',
     'docs.subtitle': '双态 Workgraph 文档，支持原子块级补丁、历史版本快照、文档评论与双向实体反向链接。',
     'docs.reload': '重载文档',
@@ -577,6 +705,7 @@ const I18N = {
     'panels.title': '会议大屏与无线投屏',
     'panels.subtitle': '实时 Telepane 远控画面、触控与安卓按键控制、40 字节 TPVF 无线投屏、Cordon L0–L3 策略与 Weir APK OTA 校验。',
     'panels.refreshFleet': '刷新大屏列表',
+    'panels.provisionBtn': '配网大屏 (JSON / ADB)',
     'panels.fleet': '大屏设备池',
     'panels.noPanelSelected': '未选择大屏',
     'panels.castCode': '投屏码',
@@ -626,6 +755,11 @@ const I18N = {
     'copilot.inputPlaceholder': '试试 /summary、/task ...、/diagnose panel-room-301、/restart panel-room-301 或自然语言中文指令...',
     'copilot.sendBtn': '发送指令',
     'copilot.welcome': 'Workdeck AI 助手已就绪。每条指令都受 Cordon L0–L3 安全策略约束并写入 SHA-256 审计链，点击上方快捷指令即可体验！',
+    'copilot.engineDeterministic': '确定性本地引擎',
+    'copilot.engineLlmPrefix': 'LLM + Cordon 护栏',
+    'copilot.pillLlm': 'LLM 大模型',
+    'copilot.pillDeterministic': '本地确定性',
+    'copilot.pillFallback': '降级 · 本地确定性',
     'mcp.heading': '外部 MCP 网关',
     'mcp.desc': '支持外部 AI Agent 通过认证 HTTP JSON-RPC 2.0 接入 Workdeck 能力。',
     'mcp.endpointLabel': '接口地址',
@@ -694,6 +828,118 @@ const I18N = {
     'auth.orgName': '组织名称',
     'auth.ownerEmail': '所有者邮箱',
     'auth.setupBtn': '完成组织初始化',
+    'auth.totpCode': '两步验证码或恢复码',
+    'auth.totpPlaceholder': '输入 6 位动态验证码或恢复码',
+    'auth.totpPrompt': '该账号已开启两步验证，请输入 6 位动态验证码或一次性恢复码。',
+    'auth.orSso': '或',
+    'auth.ssoBtn': '使用企业 SSO 登录',
+    'totp.badge': '账号安全 · 两步验证',
+    'totp.title': '两步验证 (TOTP 2FA)',
+    'totp.subtitle': '使用 RFC 6238 动态口令与一次性恢复码增强 Workdeck 账号安全防护。',
+    'totp.setupIntro': '生成绑定密钥并添加到身份验证器 App，随后输入 6 位验证码即可启用。',
+    'totp.startSetupBtn': '生成 TOTP 密钥',
+    'totp.secretLabel': 'Base32 绑定密钥',
+    'totp.uriLabel': '验证器 URI (otpauth://)',
+    'totp.verifyCodeLabel': '输入验证器中的 6 位动态码',
+    'totp.enableBtn': '启用两步验证',
+    'totp.recoveryTitle': '请妥善保存 8 个一次性恢复码',
+    'totp.copyAllBtn': '复制全部',
+    'totp.recoveryWarning': '恢复码仅显示这一次，请立即保存到安全密码管理器中。',
+    'totp.activeDesc': '您的账号已启用 TOTP 两步验证。如需关闭，请输入当前 6 位动态码或未使用过的恢复码。',
+    'totp.disableCodeLabel': '当前动态码或恢复码',
+    'totp.disableBtn': '关闭两步验证',
+    'totp.statusActive': '已启用',
+    'totp.statusDisabled': '未启用',
+    'enterprise.title': '企业集成与运维控制台',
+    'enterprise.subtitle': '配置可插拔 OpenAI 兼容 LLM 助手、飞书/钉钉/Workdeck 机器人 Webhook、OIDC 单点登录与 WAL 存储维护。',
+    'enterprise.refresh': '同步运维配置',
+    'llm.heading': '可插拔 LLM AI 助手',
+    'llm.desc': '接入云端或本地 Ollama/vLLM 的 OpenAI 兼容模型，全部工具调用仍受 Cordon L0–L3 护栏约束。',
+    'llm.enabled': '启用 LLM Copilot 对话与工具调用',
+    'llm.providerName': '提供商名称',
+    'llm.model': '模型名称',
+    'llm.baseUrl': 'OpenAI 兼容接口地址',
+    'llm.apiKey': 'API 密钥（仅写入）',
+    'llm.apiKeyPlaceholder': '留空则保留现有密钥，本地 Ollama 可不填',
+    'llm.apiKeyConfiguredPlaceholder': '服务端已配置密钥（留空则保持不变）',
+    'llm.clearApiKey': '保存时清除已存储的 API 密钥',
+    'llm.temperature': '采样温度 (0.0–2.0)',
+    'llm.maxTokens': '最大输出 Token',
+    'llm.testBtn': '测试连通性',
+    'llm.saveBtn': '保存 LLM 配置',
+    'llm.keyConfigured': '已配置密钥',
+    'llm.keyNotSet': '未配置密钥',
+    'webhooks.heading': '飞书 / 钉钉 / Workdeck Webhook 机器人',
+    'webhooks.desc': '创建群组入站机器人（原生兼容飞书、钉钉、Workdeck JSON）与 HMAC-SHA256 签名出站事件订阅。',
+    'webhooks.incomingTitle': '入站群机器人',
+    'webhooks.botName': '机器人名称',
+    'webhooks.targetChannel': '推送频道',
+    'webhooks.requireHmac': '启用 HMAC-SHA256 签名校验',
+    'webhooks.createInBtn': '创建入站机器人',
+    'webhooks.oneTimeUrl': '一次性调用地址（仅显示一次）',
+    'webhooks.oneTimeSecret': 'HMAC-SHA256 签名密钥（仅显示一次）',
+    'webhooks.curlSnippet': '飞书 / 钉钉 / Workdeck cURL 调用示例',
+    'webhooks.outgoingTitle': '出站签名事件 Webhook',
+    'webhooks.subName': '订阅名称',
+    'webhooks.destUrl': '目标 HTTPS 接收地址',
+    'webhooks.eventsCsv': '订阅事件（逗号分隔）',
+    'webhooks.eventsHint': '支持事件：message.posted, task.created, task.updated, approval.submitted, approval.decided, calendar.event_created, consent.resolved 或 *。',
+    'webhooks.createOutBtn': '创建出站订阅',
+    'webhooks.outSecretTitle': '出站 HMAC-SHA256 签名密钥（仅显示一次）',
+    'webhooks.revokeBtn': '吊销',
+    'webhooks.testPingBtn': '发送测试',
+    'webhooks.emptyIn': '暂未配置入站 Webhook 机器人。',
+    'webhooks.emptyOut': '暂未配置出站事件 Webhook。',
+    'sso.heading': '企业 OIDC 单点登录 (SSO)',
+    'sso.desc': '基于 OIDC 授权码 + PKCE (S256) 实现企业统一认证，支持 IdP 分组自动映射管理员角色。',
+    'sso.enabled': '启用企业 OIDC 单点登录',
+    'sso.displayName': '登录按钮名称',
+    'sso.clientId': 'OAuth 2.0 Client ID',
+    'sso.issuerUrl': 'Issuer URL',
+    'sso.authEndpoint': '授权端点 (Authorization)',
+    'sso.tokenEndpoint': '令牌端点 (Token)',
+    'sso.userinfoEndpoint': '用户信息端点 (UserInfo)',
+    'sso.clientSecret': 'Client Secret（仅写入）',
+    'sso.clientSecretPlaceholder': '留空保留现有密钥，纯 PKCE 公开客户端可不填',
+    'sso.clientSecretConfiguredPlaceholder': '服务端已配置密钥（留空则保持不变）',
+    'sso.clearSecret': '保存时清除已存储的 Client Secret',
+    'sso.defaultRole': '默认自动分配角色',
+    'sso.adminGroups': '管理员分组 (逗号分隔)',
+    'sso.autoProvision': '首次 SSO 登录时自动创建目录成员',
+    'sso.saveBtn': '保存 SSO 配置',
+    'sso.secretConfigured': '已配置密钥',
+    'sso.secretNotSet': '未配置密钥',
+    'storage.heading': '存储维护与校验备份恢复',
+    'storage.desc': '查看快照与 WAL 日志体积、一键压缩 WAL 日志，或恢复经 SHA-256 校验的工作区 JSON 备份。',
+    'storage.modeLabel': '持久化模式',
+    'storage.snapshotLabel': '快照文件大小',
+    'storage.journalBytesLabel': 'WAL 日志大小',
+    'storage.journalEntriesLabel': 'WAL 日志条数',
+    'storage.compactBtn': '压缩 WAL 日志',
+    'storage.restoreBtn': '恢复校验备份 (.json)',
+    'storage.modePersistent': '磁盘持久化 (快照 + WAL)',
+    'storage.modeInMemory': '内存 / 演示模式',
+    'restore.badge': '高危管理员操作',
+    'restore.title': '确认恢复校验工作区备份？',
+    'restore.summary': '此操作将使用该经 SHA-256 校验的 JSON 快照完整替换当前实时工作区数据，并通知所有在线成员同步刷新。',
+    'restore.fileLabel': '备份文件',
+    'restore.exportedAtLabel': '导出时间',
+    'restore.shaLabel': 'SHA-256 校验摘要',
+    'restore.sizeLabel': '快照大小',
+    'restore.confirmBtn': '确认恢复工作区',
+    'provision.badge': '安卓 MDM · 会议屏配网',
+    'provision.title': '生成会议大屏配网包 (JSON / ADB)',
+    'provision.subtitle': '生成含 OTA 信任锚点的 workdeck-panel-provision-v1 JSON 配置包与 Device Owner ADB 引导命令。',
+    'provision.panelId': '大屏设备 ID',
+    'provision.roomName': '会议室名称',
+    'provision.serverUrl': '服务端地址',
+    'provision.otaChannel': 'OTA 通道',
+    'provision.allowLocalWs': '允许本地开发 ws://（仅限回环或局域网开发环境）',
+    'provision.generateBtn': '生成配网包',
+    'provision.jsonLabel': 'workdeck-panel-provision-v1 JSON 配置',
+    'provision.copyJsonBtn': '复制 JSON',
+    'provision.adbLabel': 'Device Owner ADB 引导命令',
+    'provision.copyAdbBtn': '复制 ADB 命令',
     'search.title': '全局双语快速搜索',
     'search.subtitle': '一键检索消息、文档、任务看板、会议日程、组织成员与安卓会议大屏。',
     'search.inputLabel': '搜索关键词',
@@ -946,16 +1192,8 @@ function renderFormattedText(container, text) {
   return container;
 }
 
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  const parts = [];
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    parts.push(String.fromCharCode.apply(null, slice));
-  }
-  return window.btoa(parts.join(''));
-}
+const MAX_STREAM_UPLOAD_BYTES = 64 * 1024 * 1024;
+const MESSAGE_PAGE_LIMIT = 50;
 
 function formatBytes(size) {
   const n = Number(size) || 0;
@@ -982,13 +1220,29 @@ const state = {
     authenticated: false,
     user: null,
     demo_users: [],
+    oidc_enabled: false,
+    oidc_display_name: 'Enterprise SSO',
   },
   summary: null,
 
-  // Directory & Org
+  // Directory, Org & Enterprise Ops
   departments: [],
   members: [],
   invites: [],
+  adminLlm: null,
+  incomingWebhooks: [],
+  outgoingWebhooks: [],
+  webhookDeliveries: [],
+  lastCreatedIncomingWebhook: null,
+  lastCreatedOutgoingWebhook: null,
+  adminSso: null,
+  adminStorage: null,
+  pendingRestoreBundle: null,
+  pendingRestoreFilename: '',
+
+  // TOTP 2FA Account Security
+  totpSetup: null,
+  totpRecoveryCodes: [],
 
   // Realtime Presence (/ws/workspace)
   workspaceWs: null,
@@ -1004,6 +1258,9 @@ const state = {
   channels: [],
   selectedChannelKey: 'general',
   messages: [],
+  messagesNextCursor: null,
+  loadingOlderMessages: false,
+  channelMessageCounts: new Map(),
   pendingAttachments: [],
   activeThreadRootId: null,
   threadReplies: [],
@@ -1079,8 +1336,10 @@ const state = {
   offscreenCanvas: null,
   offscreenCtx: null,
   otaDemoLoaded: false,
+  lastProvisionResult: null,
 
   // Copilot, SOPs & Audit
+  copilotStatus: { llm_enabled: false, provider_name: '', model: '' },
   copilotHistory: [],
   sops: [],
   sopPending: [],
@@ -1143,6 +1402,8 @@ function applyI18n() {
   renderSopsView();
   renderAuditTable();
   renderDirectoryView();
+  renderAuthOidcButton();
+  renderTotpDialog();
 }
 
 function initLanguageToggle() {
@@ -1248,6 +1509,11 @@ function currentUser() {
 function isAdminOrOwner() {
   const u = currentUser();
   return Boolean(u && (u.role === 'owner' || u.role === 'admin'));
+}
+
+function isOperatorOrAdmin() {
+  const u = currentUser();
+  return Boolean(u && (u.role === 'owner' || u.role === 'admin' || u.role === 'operator'));
 }
 
 function resolveUserName(idOrEmail) {
@@ -1854,13 +2120,24 @@ function renderHeaderAndRail() {
   const onlineCount = state.onlineUsers.length;
   byId('online-users-text').textContent = `${onlineCount} ${t('status.onlineSuffix')}`;
 
-  // User card in rail + auth button
+  // User card in rail + auth button + 2FA button + panel provisioning button
   const u = currentUser();
+  const totpBtn = byId('totp-open-btn');
+  const totpLabel = byId('totp-open-label');
+  const provisionBtn = byId('panel-provision-btn');
   if (u) {
     byId('rail-user-avatar').textContent = userInitials(u.display_name || u.email);
     byId('rail-user-name').textContent = u.display_name || u.email;
     byId('rail-user-role').textContent = `${u.role} · ${u.email}`;
     byId('auth-account-btn').textContent = t('topbar.signOut');
+    if (totpBtn && totpLabel) {
+      totpBtn.hidden = false;
+      totpBtn.classList.toggle('is-active', Boolean(u.totp_enabled));
+      totpLabel.textContent = u.totp_enabled ? t('topbar.totpActive') : t('topbar.totpBtn');
+    }
+    if (provisionBtn) {
+      provisionBtn.hidden = !isOperatorOrAdmin();
+    }
     const presenterInput = byId('cast-presenter-name');
     if (presenterInput && !presenterInput.dataset.userEdited) {
       presenterInput.value = `${u.display_name || u.email} (Workdeck)`;
@@ -1870,6 +2147,8 @@ function renderHeaderAndRail() {
     byId('rail-user-name').textContent = state.lang === 'zh' ? '未登录' : 'Signed Out';
     byId('rail-user-role').textContent = '—';
     byId('auth-account-btn').textContent = t('topbar.signIn');
+    if (totpBtn) totpBtn.hidden = true;
+    if (provisionBtn) provisionBtn.hidden = true;
   }
 
   // Demo Persona Switcher
@@ -1951,6 +2230,26 @@ function renderHeaderAndRail() {
 // Authentication & Demo Persona Switcher (#auth-dialog)
 // ============================================================================
 
+function renderAuthOidcButton() {
+  const wrap = byId('auth-oidc-wrap');
+  const btn = byId('auth-oidc-btn');
+  if (!wrap || !btn) return;
+  const enabled = Boolean(state.auth.oidc_enabled);
+  wrap.hidden = !enabled;
+  if (enabled) {
+    const provider = (state.auth.oidc_display_name || 'SSO').trim();
+    btn.textContent =
+      state.lang === 'zh' ? `使用 ${provider} 单点登录` : `Sign in with ${provider}`;
+  }
+}
+
+function resetAuthLoginTotpField() {
+  const wrap = byId('auth-login-totp-wrap');
+  const input = byId('auth-login-totp');
+  if (wrap) wrap.hidden = true;
+  if (input) input.value = '';
+}
+
 function selectAuthTab(tab) {
   for (const btn of document.querySelectorAll('[data-auth-tab]')) {
     btn.setAttribute('aria-pressed', btn.dataset.authTab === tab ? 'true' : 'false');
@@ -1959,6 +2258,8 @@ function selectAuthTab(tab) {
   byId('auth-register-form').hidden = tab !== 'register';
   byId('auth-setup-form').hidden = tab !== 'setup';
   setBanner('auth-error-banner', '');
+  if (tab !== 'login') resetAuthLoginTotpField();
+  renderAuthOidcButton();
 
   const focusMap = {
     login: 'auth-login-email',
@@ -1979,6 +2280,8 @@ function openAuthDialog(preferredTab = null) {
   }
   const tab = preferredTab || (!state.auth.initialized ? 'setup' : 'login');
 
+  resetAuthLoginTotpField();
+  renderAuthOidcButton();
   dialog.returnValue = '';
   if (!dialog.open) {
     dialog.showModal();
@@ -1996,8 +2299,11 @@ async function loadAuthStatus() {
       authenticated: Boolean(data.authenticated),
       user: data.user || null,
       demo_users: Array.isArray(data.demo_users) ? data.demo_users : [],
+      oidc_enabled: Boolean(data.oidc_enabled),
+      oidc_display_name: data.oidc_display_name || 'Enterprise SSO',
     };
     renderHeaderAndRail();
+    renderAuthOidcButton();
     return state.auth;
   } catch {
     const modePill = byId('server-mode-pill');
@@ -2015,6 +2321,7 @@ function initAuthHandlers() {
 
   dialog.addEventListener('close', () => {
     dialog.returnValue = '';
+    resetAuthLoginTotpField();
     flushDeferredToasts();
   });
 
@@ -2030,19 +2337,33 @@ function initAuthHandlers() {
   byId('auth-login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     setBanner('auth-error-banner', '');
+    const totpWrap = byId('auth-login-totp-wrap');
+    const totpInput = byId('auth-login-totp');
+    const totpCode = totpInput ? totpInput.value.trim() : '';
+    const payload = {
+      email: byId('auth-login-email').value.trim(),
+      password: byId('auth-login-password').value,
+    };
+    if (totpCode) {
+      payload.totp_code = totpCode;
+    }
     try {
       await apiRequest('/api/auth/login', {
         method: 'POST',
-        body: {
-          email: byId('auth-login-email').value.trim(),
-          password: byId('auth-login-password').value,
-        },
+        body: payload,
       });
       byId('auth-login-password').value = '';
+      resetAuthLoginTotpField();
       dialog.close('authenticated');
       await onAuthenticatedRefresh();
       showToast(state.lang === 'zh' ? '登录成功' : 'Signed in successfully.', 'ok');
     } catch (err) {
+      if (err.status === 401 && err.data && err.data.totp_required) {
+        if (totpWrap) totpWrap.hidden = false;
+        setBanner('auth-error-banner', t('auth.totpPrompt'), 'warn');
+        if (totpInput) totpInput.focus();
+        return;
+      }
       setBanner('auth-error-banner', err.message, 'danger');
     }
   });
@@ -2131,6 +2452,180 @@ function initAuthHandlers() {
       }
     } catch (err) {
       showToast(`Logout error: ${err.message}`, 'danger');
+    }
+  });
+}
+
+// ============================================================================
+// TOTP Two-Factor Authentication Dialog (#totp-dialog)
+// ============================================================================
+
+function renderTotpDialog() {
+  const u = currentUser();
+  const enabled = Boolean(u && u.totp_enabled);
+  const statusPill = byId('totp-status-pill');
+  const setupPane = byId('totp-setup-pane');
+  const disablePane = byId('totp-disable-pane');
+  const setupDetails = byId('totp-setup-details');
+  const recoveryPane = byId('totp-recovery-pane');
+  const recoveryList = byId('totp-recovery-codes-list');
+  const startBtn = byId('totp-start-setup-btn');
+  if (!statusPill || !setupPane || !disablePane) return;
+
+  statusPill.className = `status-pill ${enabled ? 'status-ok' : 'status-neutral'}`;
+  statusPill.textContent = enabled ? t('totp.statusActive') : t('totp.statusDisabled');
+
+  const showingRecovery = state.totpRecoveryCodes.length > 0;
+  if (showingRecovery) {
+    setupPane.hidden = false;
+    disablePane.hidden = true;
+    if (startBtn) startBtn.hidden = true;
+    if (setupDetails) setupDetails.hidden = true;
+    if (recoveryPane) recoveryPane.hidden = false;
+    if (recoveryList) {
+      recoveryList.replaceChildren(
+        ...state.totpRecoveryCodes.map((code) =>
+          el('span', { className: 'recovery-code-pill', text: code }),
+        ),
+      );
+    }
+    return;
+  }
+
+  if (recoveryPane) recoveryPane.hidden = true;
+  if (enabled) {
+    setupPane.hidden = true;
+    disablePane.hidden = false;
+  } else {
+    setupPane.hidden = false;
+    disablePane.hidden = true;
+    if (startBtn) startBtn.hidden = false;
+    if (setupDetails) {
+      setupDetails.hidden = !state.totpSetup;
+      if (state.totpSetup) {
+        byId('totp-secret-b32').textContent = state.totpSetup.secret_b32 || '';
+        byId('totp-otpauth-uri').textContent = state.totpSetup.otpauth_uri || '';
+      }
+    }
+  }
+}
+
+function openTotpDialog() {
+  const dialog = byId('totp-dialog');
+  if (!dialog) return;
+  state.totpSetup = null;
+  state.totpRecoveryCodes = [];
+  setBanner('totp-banner', '');
+  byId('totp-enable-code').value = '';
+  byId('totp-disable-code').value = '';
+  renderTotpDialog();
+  dialog.returnValue = '';
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+function initTotpHandlers() {
+  const dialog = byId('totp-dialog');
+  if (!dialog) return;
+
+  byId('totp-open-btn').addEventListener('click', openTotpDialog);
+
+  dialog.addEventListener('close', () => {
+    dialog.returnValue = '';
+    state.totpSetup = null;
+    state.totpRecoveryCodes = [];
+    byId('totp-secret-b32').textContent = '';
+    byId('totp-otpauth-uri').textContent = '';
+    byId('totp-recovery-codes-list').replaceChildren();
+    byId('totp-enable-code').value = '';
+    byId('totp-disable-code').value = '';
+    setBanner('totp-banner', '');
+    flushDeferredToasts();
+  });
+
+  byId('totp-start-setup-btn').addEventListener('click', async () => {
+    setBanner('totp-banner', '');
+    try {
+      const res = await apiRequest('/api/auth/totp/setup', { method: 'POST' });
+      state.totpSetup = {
+        secret_b32: res.secret_b32 || '',
+        otpauth_uri: res.otpauth_uri || '',
+      };
+      renderTotpDialog();
+      byId('totp-enable-code').focus();
+    } catch (err) {
+      setBanner('totp-banner', err.message, 'danger');
+    }
+  });
+
+  byId('totp-copy-secret-btn').addEventListener('click', () => {
+    if (state.totpSetup && state.totpSetup.secret_b32) {
+      copyText(state.totpSetup.secret_b32, t('totp.secretLabel'));
+    }
+  });
+
+  byId('totp-copy-uri-btn').addEventListener('click', () => {
+    if (state.totpSetup && state.totpSetup.otpauth_uri) {
+      copyText(state.totpSetup.otpauth_uri, t('totp.uriLabel'));
+    }
+  });
+
+  byId('totp-copy-recovery-btn').addEventListener('click', () => {
+    if (state.totpRecoveryCodes.length > 0) {
+      copyText(state.totpRecoveryCodes.join('\n'), t('totp.recoveryTitle'));
+    }
+  });
+
+  byId('totp-enable-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('totp-banner', '');
+    const code = byId('totp-enable-code').value.trim();
+    if (!code) return;
+    try {
+      const res = await apiRequest('/api/auth/totp/enable', {
+        method: 'POST',
+        body: { code },
+      });
+      state.totpSetup = null;
+      state.totpRecoveryCodes = Array.isArray(res.recovery_codes) ? res.recovery_codes : [];
+      byId('totp-enable-code').value = '';
+      await loadAuthStatus();
+      renderTotpDialog();
+      setBanner(
+        'totp-banner',
+        state.lang === 'zh'
+          ? '✓ 两步验证已启用，请立即备份下方 8 个一次性恢复码。'
+          : '✓ Two-factor authentication enabled. Save your 8 one-time recovery codes below.',
+        'ok',
+      );
+    } catch (err) {
+      setBanner('totp-banner', err.message, 'danger');
+    }
+  });
+
+  byId('totp-disable-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('totp-banner', '');
+    const code = byId('totp-disable-code').value.trim();
+    if (!code) return;
+    try {
+      await apiRequest('/api/auth/totp/disable', {
+        method: 'POST',
+        body: { code },
+      });
+      byId('totp-disable-code').value = '';
+      state.totpSetup = null;
+      state.totpRecoveryCodes = [];
+      await loadAuthStatus();
+      renderTotpDialog();
+      setBanner(
+        'totp-banner',
+        state.lang === 'zh' ? '✓ 已关闭账号两步验证。' : '✓ Two-factor authentication disabled.',
+        'info',
+      );
+    } catch (err) {
+      setBanner('totp-banner', err.message, 'danger');
     }
   });
 }
@@ -2310,11 +2805,20 @@ function handleWorkspaceRealtimeEvent(ev) {
       loadChannels();
       break;
     case 'message_created': {
-      loadMessages();
+      const msg = ev.message || {};
+      const evCh = normalizeChannelSlug(ev.channel || msg.channel || '');
+      if (!evCh || evCh === state.selectedChannelKey) {
+        loadMessages();
+      } else {
+        const prev = state.channelMessageCounts.get(evCh);
+        if (typeof prev === 'number') {
+          state.channelMessageCounts.set(evCh, prev + 1);
+          renderMessengerView();
+        }
+      }
       if (state.activeThreadRootId) {
         loadThreadReplies(state.activeThreadRootId);
       }
-      const msg = ev.message || {};
       const me = currentUser();
       const fromSelf = Boolean(me && (msg.author_id === me.id || msg.author === me.email));
       if (!fromSelf && msg.body) {
@@ -2328,23 +2832,42 @@ function handleWorkspaceRealtimeEvent(ev) {
           `workdeck-msg-${msg.id || Date.now()}`,
           () => {
             state.selectedChannelKey = normalizeChannelSlug(channelName);
+            state.messagesNextCursor = null;
             switchView('messenger');
-            loadMessages();
+            loadMessages({ reset: true });
           },
         );
       }
       break;
     }
     case 'message_updated':
-    case 'reaction_updated':
-      loadMessages();
+    case 'reaction_updated': {
+      const evCh = normalizeChannelSlug(ev.channel || (ev.message && ev.message.channel) || '');
+      if (!evCh || evCh === state.selectedChannelKey) {
+        loadMessages();
+      }
       if (state.activeThreadRootId) {
         loadThreadReplies(state.activeThreadRootId);
       }
       break;
+    }
     case 'doc_updated':
-      loadDocs();
+      handleDocUpdatedEvent(ev);
       break;
+    case 'workspace_restored': {
+      const actor = resolveUserName(ev.restored_by);
+      showToast(
+        state.lang === 'zh'
+          ? `工作区备份已由 ${actor} 恢复，正在同步最新状态...`
+          : `Workspace snapshot restored by ${actor}. Syncing latest state...`,
+        'warn',
+      );
+      state.messagesNextCursor = null;
+      state.activeThreadRootId = null;
+      byId('thread-drawer').hidden = true;
+      onAuthenticatedRefresh();
+      break;
+    }
     case 'task_updated':
       loadTasks();
       break;
@@ -2427,9 +2950,10 @@ function jumpToSearchHit(hit) {
       const match = /^\/channels\/([^#]+)/.exec(hit.uri || '');
       if (match) {
         state.selectedChannelKey = normalizeChannelSlug(match[1]);
+        state.messagesNextCursor = null;
       }
       switchView('messenger');
-      loadMessages();
+      loadMessages({ reset: true });
       break;
     }
     case 'document':
@@ -2661,26 +3185,98 @@ async function loadChannels() {
   try {
     const data = await apiRequest('/api/channels');
     state.channels = extractList(data, ['channels', 'items']);
+    let changedChannel = false;
     if (
       state.channels.length > 0 &&
       !state.channels.some((c) => normalizeChannelSlug(c.id) === state.selectedChannelKey)
     ) {
       state.selectedChannelKey = normalizeChannelSlug(state.channels[0].id);
+      state.messagesNextCursor = null;
+      changedChannel = true;
     }
     renderMessengerView();
+    renderWebhookChannelSelect();
+    if (changedChannel) {
+      await loadMessages({ reset: true });
+    }
   } catch (err) {
     showToast(`Failed to load channels: ${err.message}`, 'danger');
   }
 }
 
-async function loadMessages() {
+async function loadMessages({ reset = false } = {}) {
+  const reqChannel = state.selectedChannelKey || 'general';
+  const activeCh = getActiveChannelObj();
+  const wireCh = activeCh ? activeCh.id : reqChannel;
   try {
-    const data = await apiRequest('/api/messages?top_level_only=true');
-    state.messages = extractList(data, ['messages', 'items']);
+    const data = await apiRequest(
+      `/api/messages?channel=${encodeURIComponent(wireCh)}&top_level_only=true&limit=${MESSAGE_PAGE_LIMIT}`,
+    );
+    if (state.selectedChannelKey !== reqChannel) return;
+    const latest = extractList(data, ['messages', 'items']);
+    const nextCursor = data && data.next_cursor ? String(data.next_cursor) : null;
+
+    if (reset || state.messages.length <= MESSAGE_PAGE_LIMIT) {
+      state.messages = latest;
+      state.messagesNextCursor = nextCursor;
+    } else {
+      const latestIds = new Set(latest.map((m) => m.id));
+      const preservedOlder = state.messages.filter(
+        (m) => normalizeChannelSlug(m.channel) === reqChannel && !latestIds.has(m.id),
+      );
+      state.messages = [...preservedOlder, ...latest];
+      if (!state.messagesNextCursor && nextCursor && preservedOlder.length === 0) {
+        state.messagesNextCursor = nextCursor;
+      }
+    }
+    state.channelMessageCounts.set(reqChannel, state.messages.length);
     renderMessengerView();
     renderHeaderAndRail();
   } catch (err) {
     showToast(`Failed to load messages: ${err.message}`, 'danger');
+  }
+}
+
+async function loadOlderMessages() {
+  if (!state.messagesNextCursor || state.loadingOlderMessages) return;
+  const reqChannel = state.selectedChannelKey || 'general';
+  const activeCh = getActiveChannelObj();
+  const wireCh = activeCh ? activeCh.id : reqChannel;
+  const cursor = state.messagesNextCursor;
+  const btn = byId('load-older-messages-btn');
+  const stream = byId('messenger-stream');
+  const prevScrollHeight = stream ? stream.scrollHeight : 0;
+  const prevScrollTop = stream ? stream.scrollTop : 0;
+
+  state.loadingOlderMessages = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = t('messenger.loadingOlder');
+  }
+  try {
+    const data = await apiRequest(
+      `/api/messages?channel=${encodeURIComponent(wireCh)}&top_level_only=true&before=${encodeURIComponent(cursor)}&limit=${MESSAGE_PAGE_LIMIT}`,
+    );
+    if (state.selectedChannelKey !== reqChannel) return;
+    const older = extractList(data, ['messages', 'items']);
+    const existingIds = new Set(state.messages.map((m) => m.id));
+    const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
+    state.messages = [...uniqueOlder, ...state.messages];
+    state.messagesNextCursor = data && data.next_cursor ? String(data.next_cursor) : null;
+    state.channelMessageCounts.set(reqChannel, state.messages.length);
+    renderMessengerView();
+    renderHeaderAndRail();
+    if (stream) {
+      stream.scrollTop = Math.max(0, stream.scrollHeight - prevScrollHeight + prevScrollTop);
+    }
+  } catch (err) {
+    showToast(`Failed to load older messages: ${err.message}`, 'danger');
+  } finally {
+    state.loadingOlderMessages = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = t('messenger.loadOlder');
+    }
   }
 }
 
@@ -3073,7 +3669,16 @@ function renderMessengerView() {
 
   const renderChannelRow = (ch) => {
     const slug = normalizeChannelSlug(ch.id);
-    const count = state.messages.filter((m) => normalizeChannelSlug(m.channel) === slug).length;
+    const isSelected = state.selectedChannelKey === slug;
+    const knownCount = isSelected
+      ? state.messages.filter((m) => normalizeChannelSlug(m.channel) === slug).length
+      : state.channelMessageCounts.get(slug);
+    const badgeText =
+      knownCount === undefined
+        ? null
+        : isSelected && state.messagesNextCursor
+          ? `${knownCount}+`
+          : String(knownCount);
     return el(
       'li',
       null,
@@ -3082,17 +3687,21 @@ function renderMessengerView() {
         {
           type: 'button',
           className: 'channel-btn',
-          'aria-current': state.selectedChannelKey === slug ? 'true' : 'false',
+          'aria-current': isSelected ? 'true' : 'false',
           onClick: () => {
+            if (state.selectedChannelKey === slug) return;
             state.selectedChannelKey = slug;
             state.activeThreadRootId = null;
+            state.messagesNextCursor = null;
+            state.messages = [];
             byId('thread-drawer').hidden = true;
             byId('edit-channel-form').hidden = true;
             renderMessengerView();
+            loadMessages({ reset: true });
           },
         },
         el('span', { text: getChannelDisplayLabel(ch) }),
-        el('span', { className: 'badge-neutral tabular', text: String(count) }),
+        badgeText !== null ? el('span', { className: 'badge-neutral tabular', text: badgeText }) : null,
       ),
     );
   };
@@ -3139,6 +3748,16 @@ function renderMessengerView() {
     (m) => normalizeChannelSlug(m.channel) === state.selectedChannelKey,
   );
 
+  const olderBar = byId('load-older-messages-bar');
+  const olderBtn = byId('load-older-messages-btn');
+  if (olderBar && olderBtn) {
+    olderBar.hidden = !state.messagesNextCursor;
+    olderBtn.disabled = state.loadingOlderMessages;
+    olderBtn.textContent = state.loadingOlderMessages
+      ? t('messenger.loadingOlder')
+      : t('messenger.loadOlder');
+  }
+
   const stream = byId('messenger-stream');
   if (filtered.length === 0) {
     stream.replaceChildren(el('p', { className: 'muted-text', text: t('messenger.emptyChannel') }));
@@ -3160,9 +3779,11 @@ async function openDmWithUser(targetUserId) {
     await loadChannels();
     if (ch && ch.id) {
       state.selectedChannelKey = normalizeChannelSlug(ch.id);
+      state.messagesNextCursor = null;
     }
     switchView('messenger');
     renderMessengerView();
+    await loadMessages({ reset: true });
   } catch (err) {
     showToast(`Failed to open DM: ${err.message}`, 'danger');
   }
@@ -3170,8 +3791,10 @@ async function openDmWithUser(targetUserId) {
 
 function initMessengerHandlers() {
   byId('messenger-refresh-btn').addEventListener('click', () => {
-    Promise.all([loadChannels(), loadMessages()]);
+    Promise.all([loadChannels(), loadMessages({ reset: true })]);
   });
+
+  byId('load-older-messages-btn').addEventListener('click', loadOlderMessages);
 
   byId('toggle-new-channel-btn').addEventListener('click', () => {
     const f = byId('new-channel-form');
@@ -3199,7 +3822,9 @@ function initMessengerHandlers() {
       await loadChannels();
       if (res && res.channel && res.channel.id) {
         state.selectedChannelKey = normalizeChannelSlug(res.channel.id);
+        state.messagesNextCursor = null;
         renderMessengerView();
+        await loadMessages({ reset: true });
       }
       showToast(`Channel '${name}' created.`, 'ok');
     } catch (err) {
@@ -3226,18 +3851,46 @@ function initMessengerHandlers() {
     e.target.value = '';
     if (!file) return;
     const statusEl = byId('composer-status');
-    statusEl.textContent = state.lang === 'zh' ? '正在上传附件...' : 'Uploading attachment...';
+    if (file.size > MAX_STREAM_UPLOAD_BYTES) {
+      statusEl.textContent = '';
+      showToast(t('messenger.uploadTooLarge'), 'danger');
+      return;
+    }
+    statusEl.textContent =
+      state.lang === 'zh'
+        ? `正在流式上传 ${file.name} (${formatBytes(file.size)})...`
+        : `Streaming upload ${file.name} (${formatBytes(file.size)})...`;
     try {
-      const buf = await file.arrayBuffer();
-      const dataB64 = arrayBufferToBase64(buf);
-      const res = await apiRequest('/api/files', {
+      const resp = await fetch(`${window.location.origin}/api/files/stream`, {
         method: 'POST',
-        body: {
-          filename: file.name,
-          content_type: file.type || 'application/octet-stream',
-          data_b64: dataB64,
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'X-Workdeck-Filename': encodeURIComponent(file.name),
+          'Content-Type': file.type || 'application/octet-stream',
         },
+        body: file,
       });
+      const rawText = await resp.text();
+      let res = null;
+      if (rawText) {
+        try {
+          res = JSON.parse(rawText);
+        } catch {
+          res = { raw: rawText };
+        }
+      }
+      if (!resp.ok) {
+        if (resp.status === 401) {
+          state.auth.authenticated = false;
+          disconnectWorkspaceWebSocket(true);
+          openAuthDialog();
+        }
+        const msg =
+          (res && (res.error || res.message || res.detail)) ||
+          `HTTP ${resp.status} ${resp.statusText}`;
+        throw new Error(msg);
+      }
       if (res && res.file) {
         state.pendingAttachments.push({
           blob_id: res.file.blob_id,
@@ -3288,8 +3941,10 @@ function initMessengerHandlers() {
       await loadChannels();
       if (res && res.channel && res.channel.id) {
         state.selectedChannelKey = normalizeChannelSlug(res.channel.id);
+        state.messagesNextCursor = null;
       }
       renderMessengerView();
+      await loadMessages({ reset: true });
       showToast(t('messenger.channelUpdated'), 'ok');
     } catch (err) {
       showToast(`Update channel failed: ${err.message}`, 'danger');
@@ -3388,6 +4043,39 @@ function initMessengerHandlers() {
 // ============================================================================
 // VIEW 2: DOCS & WIKI (Spaces, Atomic Block Patches, History, Comments, Graph)
 // ============================================================================
+
+async function handleDocUpdatedEvent(ev) {
+  const docsView = byId('view-docs');
+  const activeEl = document.activeElement;
+  const activeInputInDocs = Boolean(
+    docsView &&
+      activeEl &&
+      docsView.contains(activeEl) &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT'),
+  );
+
+  // Comment-only update on the currently selected doc: refresh comments/history without touching doc blocks
+  if (ev && ev.action === 'comment_added' && ev.doc_id && ev.doc_id === state.selectedDocId) {
+    await loadSelectedDocDetails();
+    return;
+  }
+
+  await loadDocs();
+
+  if (ev && ev.doc_id && ev.doc_id === state.selectedDocId && ev.revision !== undefined) {
+    setBanner(
+      'doc-patch-banner',
+      state.lang === 'zh'
+        ? `↻ 已实时同步文档修订 rev ${ev.revision}。`
+        : `↻ Synced live document update (rev ${ev.revision}).`,
+      'info',
+    );
+  }
+
+  if (activeInputInDocs && activeEl && document.body.contains(activeEl) && document.activeElement !== activeEl) {
+    activeEl.focus({ preventScroll: true });
+  }
+}
 
 async function loadDocs() {
   try {
@@ -6741,13 +7429,159 @@ function initPanelsHandlers() {
     byId('ota-cert-pin').value = '0'.repeat(64);
     await runOtaVerification();
   });
+
+  initProvisionDialogHandlers();
+}
+
+// ============================================================================
+// Android Conference Panel Provisioning Bundle Generator (#provision-dialog)
+// ============================================================================
+
+function normalizeProvisionServerUrl(rawUrl, allowLocalWs) {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed.startsWith('https://')) {
+    return `wss://${trimmed.slice('https://'.length)}`;
+  }
+  if (trimmed.startsWith('http://')) {
+    return allowLocalWs || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(trimmed)
+      ? `ws://${trimmed.slice('http://'.length)}`
+      : `wss://${trimmed.slice('http://'.length)}`;
+  }
+  return trimmed;
+}
+
+function openProvisionDialog() {
+  const dialog = byId('provision-dialog');
+  if (!dialog) return;
+
+  const panel = getSelectedPanel();
+  byId('provision-panel-id').value = (panel && panel.panel_id) || 'panel-room-401';
+  byId('provision-room-name').value = (panel && panel.room_name) || 'Conference Room 401';
+  byId('provision-server-url').value = window.location.origin;
+  byId('provision-ota-channel').value = 'stable';
+  byId('provision-allow-local-ws').checked = window.location.protocol === 'http:';
+  setBanner('provision-error-banner', '');
+  byId('provision-result-wrap').hidden = true;
+  state.lastProvisionResult = null;
+
+  dialog.returnValue = '';
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+function initProvisionDialogHandlers() {
+  const dialog = byId('provision-dialog');
+  const openBtn = byId('panel-provision-btn');
+  if (!dialog || !openBtn) return;
+
+  openBtn.addEventListener('click', openProvisionDialog);
+
+  dialog.addEventListener('close', () => {
+    dialog.returnValue = '';
+    setBanner('provision-error-banner', '');
+    flushDeferredToasts();
+  });
+
+  byId('provision-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('provision-error-banner', '');
+
+    const panelId = byId('provision-panel-id').value.trim();
+    const roomName = byId('provision-room-name').value.trim();
+    const rawServerUrl = byId('provision-server-url').value.trim();
+    const otaChannel = byId('provision-ota-channel').value.trim() || 'stable';
+    const allowLocalWs = Boolean(byId('provision-allow-local-ws').checked);
+    const serverUrl = normalizeProvisionServerUrl(rawServerUrl, allowLocalWs);
+
+    try {
+      const res = await apiRequest('/api/panels/provisioning-bundle', {
+        method: 'POST',
+        body: {
+          panel_id: panelId,
+          room_name: roomName,
+          server_url: serverUrl || undefined,
+          ota_channel: otaChannel,
+        },
+      });
+      const baseBundle = (res && res.bundle) || {};
+      const ota = baseBundle.ota || {};
+      const fullBundle = {
+        ...baseBundle,
+        ota_public_key_hex: ota.verifying_key_hex || '',
+        pinned_cert_sha256: ota.pinned_signing_cert_sha256 || '',
+        allow_local_dev_ws: allowLocalWs,
+      };
+      const jsonText = JSON.stringify(fullBundle, null, 2);
+      const adbText = (res && res.adb_command) || '';
+
+      state.lastProvisionResult = { jsonText, adbText };
+      byId('provision-json-output').textContent = jsonText;
+      byId('provision-adb-output').textContent = adbText;
+      byId('provision-result-wrap').hidden = false;
+    } catch (err) {
+      setBanner('provision-error-banner', err.message, 'danger');
+    }
+  });
+
+  byId('provision-copy-json-btn').addEventListener('click', () => {
+    if (state.lastProvisionResult && state.lastProvisionResult.jsonText) {
+      copyText(state.lastProvisionResult.jsonText, t('provision.jsonLabel'));
+    }
+  });
+
+  byId('provision-copy-adb-btn').addEventListener('click', () => {
+    if (state.lastProvisionResult && state.lastProvisionResult.adbText) {
+      copyText(state.lastProvisionResult.adbText, t('provision.adbLabel'));
+    }
+  });
 }
 
 // ============================================================================
 // VIEW 7: AI COPILOT, MCP GATEWAY, LIVING SOPS & SHA-256 AUDIT CHAIN
 // ============================================================================
 
+async function loadCopilotStatus() {
+  try {
+    const data = await apiRequest('/api/copilot/status');
+    state.copilotStatus = {
+      llm_enabled: Boolean(data && data.llm_enabled),
+      provider_name: (data && data.provider_name) || '',
+      model: (data && data.model) || '',
+    };
+    renderCopilotEngineBadge();
+  } catch {
+    // Keep default deterministic engine display on error
+  }
+}
+
+function renderCopilotEngineBadge() {
+  const badge = byId('copilot-engine-badge');
+  if (!badge) return;
+  if (state.copilotStatus && state.copilotStatus.llm_enabled) {
+    const modelLabel = state.copilotStatus.model || state.copilotStatus.provider_name || 'LLM';
+    badge.className = 'status-pill status-ok';
+    badge.textContent = `${t('copilot.engineLlmPrefix')} · ${modelLabel}`;
+  } else {
+    badge.className = 'status-pill status-info';
+    badge.textContent = t('copilot.engineDeterministic');
+  }
+}
+
+function renderCopilotEnginePill(engine) {
+  if (!engine) return null;
+  if (engine === 'llm') {
+    return el('span', { className: 'status-pill status-ok', text: t('copilot.pillLlm') });
+  }
+  if (engine === 'deterministic_fallback') {
+    return el('span', { className: 'status-pill status-warn', text: t('copilot.pillFallback') });
+  }
+  return el('span', { className: 'badge-neutral mono', text: t('copilot.pillDeterministic') });
+}
+
 function renderCopilotView() {
+  renderCopilotEngineBadge();
   const endpointEl = byId('mcp-endpoint-url');
   if (endpointEl) {
     endpointEl.textContent = `POST ${window.location.origin}/api/mcp`;
@@ -6797,6 +7631,7 @@ function renderCopilotView() {
           el(
             'div',
             { className: 'btn-group' },
+            renderCopilotEnginePill(r.engine),
             r.action_invoked ? el('span', { className: 'badge-neutral mono', text: r.action_invoked }) : null,
             el('span', { className: `status-pill ${statusTone}`, text: r.status || 'info' }),
             r.audit_seq !== undefined && r.audit_seq !== null
@@ -7271,8 +8106,15 @@ async function loadDirectory() {
       } catch {
         state.invites = [];
       }
+      await loadEnterpriseAdminData();
     } else {
       state.invites = [];
+      state.adminLlm = null;
+      state.incomingWebhooks = [];
+      state.outgoingWebhooks = [];
+      state.webhookDeliveries = [];
+      state.adminSso = null;
+      state.adminStorage = null;
     }
 
     renderDirectoryView();
@@ -7286,11 +8128,297 @@ async function loadDirectory() {
   }
 }
 
+async function loadEnterpriseAdminData() {
+  if (!isAdminOrOwner()) return;
+  const [llmRes, whInRes, whOutRes, ssoRes, storageRes] = await Promise.allSettled([
+    apiRequest('/api/admin/llm'),
+    apiRequest('/api/webhooks/incoming'),
+    apiRequest('/api/webhooks/outgoing'),
+    apiRequest('/api/admin/sso'),
+    apiRequest('/api/admin/storage'),
+  ]);
+
+  if (llmRes.status === 'fulfilled') state.adminLlm = llmRes.value;
+  if (whInRes.status === 'fulfilled') {
+    state.incomingWebhooks = extractList(whInRes.value, ['webhooks', 'items']);
+  }
+  if (whOutRes.status === 'fulfilled') {
+    state.outgoingWebhooks = extractList(whOutRes.value, ['webhooks', 'items']);
+    state.webhookDeliveries = extractList(whOutRes.value, ['deliveries', 'items']);
+  }
+  if (ssoRes.status === 'fulfilled') state.adminSso = ssoRes.value;
+  if (storageRes.status === 'fulfilled') state.adminStorage = storageRes.value;
+  renderEnterpriseAdminSection(true);
+}
+
+function renderWebhookChannelSelect() {
+  const sel = byId('wh-in-channel');
+  if (!sel) return;
+  const prev = sel.value;
+  const eligible = state.channels.filter((c) => c.kind !== 'direct');
+  if (eligible.length === 0) {
+    sel.replaceChildren(el('option', { value: 'general', text: '# general' }));
+    return;
+  }
+  sel.replaceChildren(
+    ...eligible.map((ch) =>
+      el('option', {
+        value: ch.id,
+        selected: ch.id === prev,
+        text: getChannelDisplayLabel(ch),
+      }),
+    ),
+  );
+}
+
+function populateLlmFormFromState() {
+  const cfg = state.adminLlm;
+  if (!cfg) return;
+  byId('llm-enabled').checked = Boolean(cfg.enabled);
+  byId('llm-provider-name').value = cfg.provider_name || 'OpenAI-Compatible';
+  byId('llm-base-url').value = cfg.base_url || 'https://api.example.com/v1';
+  byId('llm-model').value = cfg.model || 'gpt-4o-mini';
+  byId('llm-temperature').value = String(cfg.temperature ?? 0.2);
+  byId('llm-max-tokens').value = String(cfg.max_tokens ?? 1024);
+  byId('llm-api-key').value = '';
+  byId('llm-clear-api-key').checked = false;
+}
+
+function populateSsoFormFromState() {
+  const cfg = state.adminSso;
+  if (!cfg) return;
+  byId('sso-enabled').checked = Boolean(cfg.enabled);
+  byId('sso-display-name').value = cfg.display_name || 'Enterprise SSO';
+  byId('sso-issuer-url').value = cfg.issuer_url || '';
+  byId('sso-auth-endpoint').value = cfg.authorization_endpoint || '';
+  byId('sso-token-endpoint').value = cfg.token_endpoint || '';
+  byId('sso-userinfo-endpoint').value = cfg.userinfo_endpoint || '';
+  byId('sso-client-id').value = cfg.client_id || '';
+  byId('sso-client-secret').value = '';
+  byId('sso-clear-secret').checked = false;
+  byId('sso-default-role').value = cfg.default_role || 'member';
+  byId('sso-admin-groups').value = Array.isArray(cfg.admin_groups) ? cfg.admin_groups.join(', ') : '';
+  byId('sso-auto-provision').checked = Boolean(cfg.auto_provision);
+}
+
+function renderEnterpriseAdminSection(syncFormInputs = false) {
+  const section = byId('admin-enterprise-section');
+  if (!section) return;
+  const admin = isAdminOrOwner();
+  section.hidden = !admin;
+  if (!admin) {
+    byId('wh-in-created-box').hidden = true;
+    byId('wh-in-created-url').textContent = '';
+    byId('wh-in-created-secret').textContent = '';
+    byId('wh-in-curl-snippet').textContent = '';
+    byId('wh-out-created-box').hidden = true;
+    byId('wh-out-created-secret').textContent = '';
+    state.lastCreatedIncomingWebhook = null;
+    state.lastCreatedOutgoingWebhook = null;
+    return;
+  }
+
+  // Card A: LLM
+  if (state.adminLlm) {
+    if (syncFormInputs) populateLlmFormFromState();
+    const hasKey = Boolean(state.adminLlm.has_api_key);
+    const keyBadge = byId('llm-key-badge');
+    keyBadge.className = hasKey ? 'status-pill status-ok' : 'badge-neutral';
+    keyBadge.textContent = hasKey ? t('llm.keyConfigured') : t('llm.keyNotSet');
+    byId('llm-api-key').setAttribute(
+      'placeholder',
+      hasKey ? t('llm.apiKeyConfiguredPlaceholder') : t('llm.apiKeyPlaceholder'),
+    );
+    byId('llm-clear-key-wrap').hidden = !hasKey;
+  }
+
+  // Card B: Webhooks
+  renderWebhookChannelSelect();
+
+  const whInList = byId('wh-in-list');
+  if (state.incomingWebhooks.length === 0) {
+    whInList.replaceChildren(el('p', { className: 'muted-text', text: t('webhooks.emptyIn') }));
+  } else {
+    whInList.replaceChildren(
+      ...state.incomingWebhooks.map((wh) =>
+        el(
+          'div',
+          { className: 'webhook-item-card' },
+          el(
+            'div',
+            { className: 'webhook-item-top' },
+            el(
+              'div',
+              { className: 'title-row' },
+              el('strong', { text: wh.name }),
+              el('span', { className: 'badge-neutral mono', text: `#${String(wh.channel_id || '').replace(/^#+/, '')}` }),
+              wh.has_signing_secret ? el('span', { className: 'status-pill status-ok', text: 'HMAC' }) : null,
+              el('span', {
+                className: 'badge-neutral tabular',
+                text:
+                  state.lang === 'zh'
+                    ? `${wh.delivery_count ?? 0} 次投递`
+                    : `${wh.delivery_count ?? 0} deliveries`,
+              }),
+            ),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-danger-outline btn-xs',
+              text: t('webhooks.revokeBtn'),
+              onClick: async () => {
+                try {
+                  await apiRequest(`/api/webhooks/incoming/${encodeURIComponent(wh.id)}`, {
+                    method: 'DELETE',
+                  });
+                  await loadEnterpriseAdminData();
+                  showToast(
+                    state.lang === 'zh' ? `已吊销入站机器人 ${wh.name}` : `Revoked incoming bot '${wh.name}'.`,
+                    'warn',
+                  );
+                } catch (err) {
+                  showToast(`Revoke failed: ${err.message}`, 'danger');
+                }
+              },
+            }),
+          ),
+          el('div', {
+            className: 'muted-text mono',
+            text: `${wh.id}${wh.last_triggered_at ? ` · last: ${formatTimestamp(wh.last_triggered_at)}` : ''}`,
+          }),
+        ),
+      ),
+    );
+  }
+
+  const whOutList = byId('wh-out-list');
+  if (state.outgoingWebhooks.length === 0) {
+    whOutList.replaceChildren(el('p', { className: 'muted-text', text: t('webhooks.emptyOut') }));
+  } else {
+    whOutList.replaceChildren(
+      ...state.outgoingWebhooks.map((wh) => {
+        const recentDeliveries = state.webhookDeliveries
+          .filter((d) => d.webhook_id === wh.id)
+          .slice(-5)
+          .reverse();
+        return el(
+          'div',
+          { className: 'webhook-item-card' },
+          el(
+            'div',
+            { className: 'webhook-item-top' },
+            el(
+              'div',
+              null,
+              el('strong', { text: wh.name }),
+              el('div', { className: 'muted-text mono', text: wh.url }),
+            ),
+            el(
+              'div',
+              { className: 'btn-group' },
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary btn-xs',
+                text: t('webhooks.testPingBtn'),
+                onClick: async () => {
+                  try {
+                    const res = await apiRequest(`/api/webhooks/outgoing/${encodeURIComponent(wh.id)}/test`, {
+                      method: 'POST',
+                    });
+                    const del = res && res.delivery;
+                    await loadEnterpriseAdminData();
+                    if (del && del.ok) {
+                      showToast(`Webhook ping OK (HTTP ${del.status_code ?? 200} · ${del.latency_ms} ms).`, 'ok');
+                    } else {
+                      showToast(
+                        `Webhook ping failed: ${(del && (del.error || `HTTP ${del.status_code}`)) || 'unknown error'}`,
+                        'warn',
+                      );
+                    }
+                  } catch (err) {
+                    showToast(`Test ping failed: ${err.message}`, 'danger');
+                  }
+                },
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-danger-outline btn-xs',
+                text: t('common.delete'),
+                onClick: async () => {
+                  try {
+                    await apiRequest(`/api/webhooks/outgoing/${encodeURIComponent(wh.id)}`, {
+                      method: 'DELETE',
+                    });
+                    await loadEnterpriseAdminData();
+                    showToast(
+                      state.lang === 'zh' ? `已删除出站订阅 ${wh.name}` : `Deleted outgoing webhook '${wh.name}'.`,
+                      'warn',
+                    );
+                  } catch (err) {
+                    showToast(`Delete failed: ${err.message}`, 'danger');
+                  }
+                },
+              }),
+            ),
+          ),
+          el(
+            'div',
+            { className: 'webhook-delivery-row' },
+            ...(Array.isArray(wh.events) ? wh.events : []).map((evt) =>
+              el('span', { className: 'badge-neutral mono', text: evt }),
+            ),
+          ),
+          recentDeliveries.length > 0
+            ? el(
+                'div',
+                { className: 'webhook-delivery-row' },
+                ...recentDeliveries.map((del) =>
+                  el('span', {
+                    className: `status-pill ${del.ok ? 'status-ok' : 'status-danger'} mono tabular`,
+                    title: del.error || `${del.event_type} · ${formatTimestamp(del.delivered_at)}`,
+                    text: del.ok
+                      ? `✓ ${del.event_type} · ${del.status_code ?? 200} (${del.latency_ms}ms)`
+                      : `✕ ${del.event_type} · ${del.status_code ? `HTTP ${del.status_code}` : 'ERR'} (${del.latency_ms}ms)`,
+                  }),
+                ),
+              )
+            : null,
+        );
+      }),
+    );
+  }
+
+  // Card C: OIDC SSO
+  if (state.adminSso) {
+    if (syncFormInputs) populateSsoFormFromState();
+    const hasSecret = Boolean(state.adminSso.has_client_secret);
+    const secBadge = byId('sso-secret-badge');
+    secBadge.className = hasSecret ? 'status-pill status-ok' : 'badge-neutral';
+    secBadge.textContent = hasSecret ? t('sso.secretConfigured') : t('sso.secretNotSet');
+    byId('sso-client-secret').setAttribute(
+      'placeholder',
+      hasSecret ? t('sso.clientSecretConfiguredPlaceholder') : t('sso.clientSecretPlaceholder'),
+    );
+    byId('sso-clear-secret-wrap').hidden = !hasSecret;
+  }
+
+  // Card D: Storage Maintenance
+  if (state.adminStorage) {
+    const st = state.adminStorage.stats || {};
+    byId('storage-mode-val').textContent = state.adminStorage.persistent
+      ? t('storage.modePersistent')
+      : t('storage.modeInMemory');
+    byId('storage-snapshot-bytes').textContent = formatBytes(st.snapshot_bytes || 0);
+    byId('storage-journal-bytes').textContent = formatBytes(st.journal_bytes || 0);
+    byId('storage-journal-entries').textContent = String(st.journal_entries ?? 0);
+  }
+}
+
 function renderDirectoryView() {
   const admin = isAdminOrOwner();
   byId('new-dept-form').hidden = !admin;
   byId('admin-backup-card').hidden = !admin;
   byId('admin-invites-card').hidden = !admin;
+  renderEnterpriseAdminSection(false);
 
   // Department tree
   byId('dept-count-pill').textContent = String(state.departments.length);
@@ -7540,6 +8668,338 @@ function initDirectoryHandlers() {
   });
 
   byId('download-backup-btn').addEventListener('click', downloadVerifiedBackup);
+
+  initEnterpriseAdminHandlers();
+}
+
+function initEnterpriseAdminHandlers() {
+  byId('enterprise-refresh-btn').addEventListener('click', async () => {
+    await loadEnterpriseAdminData();
+    showToast(state.lang === 'zh' ? '已同步企业运维配置' : 'Enterprise ops configuration refreshed.', 'info');
+  });
+
+  // Card A: LLM Copilot Config & Connectivity Test
+  byId('admin-llm-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('llm-status-banner', '');
+    const apiKeyRaw = byId('llm-api-key').value.trim();
+    const clearApiKey = Boolean(byId('llm-clear-api-key').checked);
+    const body = {
+      enabled: Boolean(byId('llm-enabled').checked),
+      provider_name: byId('llm-provider-name').value.trim(),
+      base_url: byId('llm-base-url').value.trim(),
+      model: byId('llm-model').value.trim(),
+      temperature: Number.parseFloat(byId('llm-temperature').value),
+      max_tokens: Number.parseInt(byId('llm-max-tokens').value, 10),
+      clear_api_key: clearApiKey,
+    };
+    if (apiKeyRaw) {
+      body.api_key = apiKeyRaw;
+    }
+    try {
+      state.adminLlm = await apiRequest('/api/admin/llm', { method: 'PUT', body });
+      renderEnterpriseAdminSection(true);
+      await loadCopilotStatus();
+      setBanner(
+        'llm-status-banner',
+        state.lang === 'zh' ? '✓ LLM 配置已保存并生效。' : '✓ LLM Copilot configuration saved.',
+        'ok',
+      );
+      showToast(state.lang === 'zh' ? 'LLM 配置已保存' : 'LLM configuration saved.', 'ok');
+    } catch (err) {
+      setBanner('llm-status-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  byId('llm-test-btn').addEventListener('click', async () => {
+    const btn = byId('llm-test-btn');
+    btn.disabled = true;
+    setBanner(
+      'llm-status-banner',
+      state.lang === 'zh' ? '正在测试 LLM 连通性...' : 'Testing LLM connectivity...',
+      'info',
+    );
+    try {
+      const res = await apiRequest('/api/admin/llm/test', { method: 'POST' });
+      const ms = res && res.latency_ms !== undefined ? `${res.latency_ms} ms` : '—';
+      if (res && res.ok) {
+        const replySnippet = String(res.reply || 'OK').slice(0, 120);
+        setBanner(
+          'llm-status-banner',
+          `✓ ${res.provider_name || 'LLM'} (${res.model || ''}) responded in ${ms}: "${replySnippet}"`,
+          'ok',
+        );
+      } else {
+        setBanner(
+          'llm-status-banner',
+          `✕ LLM test failed (${ms}): ${(res && res.error) || 'Connection error'}`,
+          'danger',
+        );
+      }
+    } catch (err) {
+      setBanner('llm-status-banner', `✕ ${err.message}`, 'danger');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Card B: Incoming & Outgoing Webhooks
+  byId('webhook-in-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = byId('wh-in-name').value.trim();
+    const channelId = byId('wh-in-channel').value;
+    const withSigningSecret = Boolean(byId('wh-in-signing').checked);
+    if (!name || !channelId) return;
+    try {
+      const res = await apiRequest('/api/webhooks/incoming', {
+        method: 'POST',
+        body: {
+          name,
+          channel_id: channelId,
+          with_signing_secret: withSigningSecret,
+        },
+      });
+      byId('wh-in-name').value = '';
+      byId('wh-in-signing').checked = false;
+
+      const fullUrl = `${window.location.origin}${res.invoke_url || ''}`;
+      const curlSnippet = [
+        `# Workdeck / Feishu / DingTalk compatible JSON payload`,
+        `curl -X POST '${fullUrl}' \\`,
+        `  -H 'Content-Type: application/json' \\`,
+        `  -d '{"msg_type":"text","content":{"text":"Release v0.4.0 deployed cleanly"}}'`,
+      ].join('\n');
+
+      state.lastCreatedIncomingWebhook = {
+        url: fullUrl,
+        secret: res.raw_signing_secret || '',
+        curl: curlSnippet,
+      };
+      byId('wh-in-created-url').textContent = fullUrl;
+      byId('wh-in-curl-snippet').textContent = curlSnippet;
+      const secretWrap = byId('wh-in-created-secret-wrap');
+      if (res.raw_signing_secret) {
+        secretWrap.hidden = false;
+        byId('wh-in-created-secret').textContent = res.raw_signing_secret;
+      } else {
+        secretWrap.hidden = true;
+        byId('wh-in-created-secret').textContent = '';
+      }
+      byId('wh-in-created-box').hidden = false;
+
+      await loadEnterpriseAdminData();
+      showToast(
+        state.lang === 'zh' ? `已创建入站机器人 ${name}` : `Incoming webhook bot '${name}' created.`,
+        'ok',
+      );
+    } catch (err) {
+      showToast(`Create incoming webhook failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('wh-in-copy-url-btn').addEventListener('click', () => {
+    if (state.lastCreatedIncomingWebhook && state.lastCreatedIncomingWebhook.url) {
+      copyText(state.lastCreatedIncomingWebhook.url, t('webhooks.oneTimeUrl'));
+    }
+  });
+  byId('wh-in-copy-secret-btn').addEventListener('click', () => {
+    if (state.lastCreatedIncomingWebhook && state.lastCreatedIncomingWebhook.secret) {
+      copyText(state.lastCreatedIncomingWebhook.secret, t('webhooks.oneTimeSecret'));
+    }
+  });
+  byId('wh-in-copy-curl-btn').addEventListener('click', () => {
+    if (state.lastCreatedIncomingWebhook && state.lastCreatedIncomingWebhook.curl) {
+      copyText(state.lastCreatedIncomingWebhook.curl, 'cURL');
+    }
+  });
+
+  byId('webhook-out-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = byId('wh-out-name').value.trim();
+    const url = byId('wh-out-url').value.trim();
+    const events = byId('wh-out-events')
+      .value.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!name || !url || events.length === 0) return;
+    try {
+      const res = await apiRequest('/api/webhooks/outgoing', {
+        method: 'POST',
+        body: { name, url, events },
+      });
+      byId('wh-out-name').value = '';
+      byId('wh-out-url').value = '';
+      state.lastCreatedOutgoingWebhook = { secret: (res && res.signing_secret) || '' };
+      if (state.lastCreatedOutgoingWebhook.secret) {
+        byId('wh-out-created-secret').textContent = state.lastCreatedOutgoingWebhook.secret;
+        byId('wh-out-created-box').hidden = false;
+      }
+      await loadEnterpriseAdminData();
+      showToast(
+        state.lang === 'zh' ? `已创建出站 Webhook ${name}` : `Outgoing webhook '${name}' created.`,
+        'ok',
+      );
+    } catch (err) {
+      showToast(`Create outgoing webhook failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('wh-out-copy-secret-btn').addEventListener('click', () => {
+    if (state.lastCreatedOutgoingWebhook && state.lastCreatedOutgoingWebhook.secret) {
+      copyText(state.lastCreatedOutgoingWebhook.secret, t('webhooks.outSecretTitle'));
+    }
+  });
+
+  // Card C: Enterprise OIDC SSO
+  byId('admin-sso-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('sso-status-banner', '');
+    const secretRaw = byId('sso-client-secret').value.trim();
+    const clearSecret = Boolean(byId('sso-clear-secret').checked);
+    const adminGroups = byId('sso-admin-groups')
+      .value.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const body = {
+      enabled: Boolean(byId('sso-enabled').checked),
+      display_name: byId('sso-display-name').value.trim() || 'Enterprise SSO',
+      issuer_url: byId('sso-issuer-url').value.trim(),
+      authorization_endpoint: byId('sso-auth-endpoint').value.trim(),
+      token_endpoint: byId('sso-token-endpoint').value.trim(),
+      userinfo_endpoint: byId('sso-userinfo-endpoint').value.trim(),
+      client_id: byId('sso-client-id').value.trim(),
+      clear_client_secret: clearSecret,
+      default_role: byId('sso-default-role').value,
+      admin_groups: adminGroups,
+      auto_provision: Boolean(byId('sso-auto-provision').checked),
+    };
+    if (secretRaw) {
+      body.client_secret = secretRaw;
+    }
+    try {
+      state.adminSso = await apiRequest('/api/admin/sso', { method: 'PUT', body });
+      renderEnterpriseAdminSection(true);
+      await loadAuthStatus();
+      setBanner(
+        'sso-status-banner',
+        state.lang === 'zh' ? '✓ 企业 OIDC SSO 配置已保存。' : '✓ Enterprise OIDC SSO configuration saved.',
+        'ok',
+      );
+      showToast(state.lang === 'zh' ? 'OIDC SSO 配置已保存' : 'OIDC SSO configuration saved.', 'ok');
+    } catch (err) {
+      setBanner('sso-status-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  // Card D: Storage Maintenance & Verified Backup Restore
+  byId('storage-refresh-btn').addEventListener('click', async () => {
+    try {
+      state.adminStorage = await apiRequest('/api/admin/storage');
+      renderEnterpriseAdminSection(false);
+    } catch (err) {
+      setBanner('storage-status-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  byId('storage-compact-btn').addEventListener('click', async () => {
+    const btn = byId('storage-compact-btn');
+    btn.disabled = true;
+    setBanner('storage-status-banner', state.lang === 'zh' ? '正在压缩 WAL 日志...' : 'Compacting WAL journal...', 'info');
+    try {
+      const res = await apiRequest('/api/admin/compact', { method: 'POST' });
+      state.adminStorage = { persistent: Boolean(res.persistent), stats: res.stats };
+      renderEnterpriseAdminSection(false);
+      const msg = res.compacted
+        ? state.lang === 'zh'
+          ? '✓ WAL 日志压缩完成，快照已落盘。'
+          : '✓ WAL journal compacted into atomic snapshot.'
+        : state.lang === 'zh'
+          ? '当前为内存/演示模式，无需磁盘压缩。'
+          : 'Running in in-memory/demo mode (no disk WAL to compact).';
+      setBanner('storage-status-banner', msg, res.compacted ? 'ok' : 'info');
+      showToast(msg, res.compacted ? 'ok' : 'info');
+    } catch (err) {
+      setBanner('storage-status-banner', `✕ ${err.message}`, 'danger');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  const restoreDialog = byId('restore-confirm-dialog');
+  byId('restore-backup-file').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setBanner('storage-status-banner', '');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        typeof parsed.exported_at !== 'string' ||
+        typeof parsed.sha256_hex !== 'string' ||
+        typeof parsed.snapshot_json !== 'string'
+      ) {
+        throw new Error(
+          state.lang === 'zh'
+            ? '无效的校验备份文件（缺少 exported_at / sha256_hex / snapshot_json）。'
+            : 'Invalid verified backup JSON (missing exported_at, sha256_hex, or snapshot_json).',
+        );
+      }
+      state.pendingRestoreBundle = parsed;
+      state.pendingRestoreFilename = file.name;
+      byId('restore-confirm-filename').textContent = file.name;
+      byId('restore-confirm-exported-at').textContent = formatTimestamp(parsed.exported_at);
+      byId('restore-confirm-sha256').textContent = parsed.sha256_hex;
+      byId('restore-confirm-size').textContent = formatBytes(parsed.snapshot_json.length);
+
+      restoreDialog.returnValue = '';
+      if (!restoreDialog.open) {
+        restoreDialog.showModal();
+      }
+    } catch (err) {
+      setBanner('storage-status-banner', `✕ ${err.message}`, 'danger');
+      showToast(`Backup parse failed: ${err.message}`, 'danger');
+    }
+  });
+
+  restoreDialog.addEventListener('close', async () => {
+    const choice = restoreDialog.returnValue;
+    restoreDialog.returnValue = '';
+    const bundle = state.pendingRestoreBundle;
+    state.pendingRestoreBundle = null;
+    state.pendingRestoreFilename = '';
+    flushDeferredToasts();
+
+    if (choice !== 'restore' || !bundle) return;
+
+    setBanner(
+      'storage-status-banner',
+      state.lang === 'zh' ? '正在校验 SHA-256 并恢复快照...' : 'Verifying SHA-256 and restoring workspace...',
+      'info',
+    );
+    try {
+      const res = await apiRequest('/api/admin/restore', {
+        method: 'POST',
+        body: bundle,
+      });
+      state.adminStorage = { persistent: Boolean(res.persistent), stats: res.stats };
+      setBanner(
+        'storage-status-banner',
+        state.lang === 'zh' ? '✓ 工作区已成功从校验备份恢复。' : '✓ Workspace restored from SHA-256 verified backup.',
+        'ok',
+      );
+      showToast(
+        state.lang === 'zh' ? '工作区已从备份恢复，正在重载数据...' : 'Workspace restored from backup. Reloading...',
+        'ok',
+      );
+      await onAuthenticatedRefresh();
+    } catch (err) {
+      setBanner('storage-status-banner', `✕ Restore failed: ${err.message}`, 'danger');
+      showToast(`Restore failed: ${err.message}`, 'danger');
+    }
+  });
 }
 
 // ============================================================================
@@ -7561,7 +9021,7 @@ async function refreshAllData() {
     loadSummary(),
     loadDirectory(),
     loadChannels(),
-    loadMessages(),
+    loadMessages({ reset: true }),
     loadDocs(),
     loadTasks(),
     loadApprovals(),
@@ -7569,6 +9029,7 @@ async function refreshAllData() {
     loadCalendarEvents(),
     loadPanels(),
     loadActions(),
+    loadCopilotStatus(),
     loadSops(),
     loadAudit(),
   ]);
@@ -7590,6 +9051,7 @@ function bootstrap() {
   initDesktopNotifications();
   initNavigation();
   initAuthHandlers();
+  initTotpHandlers();
   initSearchDialog();
   initConsentDialog();
   initMessengerHandlers();
