@@ -99,20 +99,23 @@ impl OpcOpsEngine {
         };
         for (base_id, name, kind) in [
             ("asset:bank", "Operating Bank", AccountKind::Asset),
-            ("revenue:hw", "Hardware & License Revenue", AccountKind::Revenue),
+            (
+                "revenue:hw",
+                "Hardware & License Revenue",
+                AccountKind::Revenue,
+            ),
             ("expense:bom", "BOM Materials", AccountKind::Expense),
-            ("expense:smt", "Outsourced SMT & Assembly", AccountKind::Expense),
+            (
+                "expense:smt",
+                "Outsourced SMT & Assembly",
+                AccountKind::Expense,
+            ),
             ("expense:gpu", "GPU Compute & API", AccountKind::Expense),
         ] {
             let id = format!("{base_id}{suffix}");
             if self.ledger.account(&id).is_none() {
-                self.ledger.register_account(Account::new(
-                    id,
-                    name,
-                    kind,
-                    unit.clone(),
-                    true,
-                )?)?;
+                self.ledger
+                    .register_account(Account::new(id, name, kind, unit.clone(), true)?)?;
             }
         }
         Ok(unit)
@@ -272,13 +275,8 @@ U1,MCU-F405,1,0
             now,
         )?;
 
-        self.serials.register(
-            "SN-VB-0001",
-            DEMO_OPC_PRODUCT_SKU,
-            "rev-a",
-            "bom-1.0",
-            now,
-        )?;
+        self.serials
+            .register("SN-VB-0001", DEMO_OPC_PRODUCT_SKU, "rev-a", "bom-1.0", now)?;
         self.serials.bind_software_lineage(
             "SN-VB-0001",
             Some("fw-1.0.2".into()),
@@ -301,7 +299,10 @@ U1,MCU-F405,1,0
     pub fn overview(&self, currency: &str) -> Result<OpsOverview, WorkdeckError> {
         let mut stock_on_hand = BTreeMap::new();
         for sku in &self.tracked_skus {
-            let bal = self.ledger.balance_of(&format!("bin:raw:{sku}")).unwrap_or(0);
+            let bal = self
+                .ledger
+                .balance_of(&format!("bin:raw:{sku}"))
+                .unwrap_or(0);
             stock_on_hand.insert(sku.clone(), bal);
         }
         let unit = UnitCode::new(currency)?;
@@ -690,9 +691,7 @@ impl ActionHandler for OpsLedgerPostAction {
             .ops
             .write()
             .map_err(|_| "ops lock poisoned".to_string())?;
-        let entry = guard
-            .post_journal_entry(draft)
-            .map_err(|e| e.to_string())?;
+        let entry = guard.post_journal_entry(draft).map_err(|e| e.to_string())?;
         serde_json::to_value(entry).map_err(|e| e.to_string())
     }
 }
@@ -710,7 +709,9 @@ mod tests {
         let pnl = overview.default_project_pnl.as_ref().unwrap();
         assert_eq!(pnl.gross_profit_minor, 50_000);
 
-        let plan = engine.plan_shortages(DEMO_OPC_PRODUCT_SKU, 10, "USD").unwrap();
+        let plan = engine
+            .plan_shortages(DEMO_OPC_PRODUCT_SKU, 10, "USD")
+            .unwrap();
         assert!(!plan.is_fully_covered());
 
         engine

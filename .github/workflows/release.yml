@@ -92,6 +92,7 @@ jobs:
         run: |
           if [ -n "$TRESTLE_READ_TOKEN" ]; then
             git config --global url."https://x-access-token:${TRESTLE_READ_TOKEN}@github.com/wkoa/trestle".insteadOf "https://github.com/wkoa/trestle"
+            echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
           fi
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -163,6 +164,7 @@ jobs:
         run: |
           if [ -n "$TRESTLE_READ_TOKEN" ]; then
             git config --global url."https://x-access-token:${TRESTLE_READ_TOKEN}@github.com/wkoa/trestle".insteadOf "https://github.com/wkoa/trestle"
+            echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
           fi
       - name: Install Linux Tauri 2 build dependencies
         if: matrix.os == 'ubuntu-latest'

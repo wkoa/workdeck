@@ -432,13 +432,13 @@ pub fn build_router(state: ServerState) -> Router {
         // OPC Hardware + Algorithm Operations (Tallier Ledger, BOM/MRP, Serial Lineage)
         .route("/api/ops/overview", get(api_ops_overview))
         .route("/api/ops/bom/import-csv", post(api_ops_import_bom_csv))
-        .route(
-            "/api/ops/bom/plan-shortages",
-            post(api_ops_plan_shortages),
-        )
+        .route("/api/ops/bom/plan-shortages", post(api_ops_plan_shortages))
         .route("/api/ops/stock/receive", post(api_ops_receive_stock))
         .route("/api/ops/ledger/entries", post(api_ops_post_journal))
-        .route("/api/ops/projects/{project_id}/pnl", get(api_ops_project_pnl))
+        .route(
+            "/api/ops/projects/{project_id}/pnl",
+            get(api_ops_project_pnl),
+        )
         // LocalSend v2 Compatible LAN Drop Discovery Hub (Ferry)
         .route("/api/lan-drop/info", get(api_lan_drop_info))
         .route("/api/lan-drop/peers", post(api_lan_drop_register_peer))
@@ -5549,10 +5549,13 @@ async fn api_ota_verify(
 // ---------------------------------------------------------------------------
 
 async fn api_ops_overview(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
     match state.core.ops_overview("USD") {
         Ok(overview) => Json(overview).into_response(),
         Err(err) => map_workdeck_error(err),
@@ -5572,10 +5575,13 @@ async fn api_ops_import_bom_csv(
     headers: HeaderMap,
     Json(body): Json<ImportBomCsvBody>,
 ) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
     match state.core.ops_import_bom_csv(
         &body.bom_id,
         &body.product_sku,
@@ -5600,10 +5606,13 @@ async fn api_ops_plan_shortages(
     headers: HeaderMap,
     Json(body): Json<PlanShortagesBody>,
 ) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
     let currency = body.currency.as_deref().unwrap_or("USD");
     match state
         .core
@@ -5619,10 +5628,13 @@ async fn api_ops_receive_stock(
     headers: HeaderMap,
     Json(input): Json<ReceiveStockInput>,
 ) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
     match state.core.ops_receive_stock(input) {
         Ok(entry) => Json(entry).into_response(),
         Err(err) => map_workdeck_error(err),
@@ -5634,10 +5646,13 @@ async fn api_ops_post_journal(
     headers: HeaderMap,
     Json(draft): Json<JournalDraft>,
 ) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
     match state.core.ops_post_journal_entry(draft) {
         Ok(entry) => Json(entry).into_response(),
         Err(err) => map_workdeck_error(err),
@@ -5649,10 +5664,13 @@ async fn api_ops_project_pnl(
     headers: HeaderMap,
     Path(project_id): Path<String>,
 ) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
     match state.core.ops_project_pnl(&project_id, "USD") {
         Ok(pnl) => Json(pnl).into_response(),
         Err(err) => map_workdeck_error(err),
@@ -5660,10 +5678,13 @@ async fn api_ops_project_pnl(
 }
 
 async fn api_lan_drop_info(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
     match state.core.lan_drop_snapshot() {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(err) => map_workdeck_error(err),
@@ -5682,10 +5703,13 @@ async fn api_lan_drop_register_peer(
     headers: HeaderMap,
     Json(body): Json<RegisterLanPeerBody>,
 ) -> Response {
-    let _auth = match require_auth(&state, &headers) {
+    let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
     let parsed_ip = match body.source_ip.as_deref() {
         Some(raw) => match raw.parse::<std::net::IpAddr>() {
             Ok(ip) => Some(ip),

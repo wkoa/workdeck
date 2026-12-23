@@ -2911,7 +2911,7 @@ mod tests {
         assert!(general_msgs.iter().any(|m| !m.reactions.is_empty()));
 
         assert_eq!(state.list_panels()?.len(), 1);
-        assert_eq!(state.list_actions().len(), 15);
+        assert_eq!(state.list_actions().len(), 20);
         Ok(())
     }
 
@@ -3332,9 +3332,9 @@ mod tests {
         let state = WorkdeckState::with_demo_seed()?;
         let admin_ctx = state.default_operator_context();
 
-        // Admin sees all L0/L1/L2 actions (14 of 15), strictly EXCLUDING panel.factory.reset (L3Forbidden).
+        // Admin sees all L0/L1/L2 actions (19 of 20), strictly EXCLUDING panel.factory.reset (L3Forbidden).
         let admin_tools = state.cordon_openai_tools_for(&admin_ctx);
-        assert_eq!(admin_tools.len(), 14);
+        assert_eq!(admin_tools.len(), 19);
         let serialized_tools = serde_json::to_string(&admin_tools)?;
         assert!(!serialized_tools.contains("factory.reset"));
         assert!(!serialized_tools.contains("factory__reset"));
