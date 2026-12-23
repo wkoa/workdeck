@@ -61,6 +61,15 @@ pub enum WorkdeckError {
     /// Error from `telepane-proto` validation.
     #[error(transparent)]
     TelepaneValidation(Box<telepane_proto::ValidationError>),
+    /// Error from `ferry-proto`.
+    #[error(transparent)]
+    Ferry(Box<ferry_proto::FerryError>),
+    /// Error from `tallier-core`.
+    #[error(transparent)]
+    Tallier(Box<tallier_core::TallierError>),
+    /// Error from `tallier-bom`.
+    #[error(transparent)]
+    TallierBom(Box<tallier_bom::BomError>),
     /// Internal synchronization or runtime error.
     #[error("internal error: {0}")]
     Internal(String),
@@ -88,3 +97,6 @@ impl_boxed_from!(weir_policy::PolicyError, WeirPolicy);
 impl_boxed_from!(telepane_session::SessionError, TelepaneSession);
 impl_boxed_from!(telepane_proto::CodecError, TelepaneCodec);
 impl_boxed_from!(telepane_proto::ValidationError, TelepaneValidation);
+impl_boxed_from!(ferry_proto::FerryError, Ferry);
+impl_boxed_from!(tallier_core::TallierError, Tallier);
+impl_boxed_from!(tallier_bom::BomError, TallierBom);

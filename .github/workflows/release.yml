@@ -156,6 +156,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Configure optional private Trestle read token
+        env:
+          TRESTLE_READ_TOKEN: ${{ secrets.TRESTLE_READ_TOKEN }}
+        shell: bash
+        run: |
+          if [ -n "$TRESTLE_READ_TOKEN" ]; then
+            git config --global url."https://x-access-token:${TRESTLE_READ_TOKEN}@github.com/wkoa/trestle".insteadOf "https://github.com/wkoa/trestle"
+          fi
       - name: Install Linux Tauri 2 build dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |

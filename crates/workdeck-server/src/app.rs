@@ -23,10 +23,12 @@ use chrono::{DateTime, Utc};
 use cordon_core::CordonError;
 use cordon_mcp::{parse_jsonrpc_line, McpServer};
 use cordon_tauri_bridge::BridgeError;
+use ferry_proto::DeviceAnnouncement;
 use rand::RngCore;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tallier_core::JournalDraft;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 use weir_manifest::{SemVer, SignedReleaseManifest};
@@ -35,10 +37,11 @@ use workdeck_core::{
     validate_oidc_config, ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput,
     AttachmentRef, BlobMetadata, CalendarEventUpdate, ChannelKind, CopilotReply,
     CreateCalendarEventInput, CreateTaskInput, LlmProviderConfig, OidcProviderConfig,
-    PanelInvokeOutcome, PersistedWorkspaceSnapshot, PostMessageInput, PublicUserView, RsvpStatus,
-    SubmitApprovalInput, TaskFilter, TaskPriority, TaskStatus, TaskUpdate, UserRole,
-    WorkdeckConfig, WorkdeckError, WorkdeckState, DEFAULT_OPS_CHANNEL, DEMO_ANDROID_ARCH,
-    DEMO_ANDROID_CHANNEL, DEMO_ANDROID_PACKAGE, MAX_WEBHOOK_PAYLOAD_BYTES, WIRE_PROTOCOL_VERSION,
+    PanelInvokeOutcome, PersistedWorkspaceSnapshot, PostMessageInput, PublicUserView,
+    ReceiveStockInput, RsvpStatus, SubmitApprovalInput, TaskFilter, TaskPriority, TaskStatus,
+    TaskUpdate, UserRole, WorkdeckConfig, WorkdeckError, WorkdeckState, DEFAULT_OPS_CHANNEL,
+    DEMO_ANDROID_ARCH, DEMO_ANDROID_CHANNEL, DEMO_ANDROID_PACKAGE, MAX_WEBHOOK_PAYLOAD_BYTES,
+    WIRE_PROTOCOL_VERSION,
 };
 use workdeck_storage::{
     build_otpauth_uri, content_disposition_for, generate_recovery_codes, normalize_content_type,
@@ -426,6 +429,19 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/sop/runs/{run_id}/resume", post(api_resume_sop))
         .route("/api/ota/demo-manifest", get(api_ota_demo_manifest))
         .route("/api/ota/verify", post(api_ota_verify))
+        // OPC Hardware + Algorithm Operations (Tallier Ledger, BOM/MRP, Serial Lineage)
+        .route("/api/ops/overview", get(api_ops_overview))
+        .route("/api/ops/bom/import-csv", post(api_ops_import_bom_csv))
+        .route(
+            "/api/ops/bom/plan-shortages",
+            post(api_ops_plan_shortages),
+        )
+        .route("/api/ops/stock/receive", post(api_ops_receive_stock))
+        .route("/api/ops/ledger/entries", post(api_ops_post_journal))
+        .route("/api/ops/projects/{project_id}/pnl", get(api_ops_project_pnl))
+        // LocalSend v2 Compatible LAN Drop Discovery Hub (Ferry)
+        .route("/api/lan-drop/info", get(api_lan_drop_info))
+        .route("/api/lan-drop/peers", post(api_lan_drop_register_peer))
         // Real-Time WebSocket Endpoints
         .route("/ws/agent/{panel_id}", get(ws_agent_upgrade))
         .route("/ws/console/{panel_id}", get(ws_console_upgrade))
@@ -5526,6 +5542,170 @@ async fn api_ota_verify(
         req.pinned_signing_cert_sha256.as_deref(),
     );
     Json(report).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// OPC Hardware + Algorithm Operations (Tallier) & LAN Drop Hub (Ferry)
+// ---------------------------------------------------------------------------
+
+async fn api_ops_overview(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match state.core.ops_overview("USD") {
+        Ok(overview) => Json(overview).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportBomCsvBody {
+    bom_id: String,
+    product_sku: String,
+    revision: String,
+    csv_text: String,
+}
+
+async fn api_ops_import_bom_csv(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(body): Json<ImportBomCsvBody>,
+) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match state.core.ops_import_bom_csv(
+        &body.bom_id,
+        &body.product_sku,
+        &body.revision,
+        &body.csv_text,
+    ) {
+        Ok(spec) => Json(spec).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PlanShortagesBody {
+    product_sku: String,
+    target_units: i64,
+    #[serde(default)]
+    currency: Option<String>,
+}
+
+async fn api_ops_plan_shortages(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(body): Json<PlanShortagesBody>,
+) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    let currency = body.currency.as_deref().unwrap_or("USD");
+    match state
+        .core
+        .ops_plan_shortages(&body.product_sku, body.target_units, currency)
+    {
+        Ok(report) => Json(report).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_ops_receive_stock(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<ReceiveStockInput>,
+) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match state.core.ops_receive_stock(input) {
+        Ok(entry) => Json(entry).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_ops_post_journal(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(draft): Json<JournalDraft>,
+) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match state.core.ops_post_journal_entry(draft) {
+        Ok(entry) => Json(entry).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_ops_project_pnl(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match state.core.ops_project_pnl(&project_id, "USD") {
+        Ok(pnl) => Json(pnl).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_lan_drop_info(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match state.core.lan_drop_snapshot() {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RegisterLanPeerBody {
+    announcement: DeviceAnnouncement,
+    #[serde(default)]
+    source_ip: Option<String>,
+}
+
+async fn api_lan_drop_register_peer(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(body): Json<RegisterLanPeerBody>,
+) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    let parsed_ip = match body.source_ip.as_deref() {
+        Some(raw) => match raw.parse::<std::net::IpAddr>() {
+            Ok(ip) => Some(ip),
+            Err(_) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_source_ip",
+                    "source_ip must be a valid IPv4 or IPv6 address",
+                );
+            }
+        },
+        None => None,
+    };
+    match state
+        .core
+        .lan_drop_register_peer(body.announcement, parsed_ip)
+    {
+        Ok(recorded) => Json(json!({ "recorded": recorded })).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
 }
 
 // ---------------------------------------------------------------------------

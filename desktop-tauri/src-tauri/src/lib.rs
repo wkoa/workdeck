@@ -7,6 +7,8 @@
 //! - Persistent multi-profile server configuration (`profiles.json`)
 //! - Native system tray menu (`Open Workdeck`, `Switch Server / Launcher`, `Quit Workdeck`)
 
+pub mod lan_drop;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
@@ -32,6 +34,7 @@ const MENU_QUIT: &str = "quit_workdeck";
 const MAIN_WINDOW_LABEL: &str = "main";
 const PROFILES_FILENAME: &str = "profiles.json";
 const LOCAL_WORKSPACE_DIR_NAME: &str = "workspace-data";
+const LAN_DROP_DIR_NAME: &str = "lan-drop";
 const HEALTH_POLL_TIMEOUT: Duration = Duration::from_secs(12);
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(120);
 const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -235,6 +238,7 @@ impl Drop for LocalServerManager {
 #[derive(Debug)]
 pub struct AppState {
     local_server: Arc<Mutex<LocalServerManager>>,
+    lan_drop: Arc<tokio::sync::Mutex<lan_drop::DesktopLanDropManager>>,
     launcher_url: Mutex<Option<Url>>,
 }
 
@@ -242,6 +246,9 @@ impl AppState {
     fn new() -> Self {
         Self {
             local_server: Arc::new(Mutex::new(LocalServerManager::default())),
+            lan_drop: Arc::new(tokio::sync::Mutex::new(
+                lan_drop::DesktopLanDropManager::default(),
+            )),
             launcher_url: Mutex::new(None),
         }
     }
@@ -262,6 +269,9 @@ impl AppState {
 
     fn stop_local_server(&self) {
         if let Ok(mut guard) = self.local_server.lock() {
+            guard.stop();
+        }
+        if let Ok(mut guard) = self.lan_drop.try_lock() {
             guard.stop();
         }
     }
@@ -828,6 +838,56 @@ fn return_to_launcher(window: WebviewWindow, state: State<'_, AppState>) -> Resu
     Ok(())
 }
 
+#[tauri::command]
+async fn get_lan_drop_status(
+    state: State<'_, AppState>,
+) -> Result<lan_drop::LanDropStatus, String> {
+    let guard = state.lan_drop.lock().await;
+    Ok(guard.status())
+}
+
+#[tauri::command]
+async fn start_lan_drop_receiver(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    alias: Option<String>,
+    pin: Option<String>,
+    bind_addr: Option<String>,
+) -> Result<lan_drop::LanDropStatus, String> {
+    let receive_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("failed to resolve app data dir: {err}"))?
+        .join(LAN_DROP_DIR_NAME);
+    let device_alias = alias
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Workdeck Desktop".to_string());
+    let bind = bind_addr
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("0.0.0.0:{}", ferry_proto::DEFAULT_PORT));
+    let mut guard = state.lan_drop.lock().await;
+    guard
+        .start(device_alias, &bind, receive_dir, pin.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn stop_lan_drop_receiver(
+    state: State<'_, AppState>,
+) -> Result<lan_drop::LanDropStatus, String> {
+    let mut guard = state.lan_drop.lock().await;
+    guard.stop();
+    Ok(guard.status())
+}
+
+#[tauri::command]
+async fn list_lan_drop_received_files(
+    state: State<'_, AppState>,
+) -> Result<Vec<lan_drop::LanDropReceivedItem>, String> {
+    let guard = state.lan_drop.lock().await;
+    Ok(guard.received_files().await)
+}
+
 fn focus_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
@@ -922,6 +982,10 @@ pub fn run() {
             delete_server_profile,
             open_workspace_url,
             return_to_launcher,
+            get_lan_drop_status,
+            start_lan_drop_receiver,
+            stop_lan_drop_receiver,
+            list_lan_drop_received_files,
         ]);
 
     let app = match builder.build(tauri::generate_context!()) {

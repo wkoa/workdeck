@@ -24,7 +24,9 @@ pub mod calendar;
 pub mod copilot;
 pub mod error;
 pub mod integrations;
+pub mod lan_drop;
 pub mod messenger;
+pub mod ops;
 pub mod org;
 pub mod ota;
 pub mod panel;
@@ -78,10 +80,15 @@ pub use integrations::{
     validate_llm_base_url, validate_llm_config, validate_oidc_config, LlmProviderConfig,
     OidcProviderConfig, PublicLlmConfigView, PublicOidcConfigView,
 };
+pub use lan_drop::{LanDropHub, LanDropSnapshot, LanPeerView};
 pub use messenger::{
     extract_mentions, paginate_messages, AttachmentRef, BlobMetadata, Channel, ChannelKind,
     ChannelUpdate, ChatMessage, PostMessageInput, DEFAULT_ENGINEERING_CHANNEL,
     DEFAULT_GENERAL_CHANNEL, MAX_MESSAGE_PAGE_LIMIT,
+};
+pub use ops::{
+    register_ops_actions, OpcOpsEngine, OpsOverview, ReceiveStockInput, DEMO_OPC_PRODUCT_SKU,
+    DEMO_OPC_PROJECT_ID,
 };
 pub use org::{
     execution_context_for_user, generate_invite_code, Department, InviteToken, PublicUserView,
@@ -313,6 +320,8 @@ pub struct WorkdeckState {
     demo_mode: bool,
     workspace: Arc<RwLock<WorkspaceStore>>,
     runtime: Arc<PanelRuntime>,
+    ops: Arc<RwLock<OpcOpsEngine>>,
+    lan_drop: Arc<RwLock<LanDropHub>>,
     audit_log: Arc<AuditLog>,
     bridge: Arc<TauriCordonBridge>,
     sops: Arc<SopManager>,
@@ -332,6 +341,11 @@ impl WorkdeckState {
             ws_store.seed_demo()?;
         }
         let workspace = Arc::new(RwLock::new(ws_store));
+        let ops = Arc::new(RwLock::new(OpcOpsEngine::new(config.demo_mode)?));
+        let lan_drop = Arc::new(RwLock::new(LanDropHub::new(
+            "Workdeck Workspace",
+            ferry_proto::DEFAULT_PORT,
+        )));
 
         let consent_authority = Arc::new(ConsentAuthority::generate());
         let audit_log = Arc::new(AuditLog::new());
@@ -339,6 +353,7 @@ impl WorkdeckState {
             ActionRegistry::new(Arc::clone(&consent_authority), Arc::clone(&audit_log));
         register_default_actions(&mut registry, Arc::clone(&runtime))?;
         register_office_actions(&mut registry, Arc::clone(&workspace), Arc::clone(&runtime))?;
+        register_ops_actions(&mut registry, Arc::clone(&ops))?;
         let registry = Arc::new(registry);
 
         let bridge = Arc::new(TauriCordonBridge::try_new(
@@ -360,6 +375,8 @@ impl WorkdeckState {
             demo_mode: config.demo_mode,
             workspace,
             runtime,
+            ops,
+            lan_drop,
             audit_log,
             bridge,
             sops,
@@ -394,6 +411,103 @@ impl WorkdeckState {
     /// Returns the Cordon [`AuditLog`].
     pub fn audit_log(&self) -> &Arc<AuditLog> {
         &self.audit_log
+    }
+
+    /// Returns a live snapshot of OPC hardware stock, work orders, serials, and project P&L.
+    pub fn ops_overview(&self, currency: &str) -> Result<OpsOverview, WorkdeckError> {
+        let guard = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        guard.overview(currency)
+    }
+
+    /// Imports a KiCad / EDA CSV BOM into the OPC SKU catalog.
+    pub fn ops_import_bom_csv(
+        &self,
+        bom_id: &str,
+        product_sku: &str,
+        revision: &str,
+        csv_text: &str,
+    ) -> Result<tallier_bom::BomSpec, WorkdeckError> {
+        let mut guard = self
+            .ops
+            .write()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        guard.import_bom_csv(bom_id, product_sku, revision, csv_text)
+    }
+
+    /// Computes MRP-lite BOM shortages against live warehouse stock bins.
+    pub fn ops_plan_shortages(
+        &self,
+        product_sku: &str,
+        target_units: i64,
+        currency: &str,
+    ) -> Result<tallier_bom::ShortageReport, WorkdeckError> {
+        let guard = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        guard.plan_shortages(product_sku, target_units, currency)
+    }
+
+    /// Receives component inventory (and optional BOM expense) into the double-entry ledger.
+    pub fn ops_receive_stock(
+        &self,
+        input: ReceiveStockInput,
+    ) -> Result<tallier_core::JournalEntry, WorkdeckError> {
+        let mut guard = self
+            .ops
+            .write()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        guard.receive_stock(input)
+    }
+
+    /// Posts a balanced double-entry journal entry into the immutable OPC ledger.
+    pub fn ops_post_journal_entry(
+        &self,
+        draft: tallier_core::JournalDraft,
+    ) -> Result<tallier_core::JournalEntry, WorkdeckError> {
+        let mut guard = self
+            .ops
+            .write()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        guard.post_journal_entry(draft)
+    }
+
+    /// Computes real-time fixed-point P&L for `project_id` in `currency`.
+    pub fn ops_project_pnl(
+        &self,
+        project_id: &str,
+        currency: &str,
+    ) -> Result<tallier_core::ProjectPnl, WorkdeckError> {
+        let guard = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        guard.project_pnl(project_id, currency)
+    }
+
+    /// Returns LocalSend v2 device metadata and TOFU-verified LAN peers.
+    pub fn lan_drop_snapshot(&self) -> Result<LanDropSnapshot, WorkdeckError> {
+        let mut guard = self
+            .lan_drop
+            .write()
+            .map_err(|_| WorkdeckError::Internal("lan_drop lock poisoned".into()))?;
+        Ok(guard.snapshot())
+    }
+
+    /// Registers or refreshes a LocalSend v2 LAN peer announcement.
+    pub fn lan_drop_register_peer(
+        &self,
+        announcement: ferry_proto::DeviceAnnouncement,
+        source_ip: Option<std::net::IpAddr>,
+    ) -> Result<bool, WorkdeckError> {
+        let mut guard = self
+            .lan_drop
+            .write()
+            .map_err(|_| WorkdeckError::Internal("lan_drop lock poisoned".into()))?;
+        guard.register_peer(announcement, source_ip)
     }
 
     /// Returns a [`WorkdeckCopilot`] handle wired directly to the Cordon bridge and SOP manager.
