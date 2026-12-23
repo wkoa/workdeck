@@ -97,8 +97,8 @@ pub struct Department {
 
 /// Internal organization user account record.
 ///
-/// Implements a custom [`fmt::Debug`] that always redacts `password_hash` to prevent
-/// accidental secret leakage into logs or panic traces.
+/// Implements a custom [`fmt::Debug`] that always redacts `password_hash`, `totp_secret_b32`,
+/// and `totp_recovery_hashes` to prevent accidental secret leakage into logs or panic traces.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserAccount {
     /// Unique user identifier (e.g., `"user-alice"`).
@@ -120,10 +120,22 @@ pub struct UserAccount {
     pub active: bool,
     /// UTC account creation timestamp.
     pub created_at: DateTime<Utc>,
+    /// Whether TOTP two-factor authentication is currently enabled for this user.
+    #[serde(default)]
+    pub totp_enabled: bool,
+    /// Base32-encoded TOTP shared secret stored server-side only (redacted in `Debug` output).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_secret_b32: Option<String>,
+    /// Hashed single-use TOTP recovery codes stored server-side only (redacted in `Debug` output).
+    #[serde(default)]
+    pub totp_recovery_hashes: Vec<String>,
+    /// Optional external OpenID Connect (OIDC) `sub` claim linked to this account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_subject: Option<String>,
 }
 
 impl UserAccount {
-    /// Converts this internal account record into a password-free [`PublicUserView`] DTO.
+    /// Converts this internal account record into a secret-free [`PublicUserView`] DTO.
     pub fn to_public_view(&self) -> PublicUserView {
         PublicUserView::from(self)
     }
@@ -141,11 +153,22 @@ impl fmt::Debug for UserAccount {
             .field("password_hash", &"[REDACTED]")
             .field("active", &self.active)
             .field("created_at", &self.created_at)
+            .field("totp_enabled", &self.totp_enabled)
+            .field(
+                "totp_secret_b32",
+                &self.totp_secret_b32.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "totp_recovery_hashes",
+                &format!("[REDACTED; {}]", self.totp_recovery_hashes.len()),
+            )
+            .field("oidc_subject", &self.oidc_subject)
             .finish()
     }
 }
 
-/// Public, API-safe user projection guaranteed never to contain `password_hash`.
+/// Public, API-safe user projection guaranteed never to contain `password_hash`,
+/// `totp_secret_b32`, or `totp_recovery_hashes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicUserView {
     /// Unique user identifier.
@@ -167,6 +190,12 @@ pub struct PublicUserView {
     pub active: bool,
     /// UTC account creation timestamp.
     pub created_at: DateTime<Utc>,
+    /// Whether TOTP two-factor authentication is currently enabled for this user.
+    #[serde(default)]
+    pub totp_enabled: bool,
+    /// Whether this account is linked to an enterprise OIDC SSO identity.
+    #[serde(default)]
+    pub sso_linked: bool,
 }
 
 impl From<&UserAccount> for PublicUserView {
@@ -186,6 +215,11 @@ impl From<&UserAccount> for PublicUserView {
             scopes,
             active: user.active,
             created_at: user.created_at,
+            totp_enabled: user.totp_enabled,
+            sso_linked: user
+                .oidc_subject
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
         }
     }
 }

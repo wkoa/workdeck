@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use cordon_core::{CordonError, ExecutionContext};
+use cordon_core::{CordonError, ExecutionContext, RiskTier};
 use cordon_tauri_bridge::{BridgeError, InvokeOutcome, PendingConsent, TauriCordonBridge};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +16,19 @@ use crate::sops::SopManager;
 use crate::workspace::{WorkspaceStore, DEFAULT_OPS_CHANNEL, DEMO_PANEL_ID};
 
 const COPILOT_AGENT_LABEL: &str = "workdeck-copilot";
+
+/// Encodes a canonical Cordon action identifier (e.g., `"office.task.create"`) into an
+/// OpenAI-compliant function tool name (`"office__task__create"`, matching `^[a-zA-Z0-9_-]+$`).
+pub fn encode_openai_tool_name(action_name: &str) -> String {
+    action_name.trim().replace('.', "__")
+}
+
+/// Decodes an OpenAI function tool name (e.g., `"office__task__create"`) back into its
+/// canonical Cordon action identifier (`"office.task.create"`). Canonical dotted names pass
+/// through unchanged.
+pub fn decode_openai_tool_name(tool_name: &str) -> String {
+    tool_name.trim().replace("__", ".")
+}
 
 /// Structured reply returned by [`WorkdeckCopilot::handle_prompt`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,6 +79,120 @@ impl WorkdeckCopilot {
             bridge,
             workspace,
             sops,
+        }
+    }
+
+    /// Builds OpenAI function-calling tool definitions (`tools` array entries) for every
+    /// `L0`/`L1`/`L2` Cordon action visible to `ctx`.
+    ///
+    /// Security invariants:
+    /// - Strictly excludes all [`RiskTier::L3Forbidden`] actions (e.g., `panel.factory.reset`).
+    /// - Only exposes actions whose `required_scopes` are a subset of `ctx.effective_scopes()`.
+    /// - Encodes tool names via [`encode_openai_tool_name`] so every function name matches
+    ///   OpenAI's `^[a-zA-Z0-9_-]+$` constraint.
+    pub fn cordon_openai_tools_for(&self, ctx: &ExecutionContext) -> Vec<Value> {
+        let effective_scopes = ctx.effective_scopes();
+        let mut descriptors = self.bridge.list_actions();
+        descriptors.sort_by(|a, b| a.name.cmp(&b.name));
+
+        descriptors
+            .into_iter()
+            .filter(|desc| {
+                desc.risk_tier != RiskTier::L3Forbidden
+                    && desc
+                        .required_scopes
+                        .iter()
+                        .all(|scope| effective_scopes.contains(scope))
+            })
+            .map(|desc| {
+                let tier_tag = match desc.risk_tier {
+                    RiskTier::L0ReadOnly => "L0ReadOnly",
+                    RiskTier::L1ReversibleDraft => "L1ReversibleDraft",
+                    RiskTier::L2HumanConsent => "L2HumanConsent - requires human approval",
+                    RiskTier::L3Forbidden => "L3Forbidden",
+                };
+                let parameters = if desc.input_schema.is_object() {
+                    desc.input_schema
+                } else {
+                    json!({ "type": "object", "properties": {} })
+                };
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": encode_openai_tool_name(&desc.name),
+                        "description": format!("[{tier_tag}] {}", desc.description),
+                        "parameters": parameters,
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Executes an LLM tool call strictly through [`TauriCordonBridge::invoke`].
+    ///
+    /// Accepts either OpenAI-encoded tool names (`"panel__app__restart"`) or canonical
+    /// Cordon action names (`"panel.app.restart"`).
+    ///
+    /// - `L0`/`L1`: returns `status = "completed"` with `audit_seq` and `audit_hash`.
+    /// - `L2HumanConsent`: pauses execution, posts a validated Workgraph `ApprovalRequest`
+    ///   card to `#ops-conference-rooms`, and returns `status = "consent_required"` with
+    ///   `pending_consent` and `card`.
+    /// - `L3Forbidden`, missing scopes, or unknown actions: returns `status = "denied"`
+    ///   while preserving Cordon's SHA-256 audit trail.
+    pub async fn execute_llm_tool_call(
+        &self,
+        ctx: &ExecutionContext,
+        action_name: &str,
+        params: Value,
+    ) -> Result<CopilotReply, WorkdeckError> {
+        let canonical = decode_openai_tool_name(action_name);
+        if canonical.is_empty() {
+            return Err(WorkdeckError::InvalidInput(
+                "LLM tool action_name must not be empty".into(),
+            ));
+        }
+        let normalized_params = if params.is_null() { json!({}) } else { params };
+
+        match self
+            .bridge
+            .invoke(ctx, canonical.clone(), normalized_params)
+            .await
+        {
+            Ok(InvokeOutcome::Completed {
+                output,
+                audit_seq,
+                audit_hash,
+            }) => Ok(CopilotReply {
+                reply: format!(
+                    "Executed Cordon action `{canonical}` (audited at seq #{audit_seq})."
+                ),
+                action_invoked: Some(canonical),
+                status: "completed".into(),
+                data: Some(output),
+                pending_consent: None,
+                card: None,
+                audit_seq: Some(audit_seq),
+                audit_hash: Some(audit_hash),
+            }),
+            Ok(InvokeOutcome::ConsentRequired { prompt }) => self.handle_consent_required(prompt),
+            Err(BridgeError::Cordon(err)) => match err {
+                CordonError::InsufficientScopes { .. }
+                | CordonError::ForbiddenAction(_)
+                | CordonError::ExecutionFailed(_) => {
+                    self.handle_bridge_error(&canonical, BridgeError::Cordon(err))
+                }
+                other => Ok(CopilotReply {
+                    reply: format!("Action `{canonical}` denied by Cordon policy: {other}"),
+                    action_invoked: Some(canonical),
+                    status: "denied".into(),
+                    data: None,
+                    pending_consent: None,
+                    card: None,
+                    audit_seq: None,
+                    audit_hash: None,
+                }),
+            },
+            Err(other) => Err(other.into()),
         }
     }
 

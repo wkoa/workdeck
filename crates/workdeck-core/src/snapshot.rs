@@ -11,9 +11,11 @@ use workgraph_schema::Document;
 
 use crate::approvals::{ApprovalInstance, ApprovalTemplate};
 use crate::calendar::CalendarEvent;
+use crate::integrations::{LlmProviderConfig, OidcProviderConfig};
 use crate::messenger::{BlobMetadata, Channel, ChannelMessage};
 use crate::org::{Department, InviteToken, UserAccount};
 use crate::tasks::TaskItem;
+use crate::webhooks::{IncomingWebhook, OutgoingWebhook, WebhookDeliveryRecord};
 use crate::workspace::{DocComment, DocRevisionRecord, DocSpace};
 
 /// Current serialization format version for [`PersistedWorkspaceSnapshot`].
@@ -31,7 +33,7 @@ fn default_org_name() -> String {
 ///
 /// Deliberately contains zero database/storage handles so `workdeck-core` stays decoupled
 /// from `workdeck-storage` while supporting atomic snapshot persistence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedWorkspaceSnapshot {
     /// Snapshot schema format version (currently [`SNAPSHOT_SCHEMA_VERSION`]).
     #[serde(default = "default_schema_version")]
@@ -45,7 +47,7 @@ pub struct PersistedWorkspaceSnapshot {
     /// Organizational departments.
     #[serde(default)]
     pub departments: Vec<Department>,
-    /// Organization user accounts (including server-side password hashes).
+    /// Organization user accounts (including server-side password hashes and TOTP/OIDC fields).
     #[serde(default)]
     pub users: Vec<UserAccount>,
     /// Active and historical workspace invite tokens.
@@ -84,6 +86,21 @@ pub struct PersistedWorkspaceSnapshot {
     /// Metadata for uploaded content-addressed attachment blobs.
     #[serde(default)]
     pub blobs_meta: Vec<BlobMetadata>,
+    /// Registered incoming webhook bots (Feishu/DingTalk/Workdeck compatible).
+    #[serde(default)]
+    pub incoming_webhooks: Vec<IncomingWebhook>,
+    /// Registered outgoing webhook subscriptions.
+    #[serde(default)]
+    pub outgoing_webhooks: Vec<OutgoingWebhook>,
+    /// Bounded history of recent outgoing webhook deliveries (max 100).
+    #[serde(default)]
+    pub webhook_deliveries: Vec<WebhookDeliveryRecord>,
+    /// Pluggable OpenAI-compatible LLM provider configuration.
+    #[serde(default)]
+    pub llm_config: LlmProviderConfig,
+    /// Enterprise OpenID Connect (OIDC) SSO configuration.
+    #[serde(default)]
+    pub oidc_config: OidcProviderConfig,
 }
 
 impl Default for PersistedWorkspaceSnapshot {
@@ -106,6 +123,11 @@ impl Default for PersistedWorkspaceSnapshot {
             approvals: Vec::new(),
             calendar_events: Vec::new(),
             blobs_meta: Vec::new(),
+            incoming_webhooks: Vec::new(),
+            outgoing_webhooks: Vec::new(),
+            webhook_deliveries: Vec::new(),
+            llm_config: LlmProviderConfig::default(),
+            oidc_config: OidcProviderConfig::default(),
         }
     }
 }

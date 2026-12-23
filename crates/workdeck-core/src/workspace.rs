@@ -24,15 +24,24 @@ use crate::calendar::{
     CreateCalendarEventInput, RsvpStatus,
 };
 use crate::error::WorkdeckError;
+use crate::integrations::{
+    validate_llm_config, validate_oidc_config, LlmProviderConfig, OidcProviderConfig,
+    PublicLlmConfigView, PublicOidcConfigView,
+};
 use crate::messenger::{
-    extract_mentions, format_channel_display_name, normalize_channel_key, BlobMetadata, Channel,
-    ChannelKind, PostMessageInput, DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL,
+    extract_mentions, format_channel_display_name, normalize_channel_key, paginate_messages,
+    BlobMetadata, Channel, ChannelKind, PostMessageInput, DEFAULT_ENGINEERING_CHANNEL,
+    DEFAULT_GENERAL_CHANNEL,
 };
 use crate::org::{
     generate_invite_code, Department, InviteToken, PublicUserView, UserAccount, UserRole,
 };
 use crate::snapshot::{PersistedWorkspaceSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use crate::tasks::{CreateTaskInput, TaskFilter, TaskItem, TaskPriority, TaskStatus, TaskUpdate};
+use crate::webhooks::{
+    CreatedIncomingWebhook, CreatedOutgoingWebhook, IncomingWebhook, OutgoingWebhook,
+    PublicIncomingWebhookView, PublicOutgoingWebhookView, WebhookDeliveryRecord, WebhookManager,
+};
 
 pub use crate::messenger::ChannelMessage;
 
@@ -125,6 +134,9 @@ pub struct WorkspaceStore {
     approvals: Vec<ApprovalInstance>,
     calendar_events: Vec<CalendarEvent>,
     blobs_meta: Vec<BlobMetadata>,
+    webhooks: WebhookManager,
+    llm_config: LlmProviderConfig,
+    oidc_config: OidcProviderConfig,
 }
 
 impl Default for WorkspaceStore {
@@ -149,6 +161,9 @@ impl Default for WorkspaceStore {
             approvals: Vec::new(),
             calendar_events: Vec::new(),
             blobs_meta: Vec::new(),
+            webhooks: WebhookManager::new(),
+            llm_config: LlmProviderConfig::default(),
+            oidc_config: OidcProviderConfig::default(),
         }
     }
 }
@@ -179,6 +194,11 @@ impl WorkspaceStore {
             approvals: self.approvals.clone(),
             calendar_events: self.calendar_events.clone(),
             blobs_meta: self.blobs_meta.clone(),
+            incoming_webhooks: self.webhooks.incoming_records().to_vec(),
+            outgoing_webhooks: self.webhooks.outgoing_records().to_vec(),
+            webhook_deliveries: self.webhooks.delivery_records().to_vec(),
+            llm_config: self.llm_config.clone(),
+            oidc_config: self.oidc_config.clone(),
         }
     }
 
@@ -205,6 +225,13 @@ impl WorkspaceStore {
             approvals: snapshot.approvals,
             calendar_events: snapshot.calendar_events,
             blobs_meta: snapshot.blobs_meta,
+            webhooks: WebhookManager::from_parts(
+                snapshot.incoming_webhooks,
+                snapshot.outgoing_webhooks,
+                snapshot.webhook_deliveries,
+            ),
+            llm_config: snapshot.llm_config,
+            oidc_config: snapshot.oidc_config,
         };
 
         for doc in snapshot.documents {
@@ -280,6 +307,10 @@ impl WorkspaceStore {
                 password_hash: "demo-seed-placeholder-hash".into(),
                 active: true,
                 created_at: now - Duration::days(30),
+                totp_enabled: false,
+                totp_secret_b32: None,
+                totp_recovery_hashes: Vec::new(),
+                oidc_subject: None,
             },
             UserAccount {
                 id: "user-bob".into(),
@@ -291,6 +322,10 @@ impl WorkspaceStore {
                 password_hash: "demo-seed-placeholder-hash".into(),
                 active: true,
                 created_at: now - Duration::days(24),
+                totp_enabled: false,
+                totp_secret_b32: None,
+                totp_recovery_hashes: Vec::new(),
+                oidc_subject: None,
             },
             UserAccount {
                 id: "user-carol".into(),
@@ -302,6 +337,10 @@ impl WorkspaceStore {
                 password_hash: "demo-seed-placeholder-hash".into(),
                 active: true,
                 created_at: now - Duration::days(20),
+                totp_enabled: false,
+                totp_secret_b32: None,
+                totp_recovery_hashes: Vec::new(),
+                oidc_subject: None,
             },
         ];
 
@@ -828,6 +867,10 @@ impl WorkspaceStore {
             password_hash,
             active: true,
             created_at: Utc::now(),
+            totp_enabled: false,
+            totp_secret_b32: None,
+            totp_recovery_hashes: Vec::new(),
+            oidc_subject: None,
         };
         self.users.push(user.clone());
         Ok(user)
@@ -903,6 +946,193 @@ impl WorkspaceStore {
             .ok_or_else(|| WorkdeckError::NotFound(format!("user '{user_id}' not found")))?;
         user.password_hash = password_hash;
         Ok(())
+    }
+
+    /// Resolves a user account by external OIDC `sub` identifier.
+    pub fn find_user_by_oidc_subject(&self, subject: &str) -> Option<UserAccount> {
+        let sub = subject.trim();
+        if sub.is_empty() {
+            return None;
+        }
+        self.users
+            .iter()
+            .find(|u| u.oidc_subject.as_deref() == Some(sub))
+            .cloned()
+    }
+
+    /// Enables TOTP two-factor authentication for `user_id` with its Base32 secret and hashed
+    /// single-use recovery codes.
+    pub fn set_user_totp(
+        &mut self,
+        user_id: &str,
+        secret_b32: String,
+        recovery_hashes: Vec<String>,
+    ) -> Result<PublicUserView, WorkdeckError> {
+        let trimmed_secret = secret_b32.trim();
+        if trimmed_secret.is_empty() {
+            return Err(WorkdeckError::InvalidInput(
+                "totp secret_b32 must not be empty".into(),
+            ));
+        }
+        let user = self
+            .users
+            .iter_mut()
+            .find(|u| u.id == user_id || u.email.eq_ignore_ascii_case(user_id))
+            .ok_or_else(|| WorkdeckError::NotFound(format!("user '{user_id}' not found")))?;
+        user.totp_enabled = true;
+        user.totp_secret_b32 = Some(trimmed_secret.to_string());
+        user.totp_recovery_hashes = recovery_hashes;
+        Ok(user.to_public_view())
+    }
+
+    /// Disables TOTP two-factor authentication for `user_id`, clearing its stored secret and
+    /// recovery code hashes.
+    pub fn disable_user_totp(&mut self, user_id: &str) -> Result<PublicUserView, WorkdeckError> {
+        let user = self
+            .users
+            .iter_mut()
+            .find(|u| u.id == user_id || u.email.eq_ignore_ascii_case(user_id))
+            .ok_or_else(|| WorkdeckError::NotFound(format!("user '{user_id}' not found")))?;
+        user.totp_enabled = false;
+        user.totp_secret_b32 = None;
+        user.totp_recovery_hashes.clear();
+        Ok(user.to_public_view())
+    }
+
+    /// Persists the updated remaining hashed recovery codes after a user consumes one recovery code.
+    pub fn consume_user_recovery_hash(
+        &mut self,
+        user_id: &str,
+        remaining_hashes: Vec<String>,
+    ) -> Result<PublicUserView, WorkdeckError> {
+        let user = self
+            .users
+            .iter_mut()
+            .find(|u| u.id == user_id || u.email.eq_ignore_ascii_case(user_id))
+            .ok_or_else(|| WorkdeckError::NotFound(format!("user '{user_id}' not found")))?;
+        user.totp_recovery_hashes = remaining_hashes;
+        Ok(user.to_public_view())
+    }
+
+    /// Links an existing user account or auto-provisions a new active [`UserAccount`] from
+    /// verified OpenID Connect claims according to `config`.
+    ///
+    /// - Matching `config.admin_groups` maps (or promotes non-Owner users) to [`UserRole::Admin`].
+    /// - Links an existing account with matching email if not already bound to another `subject`.
+    /// - Auto-provisions a new active account when `config.auto_provision == true`.
+    pub fn provision_or_link_oidc_user(
+        &mut self,
+        subject: &str,
+        email: &str,
+        display_name: &str,
+        groups: &[String],
+        config: &OidcProviderConfig,
+    ) -> Result<UserAccount, WorkdeckError> {
+        let sub = subject.trim();
+        let email_norm = email.trim().to_ascii_lowercase();
+        let display_trimmed = display_name.trim();
+        if sub.is_empty() {
+            return Err(WorkdeckError::InvalidInput(
+                "OIDC subject must not be empty".into(),
+            ));
+        }
+        if email_norm.is_empty() || !email_norm.contains('@') {
+            return Err(WorkdeckError::InvalidInput(
+                "valid email is required for OIDC user provisioning".into(),
+            ));
+        }
+
+        let is_admin_group = !config.admin_groups.is_empty()
+            && groups.iter().any(|group| {
+                let g = group.trim();
+                config
+                    .admin_groups
+                    .iter()
+                    .any(|admin_g| g.eq_ignore_ascii_case(admin_g.trim()))
+            });
+
+        // 1. Existing user already linked by OIDC subject
+        if let Some(idx) = self
+            .users
+            .iter()
+            .position(|u| u.oidc_subject.as_deref() == Some(sub))
+        {
+            if !self.users[idx].active {
+                return Err(WorkdeckError::Forbidden(
+                    "OIDC-linked user account is deactivated".into(),
+                ));
+            }
+            if is_admin_group && !self.users[idx].role.is_admin_or_owner() {
+                self.users[idx].role = UserRole::Admin;
+            }
+            return Ok(self.users[idx].clone());
+        }
+
+        // 2. Existing user matched by email -> link subject if unbound
+        if let Some(idx) = self
+            .users
+            .iter()
+            .position(|u| u.email.eq_ignore_ascii_case(&email_norm))
+        {
+            if let Some(ref existing_sub) = self.users[idx].oidc_subject {
+                if existing_sub != sub {
+                    return Err(WorkdeckError::Conflict(
+                        "email is already linked to a different OIDC subject".into(),
+                    ));
+                }
+            }
+            if !self.users[idx].active {
+                return Err(WorkdeckError::Forbidden(
+                    "matched user account is deactivated".into(),
+                ));
+            }
+            self.users[idx].oidc_subject = Some(sub.to_string());
+            if is_admin_group && !self.users[idx].role.is_admin_or_owner() {
+                self.users[idx].role = UserRole::Admin;
+            }
+            return Ok(self.users[idx].clone());
+        }
+
+        // 3. Provision a brand-new active SSO user when allowed
+        if !config.auto_provision {
+            return Err(WorkdeckError::Forbidden(
+                "OIDC auto-provisioning is disabled and no matching user exists".into(),
+            ));
+        }
+
+        let resolved_name = if display_trimmed.is_empty() {
+            email_norm
+                .split('@')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("SSO User")
+                .to_string()
+        } else {
+            display_trimmed.to_string()
+        };
+        let role = if is_admin_group {
+            UserRole::Admin
+        } else {
+            config.default_role
+        };
+
+        let user = UserAccount {
+            id: format!("user-{}", Uuid::new_v4()),
+            email: email_norm,
+            display_name: resolved_name,
+            title: "SSO Member".to_string(),
+            department_id: None,
+            role,
+            password_hash: format!("oidc-sso-only${}", Uuid::new_v4()),
+            active: true,
+            created_at: Utc::now(),
+            totp_enabled: false,
+            totp_secret_b32: None,
+            totp_recovery_hashes: Vec::new(),
+            oidc_subject: Some(sub.to_string()),
+        };
+        self.users.push(user.clone());
+        Ok(user)
     }
 
     /// Issues a time-limited, usage-bounded [`InviteToken`].
@@ -1327,6 +1557,39 @@ impl WorkspaceStore {
             }
             None => self.messages.clone(),
         }
+    }
+
+    /// Returns a cursor-paginated chronological slice of messages together with `next_cursor`
+    /// (the oldest returned message ID when older messages remain).
+    ///
+    /// Clamps `limit` to `1..=200`. When `top_level_only == true`, threaded replies are excluded.
+    pub fn list_messages_paginated(
+        &self,
+        channel_id: Option<&str>,
+        before_id: Option<&str>,
+        limit: usize,
+        top_level_only: bool,
+    ) -> Result<(Vec<ChannelMessage>, Option<String>), WorkdeckError> {
+        let resolved_channel = channel_id.map(|raw| {
+            self.channels
+                .iter()
+                .find(|c| c.id == raw)
+                .map(|c| {
+                    if c.kind == ChannelKind::Direct {
+                        raw
+                    } else {
+                        c.name.as_str()
+                    }
+                })
+                .unwrap_or(raw)
+        });
+        paginate_messages(
+            &self.messages,
+            resolved_channel,
+            before_id,
+            limit,
+            top_level_only,
+        )
     }
 
     /// Lists all chronological replies belonging to `thread_root_id`.
@@ -2465,6 +2728,164 @@ impl WorkspaceStore {
     }
 
     // -------------------------------------------------------------------------
+    // Enterprise Webhook Bots (Incoming & Outgoing)
+    // -------------------------------------------------------------------------
+
+    /// Registers a new incoming webhook bot, returning its raw token once.
+    pub fn create_incoming_webhook(
+        &mut self,
+        name: String,
+        channel_id: String,
+        created_by: String,
+        with_signing_secret: bool,
+    ) -> Result<CreatedIncomingWebhook, WorkdeckError> {
+        self.webhooks
+            .create_incoming(name, channel_id, created_by, with_signing_secret)
+    }
+
+    /// Lists all incoming webhooks as secret-free public views.
+    pub fn list_incoming_webhooks(&self) -> Vec<PublicIncomingWebhookView> {
+        self.webhooks.list_incoming()
+    }
+
+    /// Revokes (deactivates) an incoming webhook by ID.
+    pub fn revoke_incoming_webhook(
+        &mut self,
+        webhook_id: &str,
+    ) -> Result<PublicIncomingWebhookView, WorkdeckError> {
+        self.webhooks.revoke_incoming(webhook_id)
+    }
+
+    /// Permanently deletes an incoming webhook registration by ID.
+    pub fn delete_incoming_webhook(
+        &mut self,
+        webhook_id: &str,
+    ) -> Result<PublicIncomingWebhookView, WorkdeckError> {
+        self.webhooks.delete_incoming(webhook_id)
+    }
+
+    /// Authenticates an incoming webhook token via constant-time SHA-256 comparison.
+    pub fn authenticate_incoming_webhook(
+        &mut self,
+        raw_token: &str,
+    ) -> Result<IncomingWebhook, WorkdeckError> {
+        self.webhooks.authenticate_incoming(raw_token)
+    }
+
+    /// Authenticates an incoming webhook token and optional HMAC-SHA256 signature header.
+    pub fn authenticate_incoming_webhook_request(
+        &mut self,
+        raw_token: &str,
+        raw_body: &[u8],
+        signature_header: Option<&str>,
+    ) -> Result<IncomingWebhook, WorkdeckError> {
+        self.webhooks
+            .authenticate_incoming_request(raw_token, raw_body, signature_header)
+    }
+
+    /// Registers a new outgoing webhook subscription with SSRF URL validation.
+    pub fn create_outgoing_webhook(
+        &mut self,
+        name: String,
+        url: String,
+        events: Vec<String>,
+        created_by: String,
+        allow_local_dev: bool,
+    ) -> Result<CreatedOutgoingWebhook, WorkdeckError> {
+        self.webhooks
+            .create_outgoing(name, url, events, created_by, allow_local_dev)
+    }
+
+    /// Lists all outgoing webhooks as secret-free public views.
+    pub fn list_outgoing_webhooks(&self) -> Vec<PublicOutgoingWebhookView> {
+        self.webhooks.list_outgoing()
+    }
+
+    /// Deletes an outgoing webhook subscription by ID.
+    pub fn delete_outgoing_webhook(
+        &mut self,
+        webhook_id: &str,
+    ) -> Result<PublicOutgoingWebhookView, WorkdeckError> {
+        self.webhooks.delete_outgoing(webhook_id)
+    }
+
+    /// Sets an outgoing webhook subscription's active flag.
+    pub fn set_outgoing_webhook_active(
+        &mut self,
+        webhook_id: &str,
+        active: bool,
+    ) -> Result<PublicOutgoingWebhookView, WorkdeckError> {
+        self.webhooks.set_outgoing_active(webhook_id, active)
+    }
+
+    /// Toggles an outgoing webhook subscription's active flag.
+    pub fn toggle_outgoing_webhook(
+        &mut self,
+        webhook_id: &str,
+    ) -> Result<PublicOutgoingWebhookView, WorkdeckError> {
+        self.webhooks.toggle_outgoing(webhook_id)
+    }
+
+    /// Lists active outgoing webhook subscriptions matching `event_type`.
+    pub fn matching_outgoing_webhooks(&self, event_type: &str) -> Vec<OutgoingWebhook> {
+        self.webhooks.matching_outgoing(event_type)
+    }
+
+    /// Records a bounded outgoing webhook delivery result (max 100 entries).
+    pub fn record_webhook_delivery(&mut self, record: WebhookDeliveryRecord) {
+        self.webhooks.record_delivery(record);
+    }
+
+    /// Lists outgoing webhook delivery records, optionally filtered by `webhook_id`.
+    pub fn list_webhook_deliveries(&self, webhook_id: Option<&str>) -> Vec<WebhookDeliveryRecord> {
+        self.webhooks.list_deliveries(webhook_id)
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin Integrations: LLM Provider & OIDC SSO Configuration
+    // -------------------------------------------------------------------------
+
+    /// Returns the internal [`LlmProviderConfig`] (for server-side completions only).
+    pub fn llm_config(&self) -> LlmProviderConfig {
+        self.llm_config.clone()
+    }
+
+    /// Returns the secret-free [`PublicLlmConfigView`].
+    pub fn public_llm_config(&self) -> PublicLlmConfigView {
+        self.llm_config.to_public_view()
+    }
+
+    /// Validates and updates the workspace [`LlmProviderConfig`].
+    pub fn set_llm_config(
+        &mut self,
+        config: LlmProviderConfig,
+    ) -> Result<PublicLlmConfigView, WorkdeckError> {
+        validate_llm_config(&config)?;
+        self.llm_config = config;
+        Ok(self.llm_config.to_public_view())
+    }
+
+    /// Returns the internal [`OidcProviderConfig`] (for server-side OIDC exchanges only).
+    pub fn oidc_config(&self) -> OidcProviderConfig {
+        self.oidc_config.clone()
+    }
+
+    /// Returns the secret-free [`PublicOidcConfigView`].
+    pub fn public_oidc_config(&self) -> PublicOidcConfigView {
+        self.oidc_config.to_public_view()
+    }
+
+    /// Validates and updates the workspace [`OidcProviderConfig`].
+    pub fn set_oidc_config(
+        &mut self,
+        config: OidcProviderConfig,
+    ) -> Result<PublicOidcConfigView, WorkdeckError> {
+        validate_oidc_config(&config)?;
+        self.oidc_config = config;
+        Ok(self.oidc_config.to_public_view())
+    }
+
+    // -------------------------------------------------------------------------
     // Aggregate Counters
     // -------------------------------------------------------------------------
 
@@ -2503,6 +2924,11 @@ impl WorkspaceStore {
         self.tasks.len()
     }
 
+    /// Returns the total number of OA approval instances across all statuses.
+    pub fn approval_count(&self) -> usize {
+        self.approvals.len()
+    }
+
     /// Returns the number of pending OA approvals.
     pub fn pending_approval_count(&self) -> usize {
         self.approvals
@@ -2514,6 +2940,16 @@ impl WorkspaceStore {
     /// Returns the number of scheduled calendar events.
     pub fn calendar_event_count(&self) -> usize {
         self.calendar_events.len()
+    }
+
+    /// Returns the number of registered incoming webhook bots.
+    pub fn incoming_webhook_count(&self) -> usize {
+        self.webhooks.incoming_count()
+    }
+
+    /// Returns the number of registered outgoing webhook subscriptions.
+    pub fn outgoing_webhook_count(&self) -> usize {
+        self.webhooks.outgoing_count()
     }
 }
 

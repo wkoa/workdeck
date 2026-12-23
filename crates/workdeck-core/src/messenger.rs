@@ -7,11 +7,19 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use workgraph_schema::InteractiveCard;
 
+use crate::error::WorkdeckError;
+
 /// Default company-wide public announcement channel.
 pub const DEFAULT_GENERAL_CHANNEL: &str = "#general";
 
 /// Default engineering collaboration channel.
 pub const DEFAULT_ENGINEERING_CHANNEL: &str = "#engineering";
+
+/// Maximum number of messages returned in a single cursor-paginated page.
+pub const MAX_MESSAGE_PAGE_LIMIT: usize = 200;
+
+/// Type alias for [`ChannelMessage`] provided for API ergonomic parity.
+pub type ChatMessage = ChannelMessage;
 
 /// Visibility and membership model of a team messenger channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -221,4 +229,61 @@ pub fn extract_mentions(body: &str) -> Vec<String> {
     }
 
     out
+}
+
+/// Paginates a chronological slice of [`ChannelMessage`]s backwards from an optional exclusive
+/// `before_id` cursor.
+///
+/// - Clamps `limit` to `1..=MAX_MESSAGE_PAGE_LIMIT` (`1..=200`).
+/// - Filters by `channel` (matching exact channel string or normalized `#slug`) when `Some`.
+/// - Excludes threaded replies (`thread_root_id.is_some()`) when `top_level_only == true`.
+/// - Returns `(page_in_chronological_order, next_cursor)` where `next_cursor` is the oldest
+///   returned message ID iff strictly older matching messages remain before the returned page.
+pub fn paginate_messages(
+    messages: &[ChannelMessage],
+    channel: Option<&str>,
+    before_id: Option<&str>,
+    limit: usize,
+    top_level_only: bool,
+) -> Result<(Vec<ChannelMessage>, Option<String>), WorkdeckError> {
+    let page_limit = limit.clamp(1, MAX_MESSAGE_PAGE_LIMIT);
+    let target_key = channel.map(normalize_channel_key);
+
+    let filtered: Vec<&ChannelMessage> = messages
+        .iter()
+        .filter(|m| {
+            if let (Some(ch), Some(ref key)) = (channel, &target_key) {
+                if m.channel != ch && normalize_channel_key(&m.channel) != *key {
+                    return false;
+                }
+            }
+            !(top_level_only && m.thread_root_id.is_some())
+        })
+        .collect();
+
+    let eligible = match before_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cursor) => {
+            let pos = filtered
+                .iter()
+                .position(|m| m.id == cursor)
+                .ok_or_else(|| {
+                    WorkdeckError::NotFound(format!("cursor message '{cursor}' not found"))
+                })?;
+            &filtered[..pos]
+        }
+        None => &filtered[..],
+    };
+
+    if eligible.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+
+    let start = eligible.len().saturating_sub(page_limit);
+    let page: Vec<ChannelMessage> = eligible[start..].iter().map(|m| (*m).clone()).collect();
+    let next_cursor = if start > 0 {
+        page.first().map(|m| m.id.clone())
+    } else {
+        None
+    };
+    Ok((page, next_cursor))
 }

@@ -23,6 +23,7 @@ pub mod approvals;
 pub mod calendar;
 pub mod copilot;
 pub mod error;
+pub mod integrations;
 pub mod messenger;
 pub mod org;
 pub mod ota;
@@ -30,6 +31,7 @@ pub mod panel;
 pub mod snapshot;
 pub mod sops;
 pub mod tasks;
+pub mod webhooks;
 pub mod workspace;
 
 use std::collections::BTreeSet;
@@ -68,11 +70,18 @@ pub use calendar::{
     generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CalendarEventUpdate,
     CreateCalendarEventInput, RsvpStatus,
 };
-pub use copilot::{CopilotReply, WorkdeckCopilot};
+pub use copilot::{
+    decode_openai_tool_name, encode_openai_tool_name, CopilotReply, WorkdeckCopilot,
+};
 pub use error::WorkdeckError;
+pub use integrations::{
+    validate_llm_base_url, validate_llm_config, validate_oidc_config, LlmProviderConfig,
+    OidcProviderConfig, PublicLlmConfigView, PublicOidcConfigView,
+};
 pub use messenger::{
-    extract_mentions, AttachmentRef, BlobMetadata, Channel, ChannelKind, ChannelUpdate,
-    PostMessageInput, DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL,
+    extract_mentions, paginate_messages, AttachmentRef, BlobMetadata, Channel, ChannelKind,
+    ChannelUpdate, ChatMessage, PostMessageInput, DEFAULT_ENGINEERING_CHANNEL,
+    DEFAULT_GENERAL_CHANNEL, MAX_MESSAGE_PAGE_LIMIT,
 };
 pub use org::{
     execution_context_for_user, generate_invite_code, Department, InviteToken, PublicUserView,
@@ -93,6 +102,13 @@ pub use sops::{
     WorkdeckPanelReasoner, ANDROID_PANEL_OTA_SOP, ANDROID_PANEL_TRIAGE_SOP,
 };
 pub use tasks::{CreateTaskInput, TaskFilter, TaskItem, TaskPriority, TaskStatus, TaskUpdate};
+pub use webhooks::{
+    hmac_sha256_bytes, hmac_sha256_hex, normalize_incoming_webhook_payload, sha256_hex,
+    validate_outgoing_webhook_url, verify_webhook_signature, CreatedIncomingWebhook,
+    CreatedOutgoingWebhook, IncomingWebhook, OutgoingWebhook, PublicIncomingWebhookView,
+    PublicOutgoingWebhookView, WebhookDeliveryRecord, WebhookManager, MAX_DELIVERY_HISTORY,
+    MAX_WEBHOOK_PAYLOAD_BYTES,
+};
 pub use workspace::{
     BacklinksView, ChannelMessage, DocComment, DocRevisionRecord, DocSpace, WorkspaceStore,
     DEFAULT_OPS_CHANNEL, DEMO_PANEL_ID, DEMO_ROADMAP_DOC_ID, DEMO_RUNBOOK_DOC_ID,
@@ -195,6 +211,97 @@ pub struct WorkspaceSummary {
     /// Number of scheduled calendar events.
     #[serde(default)]
     pub calendar_event_count: usize,
+}
+
+/// Live workspace observability metrics snapshot suitable for Prometheus scraping (`GET /metrics`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMetricsSnapshot {
+    /// Total organization user accounts.
+    pub users: usize,
+    /// Total organizational departments.
+    pub departments: usize,
+    /// Total messenger channels and DM rooms.
+    pub channels: usize,
+    /// Total stored workspace messages.
+    pub messages: usize,
+    /// Total indexed Workgraph documents.
+    pub documents: usize,
+    /// Total Kanban tasks.
+    pub tasks: usize,
+    /// Total OA approval instances.
+    pub approvals: usize,
+    /// Total scheduled calendar events.
+    pub calendar_events: usize,
+    /// Total registered conference panels (live + simulated).
+    pub panels_total: usize,
+    /// Currently online conference panels.
+    pub panels_online: usize,
+    /// Total registered incoming webhook bots.
+    pub incoming_webhooks: usize,
+    /// Total registered outgoing webhook subscriptions.
+    pub outgoing_webhooks: usize,
+    /// Total hash-chained Cordon audit log entries.
+    pub audit_entries: usize,
+}
+
+impl WorkspaceMetricsSnapshot {
+    /// Formats this snapshot in Prometheus text exposition format (`text/plain; version=0.0.4`).
+    pub fn to_prometheus_text(&self) -> String {
+        format!(
+            "# HELP workdeck_users_total Total organization users.\n\
+             # TYPE workdeck_users_total gauge\n\
+             workdeck_users_total {}\n\
+             # HELP workdeck_departments_total Total organizational departments.\n\
+             # TYPE workdeck_departments_total gauge\n\
+             workdeck_departments_total {}\n\
+             # HELP workdeck_channels_total Total messenger channels and DM rooms.\n\
+             # TYPE workdeck_channels_total gauge\n\
+             workdeck_channels_total {}\n\
+             # HELP workdeck_messages_total Total stored messages.\n\
+             # TYPE workdeck_messages_total gauge\n\
+             workdeck_messages_total {}\n\
+             # HELP workdeck_documents_total Total Workgraph documents.\n\
+             # TYPE workdeck_documents_total gauge\n\
+             workdeck_documents_total {}\n\
+             # HELP workdeck_tasks_total Total Kanban tasks.\n\
+             # TYPE workdeck_tasks_total gauge\n\
+             workdeck_tasks_total {}\n\
+             # HELP workdeck_approvals_total Total OA approval workflows.\n\
+             # TYPE workdeck_approvals_total gauge\n\
+             workdeck_approvals_total {}\n\
+             # HELP workdeck_calendar_events_total Total scheduled calendar events.\n\
+             # TYPE workdeck_calendar_events_total gauge\n\
+             workdeck_calendar_events_total {}\n\
+             # HELP workdeck_panels_total Total registered Android conference panels.\n\
+             # TYPE workdeck_panels_total gauge\n\
+             workdeck_panels_total {}\n\
+             # HELP workdeck_panels_online Currently online Android conference panels.\n\
+             # TYPE workdeck_panels_online gauge\n\
+             workdeck_panels_online {}\n\
+             # HELP workdeck_incoming_webhooks_total Registered incoming webhook bots.\n\
+             # TYPE workdeck_incoming_webhooks_total gauge\n\
+             workdeck_incoming_webhooks_total {}\n\
+             # HELP workdeck_outgoing_webhooks_total Registered outgoing webhook subscriptions.\n\
+             # TYPE workdeck_outgoing_webhooks_total gauge\n\
+             workdeck_outgoing_webhooks_total {}\n\
+             # HELP workdeck_audit_entries_total Total Cordon SHA-256 audit log entries.\n\
+             # TYPE workdeck_audit_entries_total counter\n\
+             workdeck_audit_entries_total {}\n",
+            self.users,
+            self.departments,
+            self.channels,
+            self.messages,
+            self.documents,
+            self.tasks,
+            self.approvals,
+            self.calendar_events,
+            self.panels_total,
+            self.panels_online,
+            self.incoming_webhooks,
+            self.outgoing_webhooks,
+            self.audit_entries,
+        )
+    }
 }
 
 /// Primary domain facade combining organization directory & RBAC, team messenger,
@@ -307,6 +414,26 @@ impl WorkdeckState {
         self.copilot().handle_prompt(ctx, prompt).await
     }
 
+    /// Returns OpenAI function-calling tool definitions for every `L0`/`L1`/`L2` Cordon action
+    /// permitted by `ctx`, strictly excluding [`cordon_core::RiskTier::L3Forbidden`] actions.
+    pub fn cordon_openai_tools_for(&self, ctx: &ExecutionContext) -> Vec<Value> {
+        self.copilot().cordon_openai_tools_for(ctx)
+    }
+
+    /// Executes an LLM function tool call strictly through [`TauriCordonBridge::invoke`],
+    /// returning `consent_required` (with [`PendingConsent`] + Workgraph approval card) on `L2`,
+    /// `denied` on `L3` or missing scopes, and `completed` with audit linkage on `L0`/`L1`.
+    pub async fn execute_llm_tool_call(
+        &self,
+        ctx: &ExecutionContext,
+        action_name: &str,
+        params: Value,
+    ) -> Result<CopilotReply, WorkdeckError> {
+        self.copilot()
+            .execute_llm_tool_call(ctx, action_name, params)
+            .await
+    }
+
     /// Exports a complete JSON-serializable [`PersistedWorkspaceSnapshot`] for durable storage.
     pub fn export_snapshot(&self) -> Result<PersistedWorkspaceSnapshot, WorkdeckError> {
         let ws = self
@@ -328,6 +455,68 @@ impl WorkdeckState {
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
         *ws = restored;
         Ok(())
+    }
+
+    /// Hot-swaps the complete workspace state atomically from a [`PersistedWorkspaceSnapshot`].
+    pub fn restore_from_snapshot(
+        &self,
+        snapshot: PersistedWorkspaceSnapshot,
+    ) -> Result<(), WorkdeckError> {
+        self.restore_snapshot(snapshot)
+    }
+
+    /// Captures a live [`WorkspaceMetricsSnapshot`] across workspace entities, panels,
+    /// webhooks, and the Cordon SHA-256 audit log.
+    pub fn metrics_snapshot(&self) -> Result<WorkspaceMetricsSnapshot, WorkdeckError> {
+        let (
+            users,
+            departments,
+            channels,
+            messages,
+            documents,
+            tasks,
+            approvals,
+            calendar_events,
+            incoming_webhooks,
+            outgoing_webhooks,
+        ) = {
+            let ws = self
+                .workspace
+                .read()
+                .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+            (
+                ws.user_count(),
+                ws.department_count(),
+                ws.channel_count(),
+                ws.message_count(),
+                ws.document_count(),
+                ws.task_count(),
+                ws.approval_count(),
+                ws.calendar_event_count(),
+                ws.incoming_webhook_count(),
+                ws.outgoing_webhook_count(),
+            )
+        };
+        let panels = self.runtime.list_panels()?;
+        let panels_total = panels.len();
+        let panels_online = panels.iter().filter(|p| p.online).count();
+        let audit_entries = self.audit_log.len()?;
+
+        Ok(WorkspaceMetricsSnapshot {
+            users,
+            departments,
+            channels,
+            messages,
+            documents,
+            tasks,
+            approvals,
+            calendar_events,
+            panels_total,
+            panels_online,
+            incoming_webhooks,
+            outgoing_webhooks,
+            audit_entries,
+        })
     }
 
     /// Builds the default authenticated Admin operator [`ExecutionContext`] (`alice@example.com`).
@@ -593,6 +782,71 @@ impl WorkdeckState {
         ws.update_user_password_hash(user_id, password_hash)
     }
 
+    /// Resolves a [`UserAccount`] by external OIDC `sub` identifier.
+    pub fn find_user_by_oidc_subject(
+        &self,
+        subject: &str,
+    ) -> Result<Option<UserAccount>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.find_user_by_oidc_subject(subject))
+    }
+
+    /// Enables TOTP 2FA on `user_id` with its Base32 secret and hashed recovery codes.
+    pub fn set_user_totp(
+        &self,
+        user_id: &str,
+        secret_b32: String,
+        recovery_hashes: Vec<String>,
+    ) -> Result<PublicUserView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.set_user_totp(user_id, secret_b32, recovery_hashes)
+    }
+
+    /// Disables TOTP 2FA on `user_id` and clears its stored secret and recovery hashes.
+    pub fn disable_user_totp(&self, user_id: &str) -> Result<PublicUserView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.disable_user_totp(user_id)
+    }
+
+    /// Replaces a user's remaining TOTP recovery hashes after one code is consumed.
+    pub fn consume_user_recovery_hash(
+        &self,
+        user_id: &str,
+        remaining_hashes: Vec<String>,
+    ) -> Result<PublicUserView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.consume_user_recovery_hash(user_id, remaining_hashes)
+    }
+
+    /// Links an existing user account or auto-provisions a new active [`UserAccount`] from
+    /// verified OpenID Connect claims, mapping `config.admin_groups` to [`UserRole::Admin`].
+    pub fn provision_or_link_oidc_user(
+        &self,
+        subject: &str,
+        email: &str,
+        display_name: &str,
+        groups: &[String],
+        config: &OidcProviderConfig,
+    ) -> Result<UserAccount, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.provision_or_link_oidc_user(subject, email, display_name, groups, config)
+    }
+
     /// Creates a time-limited workspace [`InviteToken`].
     pub fn create_invite(
         &self,
@@ -707,6 +961,22 @@ impl WorkdeckState {
             .read()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
         Ok(ws.list_messages(channel))
+    }
+
+    /// Returns a cursor-paginated chronological page of workspace messages together with
+    /// `next_cursor` (the oldest returned message ID when older messages remain).
+    pub fn list_messages_paginated(
+        &self,
+        channel_id: Option<&str>,
+        before_id: Option<&str>,
+        limit: usize,
+        top_level_only: bool,
+    ) -> Result<(Vec<ChatMessage>, Option<String>), WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.list_messages_paginated(channel_id, before_id, limit, top_level_only)
     }
 
     /// Posts a workspace message (and optional validated [`InteractiveCard`]).
@@ -1161,6 +1431,247 @@ impl WorkdeckState {
     }
 
     // -------------------------------------------------------------------------
+    // Enterprise Webhook Bots (Incoming & Outgoing)
+    // -------------------------------------------------------------------------
+
+    /// Registers a new incoming webhook bot, returning its raw token once.
+    pub fn create_incoming_webhook(
+        &self,
+        name: String,
+        channel_id: String,
+        created_by: String,
+        with_signing_secret: bool,
+    ) -> Result<CreatedIncomingWebhook, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.create_incoming_webhook(name, channel_id, created_by, with_signing_secret)
+    }
+
+    /// Lists all incoming webhook bots as secret-free public views.
+    pub fn list_incoming_webhooks(&self) -> Result<Vec<PublicIncomingWebhookView>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_incoming_webhooks())
+    }
+
+    /// Revokes (deactivates) an incoming webhook bot by ID.
+    pub fn revoke_incoming_webhook(
+        &self,
+        webhook_id: &str,
+    ) -> Result<PublicIncomingWebhookView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.revoke_incoming_webhook(webhook_id)
+    }
+
+    /// Permanently deletes an incoming webhook bot by ID.
+    pub fn delete_incoming_webhook(
+        &self,
+        webhook_id: &str,
+    ) -> Result<PublicIncomingWebhookView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.delete_incoming_webhook(webhook_id)
+    }
+
+    /// Authenticates an incoming webhook token via constant-time SHA-256 comparison.
+    pub fn authenticate_incoming_webhook(
+        &self,
+        raw_token: &str,
+    ) -> Result<IncomingWebhook, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.authenticate_incoming_webhook(raw_token)
+    }
+
+    /// Authenticates an incoming webhook request (SHA-256 token + optional HMAC-SHA256 signature).
+    pub fn authenticate_incoming_webhook_request(
+        &self,
+        raw_token: &str,
+        raw_body: &[u8],
+        signature_header: Option<&str>,
+    ) -> Result<IncomingWebhook, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.authenticate_incoming_webhook_request(raw_token, raw_body, signature_header)
+    }
+
+    /// Registers a new outgoing webhook subscription with SSRF URL validation.
+    pub fn create_outgoing_webhook(
+        &self,
+        name: String,
+        url: String,
+        events: Vec<String>,
+        created_by: String,
+        allow_local_dev: bool,
+    ) -> Result<CreatedOutgoingWebhook, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.create_outgoing_webhook(name, url, events, created_by, allow_local_dev)
+    }
+
+    /// Lists all outgoing webhook subscriptions as secret-free public views.
+    pub fn list_outgoing_webhooks(&self) -> Result<Vec<PublicOutgoingWebhookView>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_outgoing_webhooks())
+    }
+
+    /// Deletes an outgoing webhook subscription by ID.
+    pub fn delete_outgoing_webhook(
+        &self,
+        webhook_id: &str,
+    ) -> Result<PublicOutgoingWebhookView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.delete_outgoing_webhook(webhook_id)
+    }
+
+    /// Sets an outgoing webhook subscription's active flag.
+    pub fn set_outgoing_webhook_active(
+        &self,
+        webhook_id: &str,
+        active: bool,
+    ) -> Result<PublicOutgoingWebhookView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.set_outgoing_webhook_active(webhook_id, active)
+    }
+
+    /// Toggles an outgoing webhook subscription's active flag.
+    pub fn toggle_outgoing_webhook(
+        &self,
+        webhook_id: &str,
+    ) -> Result<PublicOutgoingWebhookView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.toggle_outgoing_webhook(webhook_id)
+    }
+
+    /// Lists active outgoing webhook subscriptions matching `event_type`.
+    pub fn matching_outgoing_webhooks(
+        &self,
+        event_type: &str,
+    ) -> Result<Vec<OutgoingWebhook>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.matching_outgoing_webhooks(event_type))
+    }
+
+    /// Records a bounded outgoing webhook delivery attempt (max 100 entries).
+    pub fn record_webhook_delivery(
+        &self,
+        record: WebhookDeliveryRecord,
+    ) -> Result<(), WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.record_webhook_delivery(record);
+        Ok(())
+    }
+
+    /// Lists recorded outgoing webhook deliveries, optionally filtered by `webhook_id`.
+    pub fn list_webhook_deliveries(
+        &self,
+        webhook_id: Option<&str>,
+    ) -> Result<Vec<WebhookDeliveryRecord>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_webhook_deliveries(webhook_id))
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin Integrations: LLM Provider & OIDC SSO Configuration
+    // -------------------------------------------------------------------------
+
+    /// Returns the internal [`LlmProviderConfig`] for server-side LLM calls.
+    pub fn llm_config(&self) -> Result<LlmProviderConfig, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.llm_config())
+    }
+
+    /// Returns the secret-free [`PublicLlmConfigView`].
+    pub fn public_llm_config(&self) -> Result<PublicLlmConfigView, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.public_llm_config())
+    }
+
+    /// Validates and persists the workspace [`LlmProviderConfig`].
+    pub fn set_llm_config(
+        &self,
+        config: LlmProviderConfig,
+    ) -> Result<PublicLlmConfigView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.set_llm_config(config)
+    }
+
+    /// Returns the internal [`OidcProviderConfig`] for server-side OIDC exchanges.
+    pub fn oidc_config(&self) -> Result<OidcProviderConfig, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.oidc_config())
+    }
+
+    /// Returns the secret-free [`PublicOidcConfigView`].
+    pub fn public_oidc_config(&self) -> Result<PublicOidcConfigView, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.public_oidc_config())
+    }
+
+    /// Validates and persists the workspace [`OidcProviderConfig`].
+    pub fn set_oidc_config(
+        &self,
+        config: OidcProviderConfig,
+    ) -> Result<PublicOidcConfigView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.set_oidc_config(config)
+    }
+
+    // -------------------------------------------------------------------------
     // Conference Panel Fleet, Cordon Action Bus & Waybook SOPs
     // -------------------------------------------------------------------------
 
@@ -1459,14 +1970,25 @@ mod tests {
             password_hash: "pbkdf2$sha256$super-secret-hash-material".into(),
             active: true,
             created_at: Utc::now(),
+            totp_enabled: true,
+            totp_secret_b32: Some("JBSWY3DPEHPK3PXP".into()),
+            totp_recovery_hashes: vec!["recovery-hash-secret-1".into()],
+            oidc_subject: Some("oidc-sub-dave".into()),
         };
         let dbg = format!("{user:?}");
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("super-secret-hash-material"));
+        assert!(!dbg.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!dbg.contains("recovery-hash-secret-1"));
 
-        let public_json = serde_json::to_string(&user.to_public_view())?;
+        let public_view = user.to_public_view();
+        assert!(public_view.totp_enabled);
+        assert!(public_view.sso_linked);
+        let public_json = serde_json::to_string(&public_view)?;
         assert!(!public_json.contains("super-secret-hash-material"));
         assert!(!public_json.contains("password_hash"));
+        assert!(!public_json.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!public_json.contains("recovery-hash-secret-1"));
 
         let active_ctx = execution_context_for_user(&user, Some("copilot".into()));
         assert_eq!(active_ctx.principal.id, "dave@example.com");
@@ -2423,6 +2945,378 @@ mod tests {
             },
         )?;
         assert!(unbooked.room_panel_id.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn totp_lifecycle_and_oidc_auto_provisioning_with_admin_groups(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+
+        // TOTP enable, consume recovery hash, and disable
+        let enabled_view = state.set_user_totp(
+            "user-bob",
+            "JBSWY3DPEHPK3PXP".into(),
+            vec!["hash-r1".into(), "hash-r2".into()],
+        )?;
+        assert!(enabled_view.totp_enabled);
+        let bob = state.get_user("user-bob")?.ok_or("bob missing")?;
+        assert_eq!(bob.totp_recovery_hashes.len(), 2);
+
+        let _ = state.consume_user_recovery_hash("user-bob", vec!["hash-r2".into()])?;
+        let bob_after = state.get_user("user-bob")?.ok_or("bob missing")?;
+        assert_eq!(bob_after.totp_recovery_hashes, vec!["hash-r2".to_string()]);
+
+        let disabled_view = state.disable_user_totp("user-bob")?;
+        assert!(!disabled_view.totp_enabled);
+        let bob_disabled = state.get_user("user-bob")?.ok_or("bob missing")?;
+        assert!(bob_disabled.totp_secret_b32.is_none());
+        assert!(bob_disabled.totp_recovery_hashes.is_empty());
+
+        // OIDC config + auto-provisioning with admin_groups mapping
+        let oidc_cfg = OidcProviderConfig {
+            enabled: true,
+            display_name: "Corp IdP".into(),
+            issuer_url: "https://idp.example.com".into(),
+            authorization_endpoint: "https://idp.example.com/authorize".into(),
+            token_endpoint: "https://idp.example.com/token".into(),
+            userinfo_endpoint: "https://idp.example.com/userinfo".into(),
+            client_id: "workdeck-client".into(),
+            client_secret: Some("oidc-top-secret".into()),
+            scopes: vec!["openid".into(), "email".into(), "profile".into()],
+            default_role: UserRole::Member,
+            admin_groups: vec!["platform-admins".into()],
+            auto_provision: true,
+        };
+        let pub_oidc = state.set_oidc_config(oidc_cfg.clone())?;
+        assert!(pub_oidc.has_client_secret);
+
+        // 1. Auto-provision new admin user via admin_groups
+        let sso_admin = state.provision_or_link_oidc_user(
+            "sub-sso-001",
+            "dana@example.com",
+            "Dana Xu",
+            &["engineering".into(), "Platform-Admins".into()],
+            &oidc_cfg,
+        )?;
+        assert_eq!(sso_admin.role, UserRole::Admin);
+        assert_eq!(sso_admin.oidc_subject.as_deref(), Some("sub-sso-001"));
+        assert!(sso_admin.to_public_view().sso_linked);
+
+        // 2. Auto-provision regular member user
+        let sso_member = state.provision_or_link_oidc_user(
+            "sub-sso-002",
+            "evan@example.com",
+            "Evan Zhou",
+            &["product".into()],
+            &oidc_cfg,
+        )?;
+        assert_eq!(sso_member.role, UserRole::Member);
+
+        // 3. Link existing user by email and reject conflicting subject takeover
+        let linked_bob = state.provision_or_link_oidc_user(
+            "sub-bob-001",
+            "bob@example.com",
+            "Bob Lin",
+            &[],
+            &oidc_cfg,
+        )?;
+        assert_eq!(linked_bob.id, "user-bob");
+        assert!(linked_bob.to_public_view().sso_linked);
+
+        let hijack = state.provision_or_link_oidc_user(
+            "sub-attacker-999",
+            "bob@example.com",
+            "Attacker",
+            &[],
+            &oidc_cfg,
+        );
+        assert!(matches!(hijack, Err(WorkdeckError::Conflict(_))));
+
+        // 4. Reject unknown user when auto_provision == false
+        let mut strict_cfg = oidc_cfg;
+        strict_cfg.auto_provision = false;
+        let denied = state.provision_or_link_oidc_user(
+            "sub-unknown",
+            "stranger@example.com",
+            "Stranger",
+            &[],
+            &strict_cfg,
+        );
+        assert!(matches!(denied, Err(WorkdeckError::Forbidden(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn list_messages_paginated_cursor_walking_and_top_level_filter(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::new(WorkdeckConfig::default())?;
+        let ch = state.create_channel(
+            "pagination-test".into(),
+            "Cursor walking".into(),
+            ChannelKind::Public,
+            vec!["user-alice".into()],
+            "user-alice".into(),
+        )?;
+
+        let mut posted_ids = Vec::new();
+        for i in 1..=5 {
+            let m = state.post_message(
+                ch.name.clone(),
+                "alice@example.com".into(),
+                format!("Message #{i}"),
+                None,
+            )?;
+            posted_ids.push(m.id);
+        }
+        // Attach a threaded reply to message #3
+        let reply = state.post_message_full(PostMessageInput {
+            channel: ch.name.clone(),
+            author: "bob@example.com".into(),
+            author_id: Some("user-bob".into()),
+            body: "Threaded reply to #3".into(),
+            thread_root_id: Some(posted_ids[2].clone()),
+            attachments: Vec::new(),
+            card: None,
+        })?;
+
+        // Page 1 (top_level_only = true, limit = 2) -> [#4, #5], next_cursor = #4
+        let (p1, c1) = state.list_messages_paginated(Some(&ch.id), None, 2, true)?;
+        assert_eq!(p1.len(), 2);
+        assert_eq!(p1[0].body, "Message #4");
+        assert_eq!(p1[1].body, "Message #5");
+        assert_eq!(c1.as_deref(), Some(posted_ids[3].as_str()));
+
+        // Page 2 -> [#2, #3], next_cursor = #2
+        let (p2, c2) = state.list_messages_paginated(Some(&ch.id), c1.as_deref(), 2, true)?;
+        assert_eq!(p2.len(), 2);
+        assert_eq!(p2[0].body, "Message #2");
+        assert_eq!(p2[1].body, "Message #3");
+        assert_eq!(c2.as_deref(), Some(posted_ids[1].as_str()));
+
+        // Page 3 -> [#1], next_cursor = None
+        let (p3, c3) = state.list_messages_paginated(Some(&ch.id), c2.as_deref(), 2, true)?;
+        assert_eq!(p3.len(), 1);
+        assert_eq!(p3[0].body, "Message #1");
+        assert!(c3.is_none());
+
+        // top_level_only = false includes the threaded reply (6 total)
+        let (all_page, all_cursor) =
+            state.list_messages_paginated(Some(&ch.name), None, 500, false)?;
+        assert_eq!(all_page.len(), 6);
+        assert_eq!(all_page[5].id, reply.id);
+        assert!(all_cursor.is_none());
+
+        // Limit = 0 clamps to 1
+        let (clamped, clamped_cursor) =
+            state.list_messages_paginated(Some(&ch.name), None, 0, true)?;
+        assert_eq!(clamped.len(), 1);
+        assert_eq!(clamped[0].body, "Message #5");
+        assert_eq!(clamped_cursor.as_deref(), Some(posted_ids[4].as_str()));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_from_snapshot_roundtrip_with_webhooks_integrations_and_metrics(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let source = WorkdeckState::with_demo_seed()?;
+        let created_in = source.create_incoming_webhook(
+            "Feishu Alert Bot".into(),
+            "#ops-conference-rooms".into(),
+            "user-alice".into(),
+            true,
+        )?;
+        let created_out = source.create_outgoing_webhook(
+            "Incident Relay".into(),
+            "https://hooks.example.com/incidents".into(),
+            vec!["*".into()],
+            "user-alice".into(),
+            false,
+        )?;
+        source.record_webhook_delivery(WebhookDeliveryRecord {
+            id: "wh-del-1".into(),
+            webhook_id: created_out.webhook.id.clone(),
+            event_type: "message.posted".into(),
+            target_url: created_out.webhook.url.clone(),
+            status_code: Some(200),
+            ok: true,
+            error: None,
+            latency_ms: 42,
+            delivered_at: Utc::now(),
+        })?;
+        let _ = source.set_llm_config(LlmProviderConfig {
+            enabled: true,
+            provider_name: "Local Ollama".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            model: "qwen2.5:14b".into(),
+            api_key: Some("ephemeral-llm-key".into()),
+            temperature: 0.25,
+            max_tokens: 2048,
+        })?;
+        let _ = source.set_oidc_config(OidcProviderConfig {
+            enabled: true,
+            display_name: "Enterprise OIDC".into(),
+            issuer_url: "https://idp.example.com".into(),
+            authorization_endpoint: "https://idp.example.com/auth".into(),
+            token_endpoint: "https://idp.example.com/token".into(),
+            userinfo_endpoint: "https://idp.example.com/userinfo".into(),
+            client_id: "workdeck-web".into(),
+            client_secret: Some("ephemeral-oidc-secret".into()),
+            scopes: vec!["openid".into(), "email".into()],
+            default_role: UserRole::Member,
+            admin_groups: vec!["admins".into()],
+            auto_provision: true,
+        })?;
+
+        let snap = source.export_snapshot()?;
+        let json_blob = serde_json::to_string(&snap)?;
+        let parsed: PersistedWorkspaceSnapshot = serde_json::from_str(&json_blob)?;
+        assert_eq!(parsed, snap);
+
+        let target = WorkdeckState::new(WorkdeckConfig::default())?;
+        target.restore_from_snapshot(parsed)?;
+
+        assert_eq!(target.list_incoming_webhooks()?.len(), 1);
+        assert_eq!(target.list_outgoing_webhooks()?.len(), 1);
+        assert_eq!(target.list_webhook_deliveries(None)?.len(), 1);
+        assert!(target.public_llm_config()?.has_api_key);
+        assert!(target.public_oidc_config()?.has_client_secret);
+
+        // Incoming webhook token continues authenticating cleanly after hot-swap restore!
+        let authed = target.authenticate_incoming_webhook(&created_in.raw_token)?;
+        assert_eq!(authed.id, created_in.webhook.id);
+
+        // Metrics snapshot reflects live counts accurately and renders Prometheus format.
+        let metrics = target.metrics_snapshot()?;
+        assert_eq!(metrics.users, 3);
+        assert_eq!(metrics.departments, 3);
+        assert_eq!(metrics.channels, 4);
+        assert_eq!(metrics.incoming_webhooks, 1);
+        assert_eq!(metrics.outgoing_webhooks, 1);
+        let prom = metrics.to_prometheus_text();
+        assert!(prom.contains("workdeck_incoming_webhooks_total 1"));
+        assert!(prom.contains("workdeck_outgoing_webhooks_total 1"));
+
+        // Backward compatibility: older v0.3.0 snapshot missing v0.4.0 fields restores cleanly.
+        let legacy_json = json!({
+            "schema_version": 1,
+            "organization_name": "Legacy Org",
+            "initialized": true
+        })
+        .to_string();
+        let legacy_snap: PersistedWorkspaceSnapshot = serde_json::from_str(&legacy_json)?;
+        target.restore_from_snapshot(legacy_snap)?;
+        assert_eq!(target.organization_name()?, "Legacy Org");
+        assert!(target.list_incoming_webhooks()?.is_empty());
+        assert!(!target.public_llm_config()?.enabled);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cordon_openai_tools_hide_l3_and_execute_llm_tool_call_enforces_tiers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let admin_ctx = state.default_operator_context();
+
+        // Admin sees all L0/L1/L2 actions (14 of 15), strictly EXCLUDING panel.factory.reset (L3Forbidden).
+        let admin_tools = state.cordon_openai_tools_for(&admin_ctx);
+        assert_eq!(admin_tools.len(), 14);
+        let serialized_tools = serde_json::to_string(&admin_tools)?;
+        assert!(!serialized_tools.contains("factory.reset"));
+        assert!(!serialized_tools.contains("factory__reset"));
+        assert!(admin_tools.iter().all(|t| t["type"] == "function"));
+        assert!(admin_tools
+            .iter()
+            .any(|t| { t["function"]["name"] == encode_openai_tool_name("office.task.create") }));
+        assert!(admin_tools
+            .iter()
+            .any(|t| { t["function"]["name"] == encode_openai_tool_name("panel.app.restart") }));
+
+        // Guest only sees L0 read-only tools matching office:read / panel:read.
+        let guest = state.create_user(
+            "llm-guest@example.com".into(),
+            "LLM Guest".into(),
+            "Auditor".into(),
+            None,
+            UserRole::Guest,
+            "hash-llm-guest".into(),
+        )?;
+        let guest_ctx = execution_context_for_user(&guest, Some("llm-copilot".into()));
+        let guest_tools = state.cordon_openai_tools_for(&guest_ctx);
+        assert!(guest_tools.iter().any(|t| {
+            t["function"]["name"] == encode_openai_tool_name("office.workspace.summary")
+        }));
+        assert!(!guest_tools
+            .iter()
+            .any(|t| { t["function"]["name"] == encode_openai_tool_name("office.task.create") }));
+        assert!(!guest_tools
+            .iter()
+            .any(|t| { t["function"]["name"] == encode_openai_tool_name("panel.app.restart") }));
+
+        // L0 tool call succeeds with audit seq & hash (accepts OpenAI __ name or dotted name).
+        let l0_reply = state
+            .execute_llm_tool_call(&admin_ctx, "office__workspace__summary", Value::Null)
+            .await?;
+        assert_eq!(l0_reply.status, "completed");
+        assert_eq!(
+            l0_reply.action_invoked.as_deref(),
+            Some("office.workspace.summary")
+        );
+        assert!(l0_reply.audit_seq.is_some());
+        assert!(l0_reply.audit_hash.is_some());
+
+        // L1 tool call succeeds for admin, denied for guest.
+        let l1_reply = state
+            .execute_llm_tool_call(
+                &admin_ctx,
+                "office__task__create",
+                json!({ "title": "LLM created task", "priority": "high" }),
+            )
+            .await?;
+        assert_eq!(l1_reply.status, "completed");
+        assert!(l1_reply.audit_seq.is_some());
+
+        let guest_denied = state
+            .execute_llm_tool_call(
+                &guest_ctx,
+                "office__task__create",
+                json!({ "title": "Unauthorized LLM task" }),
+            )
+            .await?;
+        assert_eq!(guest_denied.status, "denied");
+
+        // L2 tool call pauses for Ed25519 human consent and emits a validated Workgraph card!
+        let l2_reply = state
+            .execute_llm_tool_call(
+                &admin_ctx,
+                "panel__app__restart",
+                json!({ "panel_id": DEMO_PANEL_ID }),
+            )
+            .await?;
+        assert_eq!(l2_reply.status, "consent_required");
+        assert_eq!(
+            l2_reply.action_invoked.as_deref(),
+            Some("panel.app.restart")
+        );
+        assert!(l2_reply.pending_consent.is_some());
+        let card = l2_reply.card.ok_or("expected Workgraph approval card")?;
+        assert!(card.validate().is_ok());
+
+        // L3 tool call is unconditionally hard-denied even if LLM hallucinates the action name directly!
+        let l3_reply = state
+            .execute_llm_tool_call(
+                &admin_ctx,
+                "panel.factory.reset",
+                json!({ "panel_id": DEMO_PANEL_ID }),
+            )
+            .await?;
+        assert_eq!(l3_reply.status, "denied");
+        assert_eq!(
+            l3_reply.action_invoked.as_deref(),
+            Some("panel.factory.reset")
+        );
+
+        assert!(state.verify_audit_chain()?);
         Ok(())
     }
 }
