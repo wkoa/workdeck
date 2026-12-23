@@ -4,19 +4,26 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
+use axum::body::Bytes;
+use axum::http::HeaderMap as AxumHeaderMap;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use cordon_mcp::{CONSENT_REQUIRED_ERROR_CODE, PERMISSION_DENIED_ERROR_CODE};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use telepane_proto::{
     decode_video_frame, encode_video_frame, DisplayRotation, EncodedVideoFrame, VideoCodec,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -24,12 +31,13 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
 use uuid::Uuid;
 use weir_manifest::sha256_hex;
 use workdeck_core::{
-    AgentCapabilities, AgentToServer, PanelTelemetry, ServerToAgent, DEMO_PANEL_ID,
-    MINIMAL_VALID_JPEG, WIRE_PROTOCOL_VERSION,
+    hmac_sha256_hex, verify_webhook_signature, AgentCapabilities, AgentToServer, PanelTelemetry,
+    ServerToAgent, DEMO_PANEL_ID, MINIMAL_VALID_JPEG, WIRE_PROTOCOL_VERSION,
 };
 use workdeck_server::app::{bind_and_prepare, ServerConfig};
+use workdeck_server::auth::DEMO_USER_PASSWORD;
 use workdeck_server::realtime::MAX_SDP_BYTES;
-use workdeck_storage::VerifiedBackupBundle;
+use workdeck_storage::{generate_totp_code, TotpSecret, VerifiedBackupBundle};
 
 struct RunningServer {
     addr: SocketAddr,
@@ -49,6 +57,7 @@ async fn spawn_test_server() -> Result<RunningServer, Box<dyn std::error::Error>
         demo: true,
         data_dir: None,
         allowed_origins: Vec::new(),
+        allow_local_webhooks: false,
     };
     let (addr, router, listener) = bind_and_prepare(config).await?;
     let task = tokio::spawn(async move {
@@ -849,6 +858,7 @@ async fn spawn_server_with_config(
         demo,
         data_dir,
         allowed_origins: Vec::new(),
+        allow_local_webhooks: false,
     };
     let (addr, router, listener) = bind_and_prepare(config).await?;
     let task = tokio::spawn(async move {
@@ -2165,6 +2175,7 @@ async fn spawn_server_with_web_dir(
         demo,
         data_dir,
         allowed_origins: Vec::new(),
+        allow_local_webhooks: false,
     };
     let (addr, router, listener) = bind_and_prepare(config).await?;
     let task = tokio::spawn(async move {
@@ -2568,5 +2579,1304 @@ async fn e2e_20_patch_channel_and_calendar_event_with_conflict_and_ws_broadcast(
     .await?;
     assert_eq!(unbind_resp.status, 200);
     assert!(unbind_resp.json()?["event"]["room_panel_id"].is_null());
+    Ok(())
+}
+
+async fn http_request_raw_bytes(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body_bytes: &[u8],
+) -> Result<RawHttpResponse, Box<dyn std::error::Error>> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let mut raw_req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body_bytes.len()
+    );
+    for (k, v) in extra_headers {
+        raw_req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    raw_req.push_str("\r\n");
+
+    stream.write_all(raw_req.as_bytes()).await?;
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).await?;
+    }
+    stream.flush().await?;
+
+    let mut raw_resp = Vec::new();
+    stream.read_to_end(&mut raw_resp).await?;
+
+    let sep = raw_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("malformed HTTP response: missing header separator")?;
+    let head = String::from_utf8(raw_resp[..sep].to_vec())?;
+    let body = raw_resp[sep + 4..].to_vec();
+
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().ok_or("missing HTTP status line")?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or("missing HTTP status code")?
+        .parse()?;
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    Ok(RawHttpResponse {
+        status,
+        headers,
+        body_bytes: body,
+    })
+}
+
+async fn spawn_server_with_webhooks(
+    demo: bool,
+    data_dir: Option<PathBuf>,
+    allow_local_webhooks: bool,
+) -> Result<RunningServer, Box<dyn std::error::Error>> {
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        web_dir: PathBuf::from("nonexistent-web-dir-uses-fallback"),
+        demo,
+        data_dir,
+        allowed_origins: Vec::new(),
+        allow_local_webhooks,
+    };
+    let (addr, router, listener) = bind_and_prepare(config).await?;
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    Ok(RunningServer { addr, task })
+}
+
+#[tokio::test]
+async fn e2e_21_streaming_blob_upload_and_http_range_206() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = TempDataDir::new("stream-range")?;
+    let server = spawn_server_with_config(true, Some(tmp.path().to_path_buf())).await?;
+
+    // 1. Stream-upload a 128 KiB deterministic binary payload with percent-encoded filename.
+    let payload: Vec<u8> = (0..(128 * 1024)).map(|i| (i % 251) as u8).collect();
+    let expected_sha = sha256_hex(&payload);
+    let upload = http_request_raw_bytes(
+        server.addr,
+        "POST",
+        "/api/files/stream",
+        &[
+            ("Content-Type", "video/mp4"),
+            ("X-Workdeck-Filename", "quarterly%20demo%20clip.mp4"),
+        ],
+        &payload,
+    )
+    .await?;
+    assert_eq!(upload.status, 201);
+    let file_meta = upload.json()?["file"].clone();
+    assert_eq!(file_meta["filename"], "quarterly demo clip.mp4");
+    assert_eq!(file_meta["size_bytes"], payload.len() as u64);
+    assert_eq!(file_meta["sha256_hex"], expected_sha);
+    let blob_id = file_meta["blob_id"]
+        .as_str()
+        .ok_or("missing blob_id")?
+        .to_string();
+
+    // 2. Full GET advertises Accept-Ranges: bytes and returns identical bytes.
+    let full = http_request_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/api/files/{blob_id}"),
+        &[],
+        &[],
+    )
+    .await?;
+    assert_eq!(full.status, 200);
+    assert_eq!(
+        full.headers.get("accept-ranges").map(String::as_str),
+        Some("bytes")
+    );
+    assert_eq!(full.body_bytes, payload);
+
+    // 3. Explicit Range returns 206 Partial Content with Content-Range & exact slice.
+    let partial = http_request_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/api/files/{blob_id}"),
+        &[("Range", "bytes=1024-2047")],
+        &[],
+    )
+    .await?;
+    assert_eq!(partial.status, 206);
+    assert_eq!(
+        partial.headers.get("accept-ranges").map(String::as_str),
+        Some("bytes")
+    );
+    assert_eq!(
+        partial.headers.get("content-range").map(String::as_str),
+        Some(format!("bytes 1024-2047/{}", payload.len()).as_str())
+    );
+    assert_eq!(partial.body_bytes, payload[1024..=2047]);
+
+    // 4. Suffix Range returns the final 256 bytes.
+    let suffix = http_request_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/api/files/{blob_id}"),
+        &[("Range", "bytes=-256")],
+        &[],
+    )
+    .await?;
+    assert_eq!(suffix.status, 206);
+    assert_eq!(suffix.body_bytes, payload[payload.len() - 256..]);
+
+    // 5. Unsatisfiable Range returns 416 Range Not Satisfiable with Content-Range: bytes */len.
+    let oob = http_request_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/api/files/{blob_id}"),
+        &[("Range", "bytes=9999999-")],
+        &[],
+    )
+    .await?;
+    assert_eq!(oob.status, 416);
+    assert_eq!(
+        oob.headers.get("content-range").map(String::as_str),
+        Some(format!("bytes */{}", payload.len()).as_str())
+    );
+
+    // 6. Active HTML upload via stream MUST remain forced attachment even on 206 partial downloads.
+    let html_bytes = b"<html><script>alert(1)</script></html>";
+    let html_up = http_request_raw_bytes(
+        server.addr,
+        "POST",
+        "/api/files/stream",
+        &[
+            ("Content-Type", "text/html"),
+            ("X-Workdeck-Filename", "report.html"),
+        ],
+        html_bytes,
+    )
+    .await?;
+    assert_eq!(html_up.status, 201);
+    let html_id = html_up.json()?["file"]["blob_id"]
+        .as_str()
+        .ok_or("missing html blob_id")?
+        .to_string();
+    let html_range = http_request_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/api/files/{html_id}"),
+        &[("Range", "bytes=0-15")],
+        &[],
+    )
+    .await?;
+    assert_eq!(html_range.status, 206);
+    assert!(html_range
+        .headers
+        .get("content-disposition")
+        .is_some_and(|v| v.starts_with("attachment;")));
+    assert_eq!(
+        html_range.headers.get("content-type").map(String::as_str),
+        Some("application/octet-stream")
+    );
+
+    // 7. Verify message cursor pagination (`?before=<id>&limit=<n>`) walks backwards cleanly.
+    let ch_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/channels",
+        None,
+        Some(&json!({ "name": "cursor-walk", "topic": "Pagination test" })),
+    )
+    .await?;
+    assert_eq!(ch_resp.status, 201);
+    for idx in 1..=5 {
+        let post_resp = http_request_with_cookie(
+            server.addr,
+            "POST",
+            "/api/messages",
+            None,
+            Some(&json!({
+                "channel": "#cursor-walk",
+                "body": format!("Paginated msg #{idx}")
+            })),
+        )
+        .await?;
+        assert_eq!(post_resp.status, 201);
+    }
+
+    let p1 = http_request(
+        server.addr,
+        "GET",
+        "/api/messages?channel=cursor-walk&limit=2",
+        None,
+    )
+    .await?;
+    assert_eq!(p1.status, 200);
+    let p1_json: Value = serde_json::from_str(&p1.body)?;
+    assert_eq!(p1_json["messages"].as_array().map(Vec::len), Some(2));
+    assert_eq!(p1_json["messages"][0]["body"], "Paginated msg #4");
+    assert_eq!(p1_json["messages"][1]["body"], "Paginated msg #5");
+    let c1 = p1_json["next_cursor"]
+        .as_str()
+        .ok_or("expected next_cursor after page 1")?;
+
+    let p2 = http_request(
+        server.addr,
+        "GET",
+        &format!("/api/messages?channel=cursor-walk&limit=2&before={c1}"),
+        None,
+    )
+    .await?;
+    assert_eq!(p2.status, 200);
+    let p2_json: Value = serde_json::from_str(&p2.body)?;
+    assert_eq!(p2_json["messages"][0]["body"], "Paginated msg #2");
+    assert_eq!(p2_json["messages"][1]["body"], "Paginated msg #3");
+    let c2 = p2_json["next_cursor"]
+        .as_str()
+        .ok_or("expected next_cursor after page 2")?;
+
+    let p3 = http_request(
+        server.addr,
+        "GET",
+        &format!("/api/messages?channel=cursor-walk&limit=2&before={c2}"),
+        None,
+    )
+    .await?;
+    assert_eq!(p3.status, 200);
+    let p3_json: Value = serde_json::from_str(&p3.body)?;
+    assert_eq!(p3_json["messages"].as_array().map(Vec::len), Some(1));
+    assert_eq!(p3_json["messages"][0]["body"], "Paginated msg #1");
+    assert!(p3_json["next_cursor"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_22_totp_2fa_setup_login_challenge_and_recovery_code(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+
+    // 1. Login as Bob to obtain a real session cookie.
+    let login_init = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "bob@example.com",
+            "password": DEMO_USER_PASSWORD
+        })),
+    )
+    .await?;
+    assert_eq!(login_init.status, 200);
+    let bob_cookie = extract_cookie_pair(&login_init)?;
+
+    // 2. Start TOTP setup -> receives Base32 secret and otpauth:// URI.
+    let setup = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/totp/setup",
+        Some(&bob_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(setup.status, 200);
+    let setup_json = setup.json()?;
+    let secret_b32 = setup_json["secret_b32"]
+        .as_str()
+        .ok_or("missing secret_b32")?
+        .to_string();
+    let otpauth_uri = setup_json["otpauth_uri"]
+        .as_str()
+        .ok_or("missing otpauth_uri")?;
+    assert!(otpauth_uri.starts_with("otpauth://totp/Workdeck:"));
+    assert!(otpauth_uri.contains(&secret_b32));
+
+    // 3. Invalid 6-digit code fails cleanly without consuming pending setup.
+    let bad_enable = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/totp/enable",
+        Some(&bob_cookie),
+        Some(&json!({ "code": "000000" })),
+    )
+    .await?;
+    assert_eq!(bad_enable.status, 400);
+
+    // 4. Valid RFC 6238 code enables 2FA and returns 8 single-use recovery codes.
+    let secret = TotpSecret::from_base32(&secret_b32)?;
+    let now_secs = u64::try_from(Utc::now().timestamp())?;
+    let valid_code = generate_totp_code(&secret, now_secs)?;
+    let enable = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/totp/enable",
+        Some(&bob_cookie),
+        Some(&json!({ "code": valid_code })),
+    )
+    .await?;
+    assert_eq!(enable.status, 200);
+    let enable_json = enable.json()?;
+    assert_eq!(enable_json["totp_enabled"], true);
+    let recovery_codes: Vec<String> = enable_json["recovery_codes"]
+        .as_array()
+        .ok_or("missing recovery_codes")?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    assert_eq!(recovery_codes.len(), 8);
+
+    // 5. Login without totp_code returns 401 totp_required challenge.
+    let challenge = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "bob@example.com",
+            "password": DEMO_USER_PASSWORD
+        })),
+    )
+    .await?;
+    assert_eq!(challenge.status, 401);
+    let ch_json = challenge.json()?;
+    assert_eq!(ch_json["error"], "totp_required");
+    assert_eq!(ch_json["totp_required"], true);
+
+    // 6. Login with valid TOTP code succeeds and issues session cookie.
+    let totp_code_now = generate_totp_code(&secret, u64::try_from(Utc::now().timestamp())?)?;
+    let login_totp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "bob@example.com",
+            "password": DEMO_USER_PASSWORD,
+            "totp_code": totp_code_now
+        })),
+    )
+    .await?;
+    assert_eq!(login_totp.status, 200);
+    assert_eq!(login_totp.json()?["user"]["totp_enabled"], true);
+
+    // 7. Login with recovery_codes[0] succeeds once, then replay is rejected with 401.
+    let login_recovery = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "bob@example.com",
+            "password": DEMO_USER_PASSWORD,
+            "totp_code": recovery_codes[0]
+        })),
+    )
+    .await?;
+    assert_eq!(login_recovery.status, 200);
+
+    let replay_recovery = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "bob@example.com",
+            "password": DEMO_USER_PASSWORD,
+            "totp_code": recovery_codes[0]
+        })),
+    )
+    .await?;
+    assert_eq!(replay_recovery.status, 401);
+
+    // 8. Disable 2FA using recovery_codes[1], then password-only login works again.
+    let disable = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/totp/disable",
+        Some(&bob_cookie),
+        Some(&json!({ "code": recovery_codes[1] })),
+    )
+    .await?;
+    assert_eq!(disable.status, 200);
+    assert_eq!(disable.json()?["totp_enabled"], false);
+
+    let login_after_disable = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "bob@example.com",
+            "password": DEMO_USER_PASSWORD
+        })),
+    )
+    .await?;
+    assert_eq!(login_after_disable.status, 200);
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_23_feishu_dingtalk_incoming_webhook_and_signed_outgoing_delivery(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Default server (allow_local_webhooks=false) MUST reject loopback outgoing webhook URLs (SSRF).
+    let strict_server = spawn_test_server().await?;
+    let ssrf_block = http_request_with_cookie(
+        strict_server.addr,
+        "POST",
+        "/api/webhooks/outgoing",
+        None,
+        Some(&json!({
+            "name": "Blocked Loopback",
+            "url": "http://127.0.0.1:9999/hook",
+            "events": ["message.posted"]
+        })),
+    )
+    .await?;
+    assert_eq!(ssrf_block.status, 400);
+
+    // 2. Start local mock outgoing webhook receiver verifying headers & raw body.
+    #[derive(Clone)]
+    struct CapturedWebhook {
+        event: String,
+        signature: String,
+        body: Vec<u8>,
+    }
+    let captured: Arc<Mutex<Vec<CapturedWebhook>>> = Arc::new(Mutex::new(Vec::new()));
+    let notify = Arc::new(Notify::new());
+    let cap_clone = Arc::clone(&captured);
+    let notify_clone = Arc::clone(&notify);
+
+    let receiver_app = Router::new().route(
+        "/hook",
+        post(move |headers: AxumHeaderMap, body: Bytes| {
+            let cap = Arc::clone(&cap_clone);
+            let n = Arc::clone(&notify_clone);
+            async move {
+                let event = headers
+                    .get("x-workdeck-event")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let signature = headers
+                    .get("x-workdeck-signature-256")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                if let Ok(mut guard) = cap.lock() {
+                    guard.push(CapturedWebhook {
+                        event,
+                        signature,
+                        body: body.to_vec(),
+                    });
+                }
+                n.notify_waiters();
+                (axum::http::StatusCode::OK, "received")
+            }
+        }),
+    );
+    let rx_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let rx_addr = rx_listener.local_addr()?;
+    let rx_task = tokio::spawn(async move {
+        let _ = axum::serve(rx_listener, receiver_app).await;
+    });
+
+    // 3. Spin up Workdeck server with allow_local_webhooks=true.
+    let server = spawn_server_with_webhooks(true, None, true).await?;
+
+    // Subscribe to /ws/workspace for real-time incoming webhook broadcast verification.
+    let ws_url = format!("ws://{}/ws/workspace", server.addr);
+    let mut ws_req = ws_url.as_str().into_client_request()?;
+    ws_req.headers_mut().insert(
+        "Origin",
+        HeaderValue::from_str(&format!("http://{}", server.addr))?,
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await?;
+    let _ = recv_ws_json(&mut ws).await?; // initial presence_update
+
+    // 4. Create outgoing webhook and test ping delivery.
+    let out_create = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/webhooks/outgoing",
+        None,
+        Some(&json!({
+            "name": "Local Sink",
+            "url": format!("http://{rx_addr}/hook"),
+            "events": ["message.posted"]
+        })),
+    )
+    .await?;
+    assert_eq!(out_create.status, 201);
+    let out_json = out_create.json()?;
+    let out_id = out_json["webhook"]["id"]
+        .as_str()
+        .ok_or("missing outgoing webhook id")?
+        .to_string();
+    let out_secret = out_json["signing_secret"]
+        .as_str()
+        .ok_or("missing outgoing signing_secret")?
+        .to_string();
+
+    let test_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/webhooks/outgoing/{out_id}/test"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(test_resp.status, 200);
+    let test_delivery = test_resp.json()?["delivery"].clone();
+    assert_eq!(test_delivery["ok"], true);
+    assert_eq!(test_delivery["status_code"], 200);
+
+    {
+        let guard = captured.lock().map_err(|_| "lock poisoned")?;
+        assert_eq!(guard.len(), 1);
+        assert_eq!(guard[0].event, "webhook.test");
+        assert!(verify_webhook_signature(
+            &out_secret,
+            &guard[0].body,
+            &guard[0].signature
+        ));
+    }
+
+    // 5. Create HMAC-signed incoming webhook bound to #ops-conference-rooms.
+    let in_create = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/webhooks/incoming",
+        None,
+        Some(&json!({
+            "name": "CI Alert Bot",
+            "channel_id": "#ops-conference-rooms",
+            "with_signing_secret": true
+        })),
+    )
+    .await?;
+    assert_eq!(in_create.status, 201);
+    let in_json = in_create.json()?;
+    let in_id = in_json["webhook"]["id"]
+        .as_str()
+        .ok_or("missing incoming webhook id")?
+        .to_string();
+    let in_secret = in_json["raw_signing_secret"]
+        .as_str()
+        .ok_or("missing raw_signing_secret")?
+        .to_string();
+    let invoke_url = in_json["invoke_url"]
+        .as_str()
+        .ok_or("missing invoke_url")?
+        .to_string();
+
+    // Missing signature MUST be rejected with 401.
+    let feishu_body = serde_json::to_vec(&json!({
+        "msg_type": "text",
+        "content": { "text": "Feishu alert: Room 301 projector lamp warning" }
+    }))?;
+    let unsigned = http_request_raw_bytes(
+        server.addr,
+        "POST",
+        &invoke_url,
+        &[("Content-Type", "application/json")],
+        &feishu_body,
+    )
+    .await?;
+    assert_eq!(unsigned.status, 401);
+
+    // Signed Feishu payload posts message, broadcasts over WS, and triggers signed outgoing delivery!
+    let feishu_sig = format!(
+        "sha256={}",
+        hmac_sha256_hex(in_secret.as_bytes(), &feishu_body)
+    );
+    let feishu_ok = http_request_raw_bytes(
+        server.addr,
+        "POST",
+        &invoke_url,
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Workdeck-Signature-256", feishu_sig.as_str()),
+        ],
+        &feishu_body,
+    )
+    .await?;
+    assert_eq!(feishu_ok.status, 200);
+    assert_eq!(feishu_ok.json()?["ok"], true);
+
+    let ws_evt1 = recv_ws_json(&mut ws).await?;
+    assert_eq!(ws_evt1["type"], "message_created");
+    assert!(ws_evt1["message"]["body"]
+        .as_str()
+        .is_some_and(|b| b.contains("Room 301 projector lamp warning")));
+
+    // Signed DingTalk markdown payload via X-Hub-Signature-256 also normalizes cleanly!
+    let dingtalk_body = serde_json::to_vec(&json!({
+        "msgtype": "markdown",
+        "markdown": {
+            "title": "Build Pipeline",
+            "text": "Release v0.4.0 signed APK ready"
+        }
+    }))?;
+    let ding_sig = format!(
+        "sha256={}",
+        hmac_sha256_hex(in_secret.as_bytes(), &dingtalk_body)
+    );
+    let ding_ok = http_request_raw_bytes(
+        server.addr,
+        "POST",
+        &invoke_url,
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Hub-Signature-256", ding_sig.as_str()),
+        ],
+        &dingtalk_body,
+    )
+    .await?;
+    assert_eq!(ding_ok.status, 200);
+    assert_eq!(ding_ok.json()?["ok"], true);
+
+    // Wait briefly for both background outgoing deliveries to arrive at mock receiver.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let count = captured.lock().map(|g| g.len()).unwrap_or(0);
+        if count >= 3 {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(format!("timed out waiting for outgoing webhooks; got {count}").into());
+        }
+        let _ = tokio::time::timeout(deadline - now, notify.notified()).await;
+    }
+
+    {
+        let guard = captured.lock().map_err(|_| "lock poisoned")?;
+        let posted: Vec<&CapturedWebhook> = guard
+            .iter()
+            .filter(|c| c.event == "message.posted")
+            .collect();
+        assert_eq!(posted.len(), 2);
+        for item in posted {
+            assert!(verify_webhook_signature(
+                &out_secret,
+                &item.body,
+                &item.signature
+            ));
+        }
+    }
+
+    // Delete incoming webhook -> subsequent delivery returns 401.
+    let del_in = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/webhooks/incoming/{in_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(del_in.status, 200);
+
+    let after_del = http_request_raw_bytes(
+        server.addr,
+        "POST",
+        &invoke_url,
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Workdeck-Signature-256", feishu_sig.as_str()),
+        ],
+        &feishu_body,
+    )
+    .await?;
+    assert_eq!(after_del.status, 401);
+
+    let del_out = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/webhooks/outgoing/{out_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(del_out.status, 200);
+
+    rx_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_24_pluggable_llm_copilot_cordon_l2_gate_and_l3_hidden(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Local mock OpenAI-compatible Chat Completions endpoint capturing tools & auth headers.
+    let seen_tools: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_auth: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let tools_clone = Arc::clone(&seen_tools);
+    let auth_clone = Arc::clone(&seen_auth);
+
+    let llm_app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |headers: AxumHeaderMap, Json(body): Json<Value>| {
+            let tools_sink = Arc::clone(&tools_clone);
+            let auth_sink = Arc::clone(&auth_clone);
+            async move {
+                if let Some(auth_val) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                    if let Ok(mut guard) = auth_sink.lock() {
+                        *guard = Some(auth_val.to_string());
+                    }
+                }
+                if let Some(tools) = body.get("tools").and_then(Value::as_array) {
+                    if let Ok(mut guard) = tools_sink.lock() {
+                        *guard = tools.clone();
+                    }
+                }
+
+                let user_msg = body["messages"][1]["content"].as_str().unwrap_or("");
+                if user_msg.contains("restart") {
+                    Json(json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_restart_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "panel__app__restart",
+                                        "arguments": "{\"panel_id\":\"panel-room-301\"}"
+                                    }
+                                }]
+                            }
+                        }]
+                    }))
+                } else if user_msg.contains("hallucinate_l3") {
+                    Json(json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_l3_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "panel__factory__reset",
+                                        "arguments": "{\"panel_id\":\"panel-room-301\"}"
+                                    }
+                                }]
+                            }
+                        }]
+                    }))
+                } else {
+                    Json(json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "OK: mock LLM gateway operational."
+                            }
+                        }]
+                    }))
+                }
+            }
+        }),
+    );
+
+    let llm_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let llm_addr = llm_listener.local_addr()?;
+    let llm_task = tokio::spawn(async move {
+        let _ = axum::serve(llm_listener, llm_app).await;
+    });
+
+    let server = spawn_test_server().await?;
+
+    // 2. Configure LLM provider and verify api_key redaction & preservation on partial PUT.
+    let put_llm = http_request_with_cookie(
+        server.addr,
+        "PUT",
+        "/api/admin/llm",
+        None,
+        Some(&json!({
+            "enabled": true,
+            "provider_name": "Local Mock LLM",
+            "base_url": format!("http://{llm_addr}/v1"),
+            "model": "workdeck-mock-v1",
+            "api_key": "sk-ephemeral-mock-token-42",
+            "temperature": 0.2,
+            "max_tokens": 512
+        })),
+    )
+    .await?;
+    assert_eq!(put_llm.status, 200);
+    let llm_view = put_llm.json()?;
+    assert_eq!(llm_view["enabled"], true);
+    assert_eq!(llm_view["has_api_key"], true);
+    assert!(!serde_json::to_string(&llm_view)?.contains("sk-ephemeral-mock-token-42"));
+
+    // Updating temperature with blank api_key preserves existing secret.
+    let put_keep = http_request_with_cookie(
+        server.addr,
+        "PUT",
+        "/api/admin/llm",
+        None,
+        Some(&json!({
+            "temperature": 0.1,
+            "api_key": ""
+        })),
+    )
+    .await?;
+    assert_eq!(put_keep.status, 200);
+    assert_eq!(put_keep.json()?["has_api_key"], true);
+
+    // 3. Check GET /api/copilot/status and POST /api/admin/llm/test.
+    let copilot_status =
+        http_request_with_cookie(server.addr, "GET", "/api/copilot/status", None, None).await?;
+    assert_eq!(copilot_status.status, 200);
+    let cs_json = copilot_status.json()?;
+    assert_eq!(cs_json["llm_enabled"], true);
+    assert_eq!(cs_json["provider_name"], "Local Mock LLM");
+    assert_eq!(cs_json["model"], "workdeck-mock-v1");
+
+    let test_llm =
+        http_request_with_cookie(server.addr, "POST", "/api/admin/llm/test", None, None).await?;
+    assert_eq!(test_llm.status, 200);
+    assert_eq!(test_llm.json()?["ok"], true);
+    assert_eq!(
+        seen_auth.lock().ok().and_then(|g| g.clone()).as_deref(),
+        Some("Bearer sk-ephemeral-mock-token-42")
+    );
+
+    // 4. Natural-language prompt routed to LLM returning L2 tool_call -> Cordon pauses with Ed25519 consent card!
+    let l2_chat = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/copilot/chat",
+        None,
+        Some(&json!({ "prompt": "Please restart conference panel 301" })),
+    )
+    .await?;
+    assert_eq!(l2_chat.status, 200);
+    let l2_json = l2_chat.json()?;
+    assert_eq!(l2_json["engine"], "llm");
+    assert_eq!(l2_json["status"], "consent_required");
+    assert_eq!(l2_json["action_invoked"], "panel.app.restart");
+    assert!(l2_json["pending_consent"].is_object());
+    assert_eq!(l2_json["card"]["payload"]["kind"], "approval_request");
+
+    // 5. Verify Cordon tool schema exposed to LLM contains L0/L1/L2 tools and HIDES L3 panel.factory.reset!
+    {
+        let tools_guard = seen_tools.lock().map_err(|_| "lock poisoned")?;
+        let names: Vec<&str> = tools_guard
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert!(names.contains(&"panel__app__restart"));
+        assert!(names.contains(&"office__task__create"));
+        assert!(
+            !names.contains(&"panel__factory__reset"),
+            "L3Forbidden action must NEVER be advertised to LLM tools"
+        );
+    }
+
+    // 6. Even if a rogue LLM hallucinates an L3 tool call, Cordon hard-denies it!
+    let l3_chat = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/copilot/chat",
+        None,
+        Some(&json!({ "prompt": "hallucinate_l3" })),
+    )
+    .await?;
+    assert_eq!(l3_chat.status, 200);
+    let l3_json = l3_chat.json()?;
+    assert_eq!(l3_json["engine"], "llm");
+    assert_eq!(l3_json["status"], "denied");
+    assert_eq!(l3_json["action_invoked"], "panel.factory.reset");
+
+    // 7. Slash commands stay deterministic even when LLM is enabled.
+    let slash_chat = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/copilot/chat",
+        None,
+        Some(&json!({ "prompt": "/summary" })),
+    )
+    .await?;
+    assert_eq!(slash_chat.status, 200);
+    let slash_json = slash_chat.json()?;
+    assert_eq!(slash_json["engine"], "deterministic");
+    assert_eq!(slash_json["status"], "completed");
+
+    // 8. Shut down mock LLM server -> Copilot falls back gracefully to deterministic engine!
+    llm_task.abort();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let fallback_chat = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/copilot/chat",
+        None,
+        Some(&json!({ "prompt": "工作区概览" })),
+    )
+    .await?;
+    assert_eq!(fallback_chat.status, 200);
+    let fb_json = fallback_chat.json()?;
+    assert_eq!(fb_json["engine"], "deterministic_fallback");
+    assert_eq!(fb_json["status"], "completed");
+
+    // Audit chain stays intact across all LLM & fallback calls.
+    let audit = http_request(server.addr, "GET", "/api/audit/verify", None).await?;
+    assert_eq!(audit.status, 200);
+    assert_eq!(serde_json::from_str::<Value>(&audit.body)?["valid"], true);
+    Ok(())
+}
+
+fn parse_query_params_simple(url: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some((_, query)) = url.split_once('?') else {
+        return map;
+    };
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            map.insert(k.to_string(), v.to_string());
+        }
+    }
+    map
+}
+
+#[tokio::test]
+async fn e2e_25_oidc_pkce_callback_provisioning_and_backup_restore_and_metrics(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Local mock OIDC IdP enforcing RFC 7636 PKCE S256 verification and returning userinfo claims.
+    let expected_challenge: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let expected_ch_clone = Arc::clone(&expected_challenge);
+
+    let idp_app = Router::new()
+        .route(
+            "/oauth/token",
+            post(move |body: Bytes| {
+                let expected = Arc::clone(&expected_ch_clone);
+                async move {
+                    let form = String::from_utf8_lossy(&body);
+                    let params = parse_query_params_simple(&format!("?{form}"));
+                    let verifier = params.get("code_verifier").cloned().unwrap_or_default();
+                    let secret = params.get("client_secret").cloned().unwrap_or_default();
+                    let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                    let want = expected.lock().ok().and_then(|g| g.clone());
+                    if want.as_deref() != Some(computed.as_str())
+                        || secret != "ephemeral-oidc-client-secret"
+                    {
+                        return (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            Json(json!({ "error": "invalid_grant" })),
+                        );
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({
+                            "access_token": "mock-oidc-access-token-77",
+                            "token_type": "Bearer",
+                            "expires_in": 3600
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/oauth/userinfo",
+            get(|headers: AxumHeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != "Bearer mock-oidc-access-token-77" {
+                    return (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        Json(json!({ "error": "invalid_token" })),
+                    );
+                }
+                (
+                    axum::http::StatusCode::OK,
+                    Json(json!({
+                        "sub": "oidc-sub-dana-42",
+                        "email": "dana@example.com",
+                        "name": "Dana Principal",
+                        "groups": ["engineering", "workdeck-admins"]
+                    })),
+                )
+            }),
+        );
+
+    let idp_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let idp_addr = idp_listener.local_addr()?;
+    let idp_task = tokio::spawn(async move {
+        let _ = axum::serve(idp_listener, idp_app).await;
+    });
+
+    // 2. Spin up persistent Workdeck server (--data-dir).
+    let tmp = TempDataDir::new("oidc-restore-metrics")?;
+    let server = spawn_server_with_config(true, Some(tmp.path().to_path_buf())).await?;
+
+    // 3. Configure OIDC SSO via PUT /api/admin/sso and verify secret preservation.
+    let sso_put = http_request_with_cookie(
+        server.addr,
+        "PUT",
+        "/api/admin/sso",
+        None,
+        Some(&json!({
+            "enabled": true,
+            "display_name": "Example Corp SSO",
+            "issuer_url": format!("http://{idp_addr}"),
+            "authorization_endpoint": format!("http://{idp_addr}/oauth/authorize"),
+            "token_endpoint": format!("http://{idp_addr}/oauth/token"),
+            "userinfo_endpoint": format!("http://{idp_addr}/oauth/userinfo"),
+            "client_id": "workdeck-web-client",
+            "client_secret": "ephemeral-oidc-client-secret",
+            "scopes": ["openid", "email", "profile"],
+            "default_role": "member",
+            "admin_groups": ["workdeck-admins"],
+            "auto_provision": true
+        })),
+    )
+    .await?;
+    assert_eq!(sso_put.status, 200);
+    assert_eq!(sso_put.json()?["has_client_secret"], true);
+
+    // Blank secret on subsequent PUT preserves existing client_secret.
+    let sso_keep = http_request_with_cookie(
+        server.addr,
+        "PUT",
+        "/api/admin/sso",
+        None,
+        Some(&json!({ "client_secret": "" })),
+    )
+    .await?;
+    assert_eq!(sso_keep.status, 200);
+    assert_eq!(sso_keep.json()?["has_client_secret"], true);
+
+    // /api/auth/status advertises OIDC display name & enabled status.
+    let auth_status = http_request(server.addr, "GET", "/api/auth/status", None).await?;
+    assert_eq!(auth_status.status, 200);
+    let auth_status_json: Value = serde_json::from_str(&auth_status.body)?;
+    assert_eq!(auth_status_json["oidc_enabled"], true);
+    assert_eq!(auth_status_json["oidc_display_name"], "Example Corp SSO");
+
+    // 4. Initiate OIDC PKCE flow via GET /api/auth/oidc/start.
+    let start_resp =
+        http_request_raw_bytes(server.addr, "GET", "/api/auth/oidc/start", &[], &[]).await?;
+    assert_eq!(start_resp.status, 302);
+    let location = start_resp
+        .headers
+        .get("location")
+        .ok_or("missing Location header on oidc/start")?
+        .clone();
+    let tx_cookie = extract_cookie_pair(&start_resp)?;
+    assert!(tx_cookie.starts_with("workdeck_oidc_tx="));
+
+    let loc_params = parse_query_params_simple(&location);
+    assert_eq!(
+        loc_params.get("code_challenge_method").map(String::as_str),
+        Some("S256")
+    );
+    let state_param = loc_params
+        .get("state")
+        .ok_or("missing state in Location")?
+        .clone();
+    let challenge = loc_params
+        .get("code_challenge")
+        .ok_or("missing code_challenge in Location")?
+        .clone();
+    if let Ok(mut guard) = expected_challenge.lock() {
+        *guard = Some(challenge);
+    }
+
+    // CSRF protection: callback without transaction cookie returns 401.
+    let csrf_fail = http_request_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/api/auth/oidc/callback?code=auth-code-99&state={state_param}"),
+        &[],
+        &[],
+    )
+    .await?;
+    assert_eq!(csrf_fail.status, 401);
+
+    // Valid callback exchanges PKCE code_verifier, fetches userinfo, auto-provisions Admin Dana, sets session cookie!
+    let cb_ok = http_request_raw_bytes(
+        server.addr,
+        "GET",
+        &format!("/api/auth/oidc/callback?code=auth-code-99&state={state_param}"),
+        &[("Cookie", tx_cookie.as_str())],
+        &[],
+    )
+    .await?;
+    assert_eq!(cb_ok.status, 302);
+    assert_eq!(cb_ok.headers.get("location").map(String::as_str), Some("/"));
+    let dana_cookie = extract_cookie_pair(&cb_ok)?;
+    assert!(dana_cookie.starts_with("workdeck_session="));
+
+    let dana_status = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/auth/status",
+        Some(&dana_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(dana_status.status, 200);
+    let ds_json = dana_status.json()?;
+    assert_eq!(ds_json["user"]["email"], "dana@example.com");
+    assert_eq!(ds_json["user"]["role"], "admin");
+    assert_eq!(ds_json["user"]["sso_linked"], true);
+
+    // 5. Provisioning bundle endpoint for Android conference panels.
+    let prov = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/panels/provisioning-bundle",
+        Some(&dana_cookie),
+        Some(&json!({
+            "panel_id": "panel-room-402",
+            "room_name": "Boardroom 402"
+        })),
+    )
+    .await?;
+    assert_eq!(prov.status, 200);
+    let prov_json = prov.json()?;
+    assert_eq!(prov_json["bundle"]["schema"], "workdeck-panel-provision-v1");
+    assert_eq!(prov_json["bundle"]["panel_id"], "panel-room-402");
+    assert!(prov_json["adb_command"]
+        .as_str()
+        .is_some_and(|cmd| cmd.contains("dpm set-device-owner") && cmd.contains("panel-room-402")));
+
+    // 6. Export verified backup, mutate workspace, reject tampered restore, then restore & compact!
+    let export_resp = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/admin/export",
+        Some(&dana_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(export_resp.status, 200);
+    let backup: VerifiedBackupBundle = serde_json::from_slice(&export_resp.body_bytes)?;
+    assert!(backup.verify_integrity());
+
+    // Post ephemeral message that should disappear after restore.
+    let mut_msg = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/messages",
+        Some(&dana_cookie),
+        Some(&json!({
+            "channel": "#general",
+            "body": "ephemeral-pre-restore-sentinel"
+        })),
+    )
+    .await?;
+    assert_eq!(mut_msg.status, 201);
+
+    // Tampered SHA-256 MUST be rejected with 400.
+    let mut tampered = backup.clone();
+    tampered.sha256_hex = "0".repeat(64);
+    let bad_restore = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/admin/restore",
+        Some(&dana_cookie),
+        Some(&serde_json::to_value(&tampered)?),
+    )
+    .await?;
+    assert_eq!(bad_restore.status, 400);
+
+    // Open /ws/workspace to verify `workspace_restored` broadcast AND live WS metrics count!
+    let ws_url = format!("ws://{}/ws/workspace", server.addr);
+    let mut ws_req = ws_url.as_str().into_client_request()?;
+    ws_req.headers_mut().insert(
+        "Origin",
+        HeaderValue::from_str(&format!("http://{}", server.addr))?,
+    );
+    ws_req
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&dana_cookie)?);
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await?;
+    let _ = recv_ws_json(&mut ws).await?; // initial presence_update
+
+    let restore_ok = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/admin/restore",
+        Some(&dana_cookie),
+        Some(&serde_json::to_value(&backup)?),
+    )
+    .await?;
+    assert_eq!(restore_ok.status, 200);
+    let restore_json = restore_ok.json()?;
+    assert_eq!(restore_json["restored"], true);
+    assert_eq!(restore_json["stats"]["snapshot_exists"], true);
+
+    let ws_restored = recv_ws_json(&mut ws).await?;
+    assert_eq!(ws_restored["type"], "workspace_restored");
+
+    let msgs_after = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/messages?channel=#general",
+        Some(&dana_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(msgs_after.status, 200);
+    assert!(!String::from_utf8(msgs_after.body_bytes)?.contains("ephemeral-pre-restore-sentinel"));
+
+    // Storage inspection & compaction endpoints.
+    let storage = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/admin/storage",
+        Some(&dana_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(storage.status, 200);
+    assert_eq!(storage.json()?["persistent"], true);
+
+    let compact = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/admin/compact",
+        Some(&dana_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(compact.status, 200);
+    let compact_json = compact.json()?;
+    assert_eq!(compact_json["persistent"], true);
+    assert_eq!(compact_json["stats"]["journal_entries"], 0);
+    assert!(
+        compact_json["stats"]["snapshot_bytes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+
+    // 7. Prometheus GET /metrics exposition format with live WS connection active.
+    let metrics = http_request_raw_bytes(server.addr, "GET", "/metrics", &[], &[]).await?;
+    assert_eq!(metrics.status, 200);
+    assert!(metrics
+        .headers
+        .get("content-type")
+        .is_some_and(|ct| ct.contains("text/plain; version=0.0.4")));
+    let metrics_text = String::from_utf8(metrics.body_bytes)?;
+    assert!(metrics_text.contains("workdeck_users_total 4"));
+    assert!(metrics_text.contains("workdeck_uptime_seconds "));
+    assert!(metrics_text.contains("workdeck_http_requests_total "));
+    assert!(metrics_text.contains("workdeck_ws_connections_active 1"));
+
+    ws.close(None).await?;
+    idp_task.abort();
     Ok(())
 }

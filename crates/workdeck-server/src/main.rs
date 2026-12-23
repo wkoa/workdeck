@@ -30,6 +30,10 @@ struct Cli {
     /// Additional trusted browser `Origin` headers allowed on WebSocket endpoints (repeatable).
     #[arg(long = "allowed-origin")]
     allowed_origins: Vec<String>,
+
+    /// Permit outgoing webhook targets on local loopback (`http://127.0.0.1` / `localhost`) for local testing.
+    #[arg(long, default_value_t = false)]
+    allow_local_webhooks: bool,
 }
 
 #[tokio::main]
@@ -41,6 +45,7 @@ async fn main() -> ExitCode {
         demo: cli.demo,
         data_dir: cli.data_dir,
         allowed_origins: cli.allowed_origins,
+        allow_local_webhooks: cli.allow_local_webhooks,
     };
 
     if let Err(err) = serve(config).await {

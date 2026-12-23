@@ -3,19 +3,21 @@
 //! WebSocket router for `workdeck-server`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use cordon_core::CordonError;
@@ -29,26 +31,37 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 use weir_manifest::{SemVer, SignedReleaseManifest};
 use workdeck_core::{
-    parse_panel_semver, ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput, AttachmentRef,
-    BlobMetadata, CalendarEventUpdate, ChannelKind, CreateCalendarEventInput, CreateTaskInput,
+    normalize_incoming_webhook_payload, paginate_messages, parse_panel_semver,
+    validate_oidc_config, ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput,
+    AttachmentRef, BlobMetadata, CalendarEventUpdate, ChannelKind, CopilotReply,
+    CreateCalendarEventInput, CreateTaskInput, LlmProviderConfig, OidcProviderConfig,
     PanelInvokeOutcome, PersistedWorkspaceSnapshot, PostMessageInput, PublicUserView, RsvpStatus,
     SubmitApprovalInput, TaskFilter, TaskPriority, TaskStatus, TaskUpdate, UserRole,
     WorkdeckConfig, WorkdeckError, WorkdeckState, DEFAULT_OPS_CHANNEL, DEMO_ANDROID_ARCH,
-    DEMO_ANDROID_CHANNEL, DEMO_ANDROID_PACKAGE, WIRE_PROTOCOL_VERSION,
+    DEMO_ANDROID_CHANNEL, DEMO_ANDROID_PACKAGE, MAX_WEBHOOK_PAYLOAD_BYTES, WIRE_PROTOCOL_VERSION,
 };
 use workdeck_storage::{
-    content_disposition_for, normalize_content_type, search_documents, AtomicJsonStore, BlobStore,
-    PasswordHasher, SearchDocument, SessionAuthority, SessionSecret, StorageError,
-    VerifiedBackupBundle, MAX_BLOB_BYTES,
+    build_otpauth_uri, content_disposition_for, generate_recovery_codes, normalize_content_type,
+    parse_single_byte_range, search_documents, verify_and_consume_recovery_code, verify_totp_code,
+    AtomicJsonStore, BlobStore, PasswordHasher, SearchDocument, SessionAuthority, SessionSecret,
+    StorageError, StorageStats, TotpSecret, VerifiedBackupBundle, MAX_BLOB_BYTES,
+    MAX_STREAM_BLOB_BYTES,
 };
 use workgraph_schema::{Document, DocumentPatch, EntityRef, SchemaError};
 
 use crate::auth::{
-    auth_rate_limit_key, build_clear_session_cookie, build_session_set_cookie,
-    ensure_demo_password_hashes, extract_session_cookie, resolve_auth, AuthRateLimiter,
-    AuthenticatedUser, SESSION_TTL_SECS,
+    auth_rate_limit_key, build_clear_oidc_tx_cookie, build_clear_session_cookie,
+    build_oidc_tx_set_cookie, build_session_set_cookie, compute_pkce_s256_challenge,
+    constant_time_str_eq, ensure_demo_password_hashes, extract_cookie_by_name,
+    extract_session_cookie, generate_oidc_token, is_https_request, resolve_auth, AuthRateLimiter,
+    AuthenticatedUser, OidcTransaction, PendingOidcStore, PendingTotpStore, PendingTotpVerify,
+    OIDC_TX_COOKIE_NAME, SESSION_TTL_SECS,
 };
 use crate::mcp::build_mcp_server;
+use crate::outbound::{
+    call_openai_compatible_chat, deliver_single_outgoing_webhook, dispatch_outgoing_webhooks,
+    send_http_request, LlmChatOutcome, DEFAULT_OUTBOUND_TIMEOUT,
+};
 use crate::realtime::{
     handle_meeting_socket, handle_workspace_socket, is_valid_meeting_id, MeetingSignalingHub,
     WorkspaceRealtimeHub,
@@ -57,8 +70,12 @@ use crate::ws::{handle_agent_socket, handle_console_socket, validate_console_ori
 
 /// Max JSON request body size accepted by `POST /api/files` (allows 10 MiB binary base64-encoded).
 const MAX_FILE_UPLOAD_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Max JSON request body size accepted by `POST /api/admin/restore`.
+const MAX_BACKUP_RESTORE_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_SEARCH_LIMIT: usize = 25;
 const MAX_SEARCH_LIMIT: usize = 100;
+const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
+const TOTP_RECOVERY_CODE_COUNT: usize = 8;
 
 const EMBEDDED_INDEX_HTML: &str = include_str!("../../../web/index.html");
 const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!("../../../web/styles.css");
@@ -79,6 +96,8 @@ pub struct ServerConfig {
     pub data_dir: Option<PathBuf>,
     /// Additional explicitly trusted browser WebSocket `Origin` values.
     pub allowed_origins: Vec<String>,
+    /// Permit outgoing webhook targets on `http://127.0.0.1` / `localhost` for local dev/testing (default `false`).
+    pub allow_local_webhooks: bool,
 }
 
 impl Default for ServerConfig {
@@ -89,6 +108,7 @@ impl Default for ServerConfig {
             demo: true,
             data_dir: None,
             allowed_origins: Vec::new(),
+            allow_local_webhooks: false,
         }
     }
 }
@@ -112,16 +132,26 @@ pub struct ServerState {
     pub blobs: Arc<BlobStore>,
     /// Tamper-proof HMAC-SHA256 session cookie authority.
     pub sessions: Arc<SessionAuthority>,
-    /// Sliding-window rate limiter guarding authentication endpoints.
+    /// Sliding-window rate limiter guarding authentication and public webhook ingress endpoints.
     pub auth_rate_limiter: Arc<AuthRateLimiter>,
+    /// Bounded TTL store of pending TOTP 2FA setup secrets awaiting verification.
+    pub pending_totp: Arc<PendingTotpStore>,
+    /// Bounded TTL store of in-flight OIDC PKCE `S256` login transactions.
+    pub pending_oidc: Arc<PendingOidcStore>,
     /// Static web asset directory (checked before `<exe_dir>/web` and compiled-in assets).
     pub web_dir: PathBuf,
     /// Explicitly configured allowed `Origin` header values for browser WebSockets.
     pub allowed_origins: Vec<String>,
+    /// Whether outgoing webhooks may target loopback (`127.0.0.1`/`localhost`) endpoints.
+    pub allow_local_webhooks: bool,
     /// Bound port used for strict loopback CSWSH `Origin` validation (when known).
     pub bound_port: Option<u16>,
-    /// Monotonic server startup timestamp for `/api/version` uptime reporting.
+    /// Monotonic server startup timestamp for `/api/version` and `/metrics` uptime reporting.
     pub started_at: Instant,
+    /// Cumulative HTTP requests served by `workdeck-server` (exposed via `/metrics`).
+    pub http_requests_total: Arc<AtomicU64>,
+    /// Currently active WebSocket connections across all WS endpoints (exposed via `/metrics`).
+    pub ws_connections_active: Arc<AtomicUsize>,
 }
 
 impl ServerState {
@@ -182,13 +212,18 @@ impl ServerState {
             blobs,
             sessions,
             auth_rate_limiter: Arc::new(AuthRateLimiter::default()),
+            pending_totp: Arc::new(PendingTotpStore::new()),
+            pending_oidc: Arc::new(PendingOidcStore::new()),
             web_dir: config.web_dir.clone(),
             allowed_origins: config.allowed_origins.clone(),
+            allow_local_webhooks: config.allow_local_webhooks,
             bound_port: bound_port.or_else(|| {
                 let p = config.bind_addr.port();
                 (p != 0).then_some(p)
             }),
             started_at: Instant::now(),
+            http_requests_total: Arc::new(AtomicU64::new(0)),
+            ws_connections_active: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -209,12 +244,19 @@ fn storage_init_error(err: StorageError) -> WorkdeckError {
 }
 
 /// Builds the complete hardened Axum [`Router`] with security-header middleware,
-/// auth & persistence endpoints, full Feishu/DingTalk office collaboration APIs,
+/// auth & persistence endpoints, TOTP 2FA & OIDC SSO, incoming/outgoing webhooks,
+/// pluggable LLM Copilot gateway, Prometheus metrics, full office collaboration APIs,
 /// external MCP gateway, conference panel operations, and CSWSH-protected WebSockets.
 pub fn build_router(state: ServerState) -> Router {
     let file_upload_route = Router::new()
         .route("/api/files", post(api_upload_file))
         .layer(DefaultBodyLimit::max(MAX_FILE_UPLOAD_BODY_BYTES));
+    let stream_upload_route = Router::new()
+        .route("/api/files/stream", post(api_upload_file_stream))
+        .layer(DefaultBodyLimit::max(MAX_STREAM_BLOB_BYTES + 1024));
+    let restore_route = Router::new()
+        .route("/api/admin/restore", post(api_admin_restore))
+        .layer(DefaultBodyLimit::max(MAX_BACKUP_RESTORE_BODY_BYTES));
 
     Router::new()
         // Static Web Console assets (CSP nonce on HTML; disk -> <exe_dir>/web -> embedded)
@@ -225,19 +267,25 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/icon.svg", get(serve_icon_svg))
         .route("/favicon.ico", get(serve_favicon))
-        // Health, Version & Authentication
+        // Health, Version, Prometheus Metrics & Authentication (Session + TOTP 2FA + OIDC SSO)
         .route("/api/health", get(api_health))
         .route("/api/version", get(api_version))
+        .route("/metrics", get(api_metrics))
         .route("/api/auth/status", get(api_auth_status))
         .route("/api/auth/setup", post(api_auth_setup))
         .route("/api/auth/login", post(api_auth_login))
         .route("/api/auth/register", post(api_auth_register))
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/demo-switch", post(api_auth_demo_switch))
+        .route("/api/auth/totp/setup", post(api_totp_setup))
+        .route("/api/auth/totp/enable", post(api_totp_enable))
+        .route("/api/auth/totp/disable", post(api_totp_disable))
+        .route("/api/auth/oidc/start", get(api_oidc_start))
+        .route("/api/auth/oidc/callback", get(api_oidc_callback))
         // Workspace Overview & Global Search
         .route("/api/workspace/summary", get(api_workspace_summary))
         .route("/api/search", get(api_search))
-        // Organization Directory & Admin
+        // Organization Directory, Admin Integrations, Backup/Restore & Storage Compaction
         .route(
             "/api/org/departments",
             get(api_list_departments).post(api_create_department),
@@ -253,7 +301,41 @@ pub fn build_router(state: ServerState) -> Router {
             get(api_list_invites).post(api_create_invite),
         )
         .route("/api/admin/export", get(api_admin_export))
-        // Team Messenger (Channels, DMs, Threads, Reactions, Edits/Deletes)
+        .merge(restore_route)
+        .route("/api/admin/compact", post(api_admin_compact))
+        .route("/api/admin/storage", get(api_admin_storage))
+        .route(
+            "/api/admin/sso",
+            get(api_admin_get_sso).put(api_admin_put_sso),
+        )
+        .route(
+            "/api/admin/llm",
+            get(api_admin_get_llm).put(api_admin_put_llm),
+        )
+        .route("/api/admin/llm/test", post(api_admin_test_llm))
+        // Enterprise Incoming & Outgoing Webhooks (Workdeck / Feishu / DingTalk compatible)
+        .route(
+            "/api/webhooks/incoming",
+            get(api_list_incoming_webhooks).post(api_create_incoming_webhook),
+        )
+        .route(
+            "/api/webhooks/incoming/{id}",
+            delete(api_delete_incoming_webhook),
+        )
+        .route("/api/hooks/in/{token}", post(api_hook_in))
+        .route(
+            "/api/webhooks/outgoing",
+            get(api_list_outgoing_webhooks).post(api_create_outgoing_webhook),
+        )
+        .route(
+            "/api/webhooks/outgoing/{id}",
+            delete(api_delete_outgoing_webhook),
+        )
+        .route(
+            "/api/webhooks/outgoing/{id}/test",
+            post(api_test_outgoing_webhook),
+        )
+        // Team Messenger (Channels, DMs, Messages, Cursor Pagination, Threads, Reactions, Edits/Deletes)
         .route(
             "/api/channels",
             get(api_list_channels).post(api_create_channel),
@@ -273,8 +355,9 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/messages/{id}",
             patch(api_edit_message).delete(api_delete_message),
         )
-        // Safe Content-Addressed File Attachments
+        // Safe Content-Addressed File Attachments (JSON + Streaming Upload + HTTP Range 206)
         .merge(file_upload_route)
+        .merge(stream_upload_route)
         .route("/api/files/{blob_id}", get(api_download_file))
         // Collaborative Docs, Spaces, Comments, Revision History & Backlinks
         .route(
@@ -318,11 +401,16 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/calendar/events/{id}",
             patch(api_update_calendar_event).delete(api_delete_calendar_event),
         )
-        // AI Copilot & External MCP Gateway
+        // AI Copilot (Deterministic + Pluggable OpenAI-Compatible LLM) & External MCP Gateway
+        .route("/api/copilot/status", get(api_copilot_status))
         .route("/api/copilot/chat", post(api_copilot_chat))
         .route("/api/mcp", post(api_mcp_rpc))
-        // Conference Panel Operations, Cordon L0-L3, Waybook SOPs, Weir OTA
+        // Conference Panel Operations, Provisioning Bundle, Cordon L0-L3, Waybook SOPs, Weir OTA
         .route("/api/panels", get(api_list_panels))
+        .route(
+            "/api/panels/provisioning-bundle",
+            post(api_panel_provisioning_bundle),
+        )
         .route("/api/actions", get(api_list_actions))
         .route("/api/panels/{id}/invoke", post(api_invoke_panel_action))
         .route("/api/consents", get(api_list_consents))
@@ -343,7 +431,10 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/ws/console/{panel_id}", get(ws_console_upgrade))
         .route("/ws/workspace", get(ws_workspace_upgrade))
         .route("/ws/meeting/{meeting_id}", get(ws_meeting_upgrade))
-        .layer(middleware::from_fn(security_headers_middleware))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers_middleware,
+        ))
         .with_state(state)
 }
 
@@ -378,8 +469,14 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-/// Security-header middleware applied to EVERY HTTP response (Modern Web Guidance & AGENTS.md III.3).
-async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+/// Security-header & request-counter middleware applied to EVERY HTTP response
+/// (Modern Web Guidance & AGENTS.md III.3).
+async fn security_headers_middleware(
+    State(state): State<ServerState>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    state.http_requests_total.fetch_add(1, Ordering::Relaxed);
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     headers.insert(
@@ -640,6 +737,23 @@ fn require_admin(auth: &AuthenticatedUser) -> Result<(), Response> {
     }
 }
 
+fn require_operator_or_admin(auth: &AuthenticatedUser) -> Result<(), Response> {
+    if auth.user.active
+        && matches!(
+            auth.user.role,
+            UserRole::Owner | UserRole::Admin | UserRole::Operator
+        )
+    {
+        Ok(())
+    } else {
+        Err(api_error(
+            StatusCode::FORBIDDEN,
+            "operator_or_admin_required",
+            "owner, administrator, or operator role is required for this operation",
+        ))
+    }
+}
+
 fn require_scope(auth: &AuthenticatedUser, scope: &'static str) -> Result<(), Response> {
     if auth.has_scope(scope) {
         Ok(())
@@ -827,12 +941,47 @@ async fn api_version(State(state): State<ServerState>) -> Response {
     resp
 }
 
+async fn api_metrics(State(state): State<ServerState>) -> Response {
+    let snapshot = match state.core.metrics_snapshot() {
+        Ok(m) => m,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let mut body = snapshot.to_prometheus_text();
+    let uptime = state.started_at.elapsed().as_secs();
+    let http_reqs = state.http_requests_total.load(Ordering::Relaxed);
+    let ws_active = state.ws_connections_active.load(Ordering::Relaxed);
+    body.push_str(&format!(
+        "# HELP workdeck_uptime_seconds Server process uptime in seconds.\n\
+         # TYPE workdeck_uptime_seconds gauge\n\
+         workdeck_uptime_seconds {uptime}\n\
+         # HELP workdeck_http_requests_total Total HTTP requests handled by workdeck-server.\n\
+         # TYPE workdeck_http_requests_total counter\n\
+         workdeck_http_requests_total {http_reqs}\n\
+         # HELP workdeck_ws_connections_active Currently active WebSocket connections.\n\
+         # TYPE workdeck_ws_connections_active gauge\n\
+         workdeck_ws_connections_active {ws_active}\n"
+    ));
+
+    let mut resp = (StatusCode::OK, body).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 async fn api_auth_status(State(state): State<ServerState>, headers: HeaderMap) -> Response {
     let initialized = match state.core.is_initialized() {
         Ok(v) => v,
         Err(err) => return map_workdeck_error(err),
     };
     let organization_name = match state.core.organization_name() {
+        Ok(v) => v,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let oidc = match state.core.public_oidc_config() {
         Ok(v) => v,
         Err(err) => return map_workdeck_error(err),
     };
@@ -858,6 +1007,8 @@ async fn api_auth_status(State(state): State<ServerState>, headers: HeaderMap) -
         "authenticated": user.is_some(),
         "user": user,
         "demo_users": demo_users,
+        "oidc_enabled": oidc.enabled,
+        "oidc_display_name": oidc.display_name,
     }))
     .into_response();
     resp.headers_mut()
@@ -934,6 +1085,8 @@ async fn api_auth_setup(
 struct AuthLoginRequest {
     email: String,
     password: String,
+    #[serde(default)]
+    totp_code: Option<String>,
 }
 
 async fn api_auth_login(
@@ -974,6 +1127,53 @@ async fn api_auth_login(
             "invalid_credentials",
             "invalid email or password",
         );
+    }
+
+    if user.totp_enabled {
+        let code_opt = req
+            .totp_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(code) = code_opt else {
+            let mut resp = (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "totp_required",
+                    "totp_required": true,
+                    "message": "Two-factor authentication code required.",
+                })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return resp;
+        };
+
+        let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+        let totp_ok = user
+            .totp_secret_b32
+            .as_deref()
+            .and_then(|b32| TotpSecret::from_base32(b32).ok())
+            .is_some_and(|secret| verify_totp_code(&secret, code, now_secs, 1));
+
+        if !totp_ok {
+            let mut remaining = user.totp_recovery_hashes.clone();
+            if verify_and_consume_recovery_code(&mut remaining, code) {
+                if let Err(err) = state.core.consume_user_recovery_hash(&user.id, remaining) {
+                    return map_workdeck_error(err);
+                }
+                if let Err(err) = state.persist_snapshot() {
+                    return map_workdeck_error(err);
+                }
+            } else {
+                return api_error(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_totp_code",
+                    "invalid two-factor authentication or recovery code",
+                );
+            }
+        }
     }
 
     let (token, _) = match state.sessions.issue(&user.id, SESSION_TTL_SECS) {
@@ -1168,6 +1368,659 @@ async fn api_auth_demo_switch(
         &token,
         &headers,
     )
+}
+
+// ---------------------------------------------------------------------------
+// TOTP Two-Factor Authentication & Enterprise OIDC SSO Endpoints
+// ---------------------------------------------------------------------------
+
+async fn api_totp_setup(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let secret = TotpSecret::generate();
+    let secret_b32 = secret.to_base32().to_string();
+    let otpauth_uri = build_otpauth_uri("Workdeck", &auth.user.email, &secret).to_string();
+    state.pending_totp.insert(auth.user.id.clone(), secret);
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "secret_b32": secret_b32,
+            "otpauth_uri": otpauth_uri,
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+#[derive(Debug, Deserialize)]
+struct TotpCodeRequest {
+    code: String,
+}
+
+async fn api_totp_enable(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<TotpCodeRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+    let secret_b32 = match state
+        .pending_totp
+        .verify_and_take(&auth.user.id, &req.code, now_secs)
+    {
+        PendingTotpVerify::Verified(b32) => b32,
+        PendingTotpVerify::MissingOrExpired => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "totp_setup_expired",
+                "no active TOTP setup found or setup expired; call /api/auth/totp/setup first",
+            );
+        }
+        PendingTotpVerify::InvalidCode => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_totp_code",
+                "invalid 6-digit TOTP verification code",
+            );
+        }
+    };
+
+    let (recovery_codes, recovery_hashes) = generate_recovery_codes(TOTP_RECOVERY_CODE_COUNT);
+    if let Err(err) = state
+        .core
+        .set_user_totp(&auth.user.id, secret_b32, recovery_hashes)
+    {
+        return map_workdeck_error(err);
+    }
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "totp_enabled": true,
+            "recovery_codes": recovery_codes,
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn api_totp_disable(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<TotpCodeRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    if !auth.user.totp_enabled {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "totp_not_enabled",
+            "two-factor authentication is not currently enabled on this account",
+        );
+    }
+
+    let code = req.code.trim();
+    if code.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_totp_code",
+            "TOTP code or recovery code is required to disable 2FA",
+        );
+    }
+
+    let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+    let totp_ok = auth
+        .user
+        .totp_secret_b32
+        .as_deref()
+        .and_then(|b32| TotpSecret::from_base32(b32).ok())
+        .is_some_and(|secret| verify_totp_code(&secret, code, now_secs, 1));
+
+    let recovery_ok = if totp_ok {
+        false
+    } else {
+        let mut hashes = auth.user.totp_recovery_hashes.clone();
+        verify_and_consume_recovery_code(&mut hashes, code)
+    };
+
+    if !totp_ok && !recovery_ok {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_totp_code",
+            "invalid two-factor authentication or recovery code",
+        );
+    }
+
+    if let Err(err) = state.core.disable_user_totp(&auth.user.id) {
+        return map_workdeck_error(err);
+    }
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    let mut resp = (StatusCode::OK, Json(json!({ "totp_enabled": false }))).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn api_admin_get_sso(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.public_oidc_config() {
+        Ok(view) => {
+            let mut resp = Json(view).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateOidcConfigRequest {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    issuer_url: Option<String>,
+    #[serde(default)]
+    authorization_endpoint: Option<String>,
+    #[serde(default)]
+    token_endpoint: Option<String>,
+    #[serde(default)]
+    userinfo_endpoint: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    client_secret: Option<String>,
+    #[serde(default)]
+    clear_client_secret: bool,
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+    #[serde(default)]
+    default_role: Option<UserRole>,
+    #[serde(default)]
+    admin_groups: Option<Vec<String>>,
+    #[serde(default)]
+    auto_provision: Option<bool>,
+}
+
+async fn api_admin_put_sso(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateOidcConfigRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let existing = match state.core.oidc_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let client_secret = if req.clear_client_secret {
+        None
+    } else if let Some(raw_secret) = req.client_secret {
+        let trimmed = raw_secret.trim();
+        if trimmed.is_empty() {
+            existing.client_secret
+        } else {
+            Some(trimmed.to_string())
+        }
+    } else {
+        existing.client_secret
+    };
+
+    let updated = OidcProviderConfig {
+        enabled: req.enabled.unwrap_or(existing.enabled),
+        display_name: req.display_name.unwrap_or(existing.display_name),
+        issuer_url: req.issuer_url.unwrap_or(existing.issuer_url),
+        authorization_endpoint: req
+            .authorization_endpoint
+            .unwrap_or(existing.authorization_endpoint),
+        token_endpoint: req.token_endpoint.unwrap_or(existing.token_endpoint),
+        userinfo_endpoint: req.userinfo_endpoint.unwrap_or(existing.userinfo_endpoint),
+        client_id: req.client_id.unwrap_or(existing.client_id),
+        client_secret,
+        scopes: req.scopes.unwrap_or(existing.scopes),
+        default_role: req.default_role.unwrap_or(existing.default_role),
+        admin_groups: req.admin_groups.unwrap_or(existing.admin_groups),
+        auto_provision: req.auto_provision.unwrap_or(existing.auto_provision),
+    };
+
+    match state.core.set_oidc_config(updated) {
+        Ok(view) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            let mut resp = Json(view).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_oidc_start(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "auth_oidc_start") {
+        return resp;
+    }
+
+    let oidc = match state.core.oidc_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return map_workdeck_error(err),
+    };
+    if !oidc.enabled {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "oidc_disabled",
+            "enterprise OIDC SSO is not enabled on this workspace",
+        );
+    }
+    if let Err(err) = validate_oidc_config(&oidc) {
+        return map_workdeck_error(err);
+    }
+
+    let state_token = generate_oidc_token(24);
+    let nonce = generate_oidc_token(24);
+    let code_verifier = generate_oidc_token(32);
+    let code_challenge = compute_pkce_s256_challenge(&code_verifier);
+
+    let scheme = if is_https_request(&headers) {
+        "https"
+    } else {
+        "http"
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("127.0.0.1:{}", state.bound_port.unwrap_or(8787)));
+    let redirect_uri = format!("{scheme}://{host}/api/auth/oidc/callback");
+
+    state.pending_oidc.insert(
+        state_token.clone(),
+        OidcTransaction {
+            code_verifier,
+            nonce: nonce.clone(),
+            redirect_uri: redirect_uri.clone(),
+            created_at: Instant::now(),
+        },
+    );
+
+    let sep = if oidc.authorization_endpoint.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    let scope_str = oidc.scopes.join(" ");
+    let location = format!(
+        "{}{sep}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
+        oidc.authorization_endpoint.trim(),
+        percent_encode_query_value(oidc.client_id.trim()),
+        percent_encode_query_value(&redirect_uri),
+        percent_encode_query_value(&scope_str),
+        percent_encode_query_value(&state_token),
+        percent_encode_query_value(&nonce),
+        percent_encode_query_value(&code_challenge),
+    );
+
+    let mut resp = StatusCode::FOUND.into_response();
+    if let Ok(val) = HeaderValue::from_str(&location) {
+        resp.headers_mut().insert(header::LOCATION, val);
+    }
+    let tx_cookie = build_oidc_tx_set_cookie(&state_token, &headers);
+    if let Ok(val) = HeaderValue::from_str(&tx_cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn api_oidc_callback(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "auth_oidc_callback") {
+        return resp;
+    }
+
+    let oidc = match state.core.oidc_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return map_workdeck_error(err),
+    };
+    if !oidc.enabled {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "oidc_disabled",
+            "enterprise OIDC SSO is not enabled on this workspace",
+        );
+    }
+    if let Err(err) = validate_oidc_config(&oidc) {
+        return map_workdeck_error(err);
+    }
+
+    if let Some(idp_err) = query_param(&uri, "error") {
+        let desc = query_param(&uri, "error_description").unwrap_or_default();
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "oidc_idp_error",
+            if desc.is_empty() {
+                format!("OIDC identity provider returned error: {idp_err}")
+            } else {
+                format!("OIDC identity provider error '{idp_err}': {desc}")
+            },
+        );
+    }
+
+    let Some(code) = query_param(&uri, "code")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "missing_oidc_code",
+            "OIDC callback missing required 'code' parameter",
+        );
+    };
+
+    let Some(state_param) = query_param(&uri, "state")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "missing_oidc_state",
+            "OIDC callback missing required 'state' parameter",
+        );
+    };
+
+    let Some(cookie_state) = extract_cookie_by_name(&headers, OIDC_TX_COOKIE_NAME) else {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "oidc_state_mismatch",
+            "missing OIDC transaction cookie; restart SSO sign-in",
+        );
+    };
+    if !constant_time_str_eq(&cookie_state, &state_param) {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "oidc_state_mismatch",
+            "OIDC state parameter does not match transaction cookie",
+        );
+    }
+
+    let Some(tx) = state.pending_oidc.take(&state_param) else {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "oidc_state_expired",
+            "OIDC login transaction expired or already consumed",
+        );
+    };
+
+    let mut form_body = format!(
+        "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+        percent_encode_query_value(&code),
+        percent_encode_query_value(&tx.redirect_uri),
+        percent_encode_query_value(oidc.client_id.trim()),
+        percent_encode_query_value(&tx.code_verifier),
+    );
+    if let Some(secret) = oidc
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        form_body.push_str("&client_secret=");
+        form_body.push_str(&percent_encode_query_value(secret));
+    }
+
+    let token_resp = match send_http_request(
+        "POST",
+        &oidc.token_endpoint,
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded"),
+            ("Accept", "application/json"),
+        ],
+        Some(form_body.into_bytes()),
+        DEFAULT_OUTBOUND_TIMEOUT,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_GATEWAY,
+                "oidc_token_exchange_failed",
+                format!("failed to contact OIDC token endpoint: {err}"),
+            );
+        }
+    };
+
+    if !(200..300).contains(&token_resp.status) {
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "oidc_token_exchange_failed",
+            format!("OIDC token endpoint returned HTTP {}", token_resp.status),
+        );
+    }
+
+    let token_json: Value = match serde_json::from_slice(&token_resp.body) {
+        Ok(v) => v,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_GATEWAY,
+                "oidc_invalid_token_response",
+                format!("invalid JSON from OIDC token endpoint: {err}"),
+            );
+        }
+    };
+
+    if let Some(id_token) = token_json.get("id_token").and_then(Value::as_str) {
+        if let Some(jwt_nonce) = extract_jwt_nonce_unverified(id_token) {
+            if !constant_time_str_eq(&jwt_nonce, &tx.nonce) {
+                return api_error(
+                    StatusCode::UNAUTHORIZED,
+                    "oidc_nonce_mismatch",
+                    "OIDC id_token nonce did not match expected transaction nonce",
+                );
+            }
+        }
+    }
+
+    let Some(access_token) = token_json
+        .get("access_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "oidc_missing_access_token",
+            "OIDC token response omitted access_token",
+        );
+    };
+
+    let bearer_header = format!("Bearer {access_token}");
+    let userinfo_resp = match send_http_request(
+        "GET",
+        &oidc.userinfo_endpoint,
+        &[
+            ("Authorization", bearer_header.as_str()),
+            ("Accept", "application/json"),
+        ],
+        None,
+        DEFAULT_OUTBOUND_TIMEOUT,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_GATEWAY,
+                "oidc_userinfo_failed",
+                format!("failed to contact OIDC userinfo endpoint: {err}"),
+            );
+        }
+    };
+
+    if !(200..300).contains(&userinfo_resp.status) {
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "oidc_userinfo_failed",
+            format!(
+                "OIDC userinfo endpoint returned HTTP {}",
+                userinfo_resp.status
+            ),
+        );
+    }
+
+    let userinfo: Value = match serde_json::from_slice(&userinfo_resp.body) {
+        Ok(v) => v,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_GATEWAY,
+                "oidc_invalid_userinfo",
+                format!("invalid JSON from OIDC userinfo endpoint: {err}"),
+            );
+        }
+    };
+
+    let Some(sub) = userinfo
+        .get("sub")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "oidc_missing_sub",
+            "OIDC userinfo response omitted required 'sub' claim",
+        );
+    };
+    let Some(email) = userinfo
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_GATEWAY,
+            "oidc_missing_email",
+            "OIDC userinfo response omitted required 'email' claim",
+        );
+    };
+    let display_name = userinfo
+        .get("name")
+        .or_else(|| userinfo.get("preferred_username"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(email);
+
+    let groups: Vec<String> = userinfo
+        .get("groups")
+        .or_else(|| userinfo.get("roles"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let user =
+        match state
+            .core
+            .provision_or_link_oidc_user(sub, email, display_name, &groups, &oidc)
+        {
+            Ok(u) => u,
+            Err(err) => return map_workdeck_error(err),
+        };
+
+    if !user.active {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "account_disabled",
+            "user account has been deactivated",
+        );
+    }
+
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    let (token, _) = match state.sessions.issue(&user.id, SESSION_TTL_SECS) {
+        Ok(pair) => pair,
+        Err(err) => return map_storage_error(err),
+    };
+
+    let mut resp = StatusCode::FOUND.into_response();
+    resp.headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_static("/"));
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+    let clear_tx = build_clear_oidc_tx_cookie(&headers);
+    if let Ok(val) = HeaderValue::from_str(&clear_tx) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    let session_cookie = build_session_set_cookie(&token, &headers);
+    if let Ok(val) = HeaderValue::from_str(&session_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+fn extract_jwt_nonce_unverified(id_token: &str) -> Option<String> {
+    let mut parts = id_token.split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?.trim_end_matches('=');
+    let bytes = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    claims
+        .get("nonce")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 // ---------------------------------------------------------------------------
@@ -1407,6 +2260,625 @@ async fn api_admin_export(State(state): State<ServerState>, headers: HeaderMap) 
     Json(bundle).into_response()
 }
 
+fn empty_storage_stats() -> StorageStats {
+    StorageStats {
+        snapshot_exists: false,
+        snapshot_bytes: 0,
+        journal_bytes: 0,
+        journal_entries: 0,
+    }
+}
+
+async fn api_admin_restore(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(bundle): Json<VerifiedBackupBundle>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    if !bundle.verify_integrity() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "backup_integrity_failed",
+            "backup bundle SHA-256 integrity verification failed",
+        );
+    }
+
+    let snapshot: PersistedWorkspaceSnapshot = match serde_json::from_str(&bundle.snapshot_json) {
+        Ok(s) => s,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_backup_snapshot",
+                format!("backup bundle contains invalid workspace snapshot JSON: {err}"),
+            );
+        }
+    };
+
+    if let Err(err) = state.core.restore_from_snapshot(snapshot) {
+        return map_workdeck_error(err);
+    }
+
+    let stats = if let Some(ref store) = state.snapshot_store {
+        let exported = match state.core.export_snapshot() {
+            Ok(s) => s,
+            Err(err) => return map_workdeck_error(err),
+        };
+        match store.compact_snapshot(&exported) {
+            Ok(st) => st,
+            Err(err) => return map_storage_error(err),
+        }
+    } else {
+        empty_storage_stats()
+    };
+
+    state.realtime.broadcast_event(&json!({
+        "type": "workspace_restored",
+        "restored_by": auth.user.id,
+        "restored_at": Utc::now(),
+    }));
+
+    Json(json!({
+        "restored": true,
+        "persistent": state.snapshot_store.is_some(),
+        "stats": stats,
+    }))
+    .into_response()
+}
+
+async fn api_admin_compact(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    if let Some(ref store) = state.snapshot_store {
+        let snap = match state.core.export_snapshot() {
+            Ok(s) => s,
+            Err(err) => return map_workdeck_error(err),
+        };
+        match store.compact_snapshot(&snap) {
+            Ok(stats) => Json(json!({
+                "persistent": true,
+                "compacted": true,
+                "stats": stats,
+            }))
+            .into_response(),
+            Err(err) => map_storage_error(err),
+        }
+    } else {
+        Json(json!({
+            "persistent": false,
+            "compacted": false,
+            "stats": empty_storage_stats(),
+        }))
+        .into_response()
+    }
+}
+
+async fn api_admin_storage(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    if let Some(ref store) = state.snapshot_store {
+        match store.stats() {
+            Ok(stats) => Json(json!({
+                "persistent": true,
+                "stats": stats,
+            }))
+            .into_response(),
+            Err(err) => map_storage_error(err),
+        }
+    } else {
+        Json(json!({
+            "persistent": false,
+            "stats": empty_storage_stats(),
+        }))
+        .into_response()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Admin LLM Provider Configuration & Test Endpoints
+// ---------------------------------------------------------------------------
+
+async fn api_admin_get_llm(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.public_llm_config() {
+        Ok(view) => {
+            let mut resp = Json(view).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateLlmConfigRequest {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    provider_name: Option<String>,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    clear_api_key: bool,
+    #[serde(default)]
+    temperature: Option<f32>,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+}
+
+async fn api_admin_put_llm(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateLlmConfigRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let existing = match state.core.llm_config() {
+        Ok(cfg) => cfg,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let api_key = if req.clear_api_key {
+        None
+    } else if let Some(raw_key) = req.api_key {
+        let trimmed = raw_key.trim();
+        if trimmed.is_empty() {
+            existing.api_key
+        } else {
+            Some(trimmed.to_string())
+        }
+    } else {
+        existing.api_key
+    };
+
+    let updated = LlmProviderConfig {
+        enabled: req.enabled.unwrap_or(existing.enabled),
+        provider_name: req.provider_name.unwrap_or(existing.provider_name),
+        base_url: req.base_url.unwrap_or(existing.base_url),
+        model: req.model.unwrap_or(existing.model),
+        api_key,
+        temperature: req.temperature.unwrap_or(existing.temperature),
+        max_tokens: req.max_tokens.unwrap_or(existing.max_tokens),
+    };
+
+    match state.core.set_llm_config(updated) {
+        Ok(view) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            let mut resp = Json(view).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_admin_test_llm(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let cfg = match state.core.llm_config() {
+        Ok(c) => c,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let started = Instant::now();
+    let result = call_openai_compatible_chat(
+        &cfg,
+        "Reply with OK to confirm Workdeck Copilot LLM connectivity.",
+        &[],
+    )
+    .await;
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    match result {
+        Ok(LlmChatOutcome::Text(text)) => Json(json!({
+            "ok": true,
+            "provider_name": cfg.provider_name,
+            "model": cfg.model,
+            "reply": text,
+            "latency_ms": latency_ms,
+        }))
+        .into_response(),
+        Ok(LlmChatOutcome::ToolCall { name, .. }) => Json(json!({
+            "ok": true,
+            "provider_name": cfg.provider_name,
+            "model": cfg.model,
+            "reply": format!("Tool call response received ({name})."),
+            "latency_ms": latency_ms,
+        }))
+        .into_response(),
+        Err(err) => Json(json!({
+            "ok": false,
+            "provider_name": cfg.provider_name,
+            "model": cfg.model,
+            "error": err,
+            "latency_ms": latency_ms,
+        }))
+        .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Enterprise Incoming & Outgoing Webhooks (Workdeck / Feishu / DingTalk)
+// ---------------------------------------------------------------------------
+
+async fn api_list_incoming_webhooks(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+    match state.core.list_incoming_webhooks() {
+        Ok(webhooks) => Json(json!({ "webhooks": webhooks })).into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateIncomingWebhookRequest {
+    name: String,
+    channel_id: String,
+    #[serde(default)]
+    with_signing_secret: bool,
+}
+
+async fn api_create_incoming_webhook(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateIncomingWebhookRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.create_incoming_webhook(
+        req.name,
+        req.channel_id,
+        auth.user.id.clone(),
+        req.with_signing_secret,
+    ) {
+        Ok(created) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            let invoke_url = format!("/api/hooks/in/{}", created.raw_token);
+            let mut resp = (
+                StatusCode::CREATED,
+                Json(json!({
+                    "webhook": created.webhook,
+                    "raw_token": created.raw_token,
+                    "raw_signing_secret": created.raw_signing_secret,
+                    "invoke_url": invoke_url,
+                })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_delete_incoming_webhook(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.delete_incoming_webhook(&id) {
+        Ok(webhook) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            Json(json!({ "webhook": webhook })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_hook_in(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(token): Path<String>,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "webhook_in") {
+        return resp;
+    }
+
+    if body.len() > MAX_WEBHOOK_PAYLOAD_BYTES {
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("incoming webhook payload exceeds {MAX_WEBHOOK_PAYLOAD_BYTES} byte limit"),
+        );
+    }
+
+    let sig_header = headers
+        .get("x-workdeck-signature-256")
+        .or_else(|| headers.get("x-workdeck-signature"))
+        .or_else(|| headers.get("x-hub-signature-256"))
+        .and_then(|v| v.to_str().ok());
+
+    let webhook = match state
+        .core
+        .authenticate_incoming_webhook_request(&token, &body, sig_header)
+    {
+        Ok(wh) => wh,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let raw_json: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                format!("incoming webhook body must be valid JSON: {err}"),
+            );
+        }
+    };
+
+    let (normalized_body, optional_title) = match normalize_incoming_webhook_payload(&raw_json) {
+        Ok(pair) => pair,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let final_body = match optional_title {
+        Some(title) if !normalized_body.starts_with(&title) => {
+            format!("**{title}**\n{normalized_body}")
+        }
+        _ => normalized_body,
+    };
+
+    let input = PostMessageInput {
+        channel: webhook.channel_id.clone(),
+        author: format!("{} [Bot]", webhook.name),
+        author_id: Some(format!("bot:{}", webhook.id)),
+        body: final_body,
+        thread_root_id: None,
+        attachments: Vec::new(),
+        card: None,
+    };
+
+    match state.core.post_message_full(input) {
+        Ok(message) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "message_created",
+                "channel": message.channel,
+                "message": message,
+                "source": "incoming_webhook",
+                "webhook_id": webhook.id,
+            }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "message.posted".to_string(),
+                json!({
+                    "channel": message.channel,
+                    "message": message,
+                    "source": "incoming_webhook",
+                    "webhook_id": webhook.id,
+                }),
+            );
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "message_id": message.id,
+                    "channel": message.channel,
+                })),
+            )
+                .into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_list_outgoing_webhooks(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let webhooks = match state.core.list_outgoing_webhooks() {
+        Ok(w) => w,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let deliveries = match state.core.list_webhook_deliveries(None) {
+        Ok(d) => d,
+        Err(err) => return map_workdeck_error(err),
+    };
+    Json(json!({
+        "webhooks": webhooks,
+        "deliveries": deliveries,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateOutgoingWebhookRequest {
+    name: String,
+    url: String,
+    events: Vec<String>,
+}
+
+async fn api_create_outgoing_webhook(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateOutgoingWebhookRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.create_outgoing_webhook(
+        req.name,
+        req.url,
+        req.events,
+        auth.user.id.clone(),
+        state.allow_local_webhooks,
+    ) {
+        Ok(created) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            let mut resp = (
+                StatusCode::CREATED,
+                Json(json!({
+                    "webhook": created.webhook,
+                    "signing_secret": created.raw_signing_secret,
+                })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_delete_outgoing_webhook(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.delete_outgoing_webhook(&id) {
+        Ok(webhook) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            Json(json!({ "webhook": webhook })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_test_outgoing_webhook(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let snapshot = match state.core.export_snapshot() {
+        Ok(s) => s,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let Some(webhook) = snapshot.outgoing_webhooks.into_iter().find(|w| w.id == id) else {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("outgoing webhook '{id}' not found"),
+        );
+    };
+
+    let delivery = deliver_single_outgoing_webhook(
+        &webhook,
+        "webhook.test",
+        &json!({
+            "message": "Workdeck outgoing webhook test ping",
+            "webhook_id": webhook.id,
+            "triggered_by": auth.user.email,
+        }),
+        state.allow_local_webhooks,
+    )
+    .await;
+
+    let _ = state.core.record_webhook_delivery(delivery.clone());
+    let _ = state.persist_snapshot();
+
+    Json(json!({ "delivery": delivery })).into_response()
+}
+
 // ---------------------------------------------------------------------------
 // Team Messenger Endpoints
 // ---------------------------------------------------------------------------
@@ -1591,9 +3063,23 @@ async fn api_list_messages(
         Ok(a) => a,
         Err(resp) => return resp,
     };
-    let channel = query_param(&uri, "channel");
+    let channel = query_param(&uri, "channel").filter(|s| !s.trim().is_empty());
     let top_level_only = query_param(&uri, "top_level_only")
         .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1"));
+    let before = query_param(&uri, "before").filter(|s| !s.trim().is_empty());
+    let limit_param = match query_param(&uri, "limit").filter(|s| !s.trim().is_empty()) {
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) => Some(n),
+            Err(_) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_limit",
+                    format!("invalid pagination limit '{raw}'"),
+                );
+            }
+        },
+        None => None,
+    };
 
     let restricted = match restricted_channel_keys_for_user(&state.core, &auth) {
         Ok(r) => r,
@@ -1610,6 +3096,38 @@ async fn api_list_messages(
         }
     }
 
+    if before.is_some() || limit_param.is_some() {
+        let limit = limit_param.unwrap_or(DEFAULT_MESSAGE_PAGE_LIMIT);
+        let paginated = if channel.is_none() && !restricted.is_empty() {
+            match state.core.list_messages(None) {
+                Ok(all) => {
+                    let visible: Vec<_> = all
+                        .into_iter()
+                        .filter(|m| !restricted.contains(&normalize_channel_slug(&m.channel)))
+                        .collect();
+                    paginate_messages(&visible, None, before.as_deref(), limit, top_level_only)
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            state.core.list_messages_paginated(
+                channel.as_deref(),
+                before.as_deref(),
+                limit,
+                top_level_only,
+            )
+        };
+
+        return match paginated {
+            Ok((messages, next_cursor)) => Json(json!({
+                "messages": messages,
+                "next_cursor": next_cursor,
+            }))
+            .into_response(),
+            Err(err) => map_workdeck_error(err),
+        };
+    }
+
     match state.core.list_messages(channel.as_deref()) {
         Ok(messages) => {
             let filtered: Vec<_> = messages
@@ -1617,7 +3135,11 @@ async fn api_list_messages(
                 .filter(|m| !restricted.contains(&normalize_channel_slug(&m.channel)))
                 .filter(|m| !top_level_only || m.thread_root_id.is_none())
                 .collect();
-            Json(json!({ "messages": filtered })).into_response()
+            Json(json!({
+                "messages": filtered,
+                "next_cursor": Value::Null,
+            }))
+            .into_response()
         }
         Err(err) => map_workdeck_error(err),
     }
@@ -1695,6 +3217,14 @@ async fn api_post_message(
                 "channel": message.channel,
                 "message": message,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "message.posted".to_string(),
+                json!({
+                    "channel": message.channel,
+                    "message": message,
+                }),
+            );
             (StatusCode::CREATED, Json(json!({ "message": message }))).into_response()
         }
         Err(err) => map_workdeck_error(err),
@@ -1918,6 +3448,81 @@ async fn api_upload_file(
     (StatusCode::CREATED, Json(json!({ "file": registered }))).into_response()
 }
 
+async fn api_upload_file_stream(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let filename = headers
+        .get("x-workdeck-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_header_value)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "upload.bin".to_string());
+
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+
+    let blobs = Arc::clone(&state.blobs);
+    let uploader_id = auth.user.id.clone();
+    let stored = match tokio::task::spawn_blocking(move || {
+        blobs.put_from_reader(
+            &filename,
+            &content_type,
+            &uploader_id,
+            Cursor::new(body),
+            MAX_STREAM_BLOB_BYTES,
+        )
+    })
+    .await
+    {
+        Ok(Ok(m)) => m,
+        Ok(Err(err)) => return map_storage_error(err),
+        Err(err) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "upload_task_failed",
+                format!("streaming upload worker failed: {err}"),
+            );
+        }
+    };
+
+    let meta = BlobMetadata {
+        blob_id: stored.blob_id,
+        filename: stored.filename,
+        content_type: stored.content_type,
+        size_bytes: stored.size_bytes,
+        sha256_hex: stored.sha256_hex,
+        uploaded_by: stored.uploaded_by,
+        created_at: stored.uploaded_at,
+    };
+
+    let registered = match state.core.register_blob_meta(meta) {
+        Ok(m) => m,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    (StatusCode::CREATED, Json(json!({ "file": registered }))).into_response()
+}
+
 async fn api_download_file(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -1940,6 +3545,70 @@ async fn api_download_file(
         Err(err) => return map_workdeck_error(err),
     };
 
+    let safe_ct = normalize_content_type(&meta.content_type);
+    let disposition = content_disposition_for(&meta.filename, &safe_ct);
+
+    if let Some(range_val) = headers.get(header::RANGE) {
+        let range_str = range_val.to_str().unwrap_or("");
+        let Some((start, end_inclusive)) = parse_single_byte_range(range_str, meta.size_bytes)
+        else {
+            let mut resp = api_error(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "range_not_satisfiable",
+                format!("requested byte range is not satisfiable for '{blob_id}'"),
+            );
+            resp.headers_mut()
+                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            if let Ok(val) = HeaderValue::from_str(&format!("bytes */{}", meta.size_bytes)) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, val);
+            }
+            return resp;
+        };
+
+        let (slice, total_len) = match state
+            .blobs
+            .get_range(&meta.sha256_hex, start, end_inclusive)
+        {
+            Ok(pair) => pair,
+            Err(StorageError::BlobNotFound(_)) => {
+                return api_error(
+                    StatusCode::NOT_FOUND,
+                    "blob_not_found",
+                    format!("blob payload for '{blob_id}' is missing from storage"),
+                );
+            }
+            Err(err) => return map_storage_error(err),
+        };
+
+        let slice_len = slice.len();
+        let actual_end =
+            start.saturating_add(u64::try_from(slice_len).unwrap_or(0).saturating_sub(1));
+        let mut resp = (StatusCode::PARTIAL_CONTENT, slice).into_response();
+        let resp_headers = resp.headers_mut();
+        if let Ok(val) = HeaderValue::from_str(&safe_ct) {
+            resp_headers.insert(header::CONTENT_TYPE, val);
+        }
+        if let Ok(val) = HeaderValue::from_str(&disposition) {
+            resp_headers.insert(header::CONTENT_DISPOSITION, val);
+        }
+        resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if let Ok(val) = HeaderValue::from_str(&format!("bytes {start}-{actual_end}/{total_len}")) {
+            resp_headers.insert(header::CONTENT_RANGE, val);
+        }
+        if let Ok(val) = HeaderValue::from_str(&slice_len.to_string()) {
+            resp_headers.insert(header::CONTENT_LENGTH, val);
+        }
+        resp_headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        );
+        return resp;
+    }
+
     let bytes = match state.blobs.get_bytes(&meta.sha256_hex) {
         Ok(Some(b)) => b,
         Ok(None) => {
@@ -1952,9 +3621,6 @@ async fn api_download_file(
         Err(err) => return map_storage_error(err),
     };
 
-    let safe_ct = normalize_content_type(&meta.content_type);
-    let disposition = content_disposition_for(&meta.filename, &safe_ct);
-
     let mut resp = (StatusCode::OK, bytes).into_response();
     let resp_headers = resp.headers_mut();
     if let Ok(val) = HeaderValue::from_str(&safe_ct) {
@@ -1963,6 +3629,7 @@ async fn api_download_file(
     if let Ok(val) = HeaderValue::from_str(&disposition) {
         resp_headers.insert(header::CONTENT_DISPOSITION, val);
     }
+    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     resp_headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -2391,6 +4058,11 @@ async fn api_create_task(
                 "task_id": task.id,
                 "task": task,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "task.created".to_string(),
+                json!({ "task": task }),
+            );
             (StatusCode::CREATED, Json(json!({ "task": task }))).into_response()
         }
         Err(err) => map_workdeck_error(err),
@@ -2468,6 +4140,11 @@ async fn api_update_task(
                 "task_id": task.id,
                 "task": task,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "task.updated".to_string(),
+                json!({ "task": task }),
+            );
             Json(json!({ "task": task })).into_response()
         }
         Err(err) => map_workdeck_error(err),
@@ -2619,6 +4296,11 @@ async fn api_submit_approval(
                 "approval_id": approval.id,
                 "approval": approval,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "approval.submitted".to_string(),
+                json!({ "approval": approval }),
+            );
             (StatusCode::CREATED, Json(json!({ "approval": approval }))).into_response()
         }
         Err(err) => map_workdeck_error(err),
@@ -2660,6 +4342,11 @@ async fn api_decide_approval(
                 "approval_id": approval.id,
                 "approval": approval,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "approval.decided".to_string(),
+                json!({ "approval": approval }),
+            );
             Json(json!({ "approval": approval })).into_response()
         }
         Err(err) => map_workdeck_error(err),
@@ -2797,6 +4484,11 @@ async fn api_create_calendar_event(
                 "event_id": event.id,
                 "event": event,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "calendar.event_created".to_string(),
+                json!({ "event": event }),
+            );
             (StatusCode::CREATED, Json(json!({ "event": event }))).into_response()
         }
         Err(err) => map_workdeck_error(err),
@@ -3085,6 +4777,22 @@ async fn api_search(State(state): State<ServerState>, headers: HeaderMap, uri: U
 // AI Copilot & External MCP Gateway Endpoints
 // ---------------------------------------------------------------------------
 
+async fn api_copilot_status(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match state.core.public_llm_config() {
+        Ok(cfg) => Json(json!({
+            "llm_enabled": cfg.enabled,
+            "provider_name": cfg.provider_name,
+            "model": cfg.model,
+        }))
+        .into_response(),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct CopilotChatRequest {
     prompt: String,
@@ -3101,19 +4809,60 @@ async fn api_copilot_chat(
     };
 
     let ctx = auth.execution_context(Some("workdeck-copilot".to_string()));
-    match state.core.copilot_prompt(&ctx, &req.prompt).await {
-        Ok(reply) => {
-            if matches!(
-                reply.status.as_str(),
-                "completed" | "consent_required" | "sop_started"
-            ) {
-                let _ = state.persist_snapshot();
-                broadcast_copilot_side_effects(&state.realtime, &reply);
+    let trimmed = req.prompt.trim();
+    let llm_cfg = state.core.llm_config().unwrap_or_default();
+
+    let (reply, engine) = if llm_cfg.enabled && !trimmed.starts_with('/') && !trimmed.is_empty() {
+        let tools = state.core.cordon_openai_tools_for(&ctx);
+        match call_openai_compatible_chat(&llm_cfg, trimmed, &tools).await {
+            Ok(LlmChatOutcome::Text(text)) => (
+                CopilotReply {
+                    reply: text,
+                    action_invoked: None,
+                    status: "completed".to_string(),
+                    data: None,
+                    pending_consent: None,
+                    card: None,
+                    audit_seq: None,
+                    audit_hash: None,
+                },
+                "llm",
+            ),
+            Ok(LlmChatOutcome::ToolCall { name, arguments }) => {
+                match state
+                    .core
+                    .execute_llm_tool_call(&ctx, &name, arguments)
+                    .await
+                {
+                    Ok(r) => (r, "llm"),
+                    Err(err) => return map_workdeck_error(err),
+                }
             }
-            Json(reply).into_response()
+            Err(_) => match state.core.copilot_prompt(&ctx, &req.prompt).await {
+                Ok(r) => (r, "deterministic_fallback"),
+                Err(err) => return map_workdeck_error(err),
+            },
         }
-        Err(err) => map_workdeck_error(err),
+    } else {
+        match state.core.copilot_prompt(&ctx, &req.prompt).await {
+            Ok(r) => (r, "deterministic"),
+            Err(err) => return map_workdeck_error(err),
+        }
+    };
+
+    if matches!(
+        reply.status.as_str(),
+        "completed" | "consent_required" | "sop_started"
+    ) {
+        let _ = state.persist_snapshot();
+        broadcast_copilot_side_effects(&state.realtime, &reply);
     }
+
+    let mut payload = serde_json::to_value(&reply).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("engine".to_string(), Value::String(engine.to_string()));
+    }
+    Json(payload).into_response()
 }
 
 fn broadcast_copilot_side_effects(
@@ -3259,6 +5008,152 @@ async fn api_list_panels(State(state): State<ServerState>, headers: HeaderMap) -
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct ProvisioningBundleRequest {
+    panel_id: String,
+    #[serde(default)]
+    room_name: Option<String>,
+    #[serde(default)]
+    server_url: Option<String>,
+    #[serde(default)]
+    ota_channel: Option<String>,
+}
+
+async fn api_panel_provisioning_bundle(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<ProvisioningBundleRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    let panel_id = req.panel_id.trim();
+    if panel_id.is_empty()
+        || panel_id.len() > 64
+        || !panel_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_panel_id",
+            "panel_id must be 1..=64 ASCII alphanumeric, '-', '_', or '.' characters",
+        );
+    }
+
+    let room_name = req
+        .room_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(panel_id)
+        .to_string();
+    if room_name.len() > 128 || room_name.chars().any(char::is_control) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_room_name",
+            "room_name must be <= 128 characters without control characters",
+        );
+    }
+
+    let server_url = match req
+        .server_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_server_url",
+                    "server_url must not contain whitespace or control characters",
+                );
+            }
+            raw.trim_end_matches('/').to_string()
+        }
+        None => {
+            let scheme = if is_https_request(&headers) {
+                "wss"
+            } else {
+                "ws"
+            };
+            let host = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("127.0.0.1:{}", state.bound_port.unwrap_or(8787)));
+            format!("{scheme}://{host}")
+        }
+    };
+
+    let ota_channel = req
+        .ota_channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEMO_ANDROID_CHANNEL)
+        .to_string();
+    if ota_channel.len() > 32
+        || !ota_channel
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_ota_channel",
+            "ota_channel must be 1..=32 ASCII alphanumeric, '-', or '_' characters",
+        );
+    }
+
+    let ws_agent_url = format!("{server_url}/ws/agent/{panel_id}");
+    let ota = state.core.ota();
+    let verifying_key_hex = ota.verifying_key_hex();
+    let pinned_cert = ota.pinned_signing_cert_sha256();
+    let device_admin_receiver = format!("{DEMO_ANDROID_PACKAGE}/.WorkdeckDeviceAdminReceiver");
+
+    let bundle = json!({
+        "schema": "workdeck-panel-provision-v1",
+        "generated_at": Utc::now().to_rfc3339(),
+        "generated_by": auth.user.email,
+        "panel_id": panel_id,
+        "room_name": room_name,
+        "server_url": server_url,
+        "ws_agent_url": ws_agent_url,
+        "wire_protocol_version": WIRE_PROTOCOL_VERSION,
+        "package_name": DEMO_ANDROID_PACKAGE,
+        "device_admin_receiver": device_admin_receiver,
+        "ota": {
+            "channel": ota_channel,
+            "key_id": ota.key_id(),
+            "verifying_key_hex": verifying_key_hex,
+            "pinned_signing_cert_sha256": pinned_cert,
+        }
+    });
+
+    let adb_command = format!(
+        "adb shell dpm set-device-owner {device_admin_receiver} && adb shell am start -n {DEMO_ANDROID_PACKAGE}/.MainActivity --es panel_id '{}' --es room_name '{}' --es server_url '{}' --es ota_channel '{}' --es ota_verifying_key_hex '{}'",
+        shell_single_quote_escape(panel_id),
+        shell_single_quote_escape(&room_name),
+        shell_single_quote_escape(&server_url),
+        shell_single_quote_escape(&ota_channel),
+        verifying_key_hex,
+    );
+
+    Json(json!({
+        "bundle": bundle,
+        "adb_command": adb_command,
+    }))
+    .into_response()
+}
+
 async fn api_list_actions(State(state): State<ServerState>, headers: HeaderMap) -> Response {
     let _auth = match require_auth(&state, &headers) {
         Ok(a) => a,
@@ -3370,6 +5265,15 @@ async fn api_resolve_consent(
                 "status": "approved",
                 "request_id": request_id,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "consent.resolved".to_string(),
+                json!({
+                    "request_id": request_id,
+                    "status": "approved",
+                    "resolved_by": auth.user.email,
+                }),
+            );
             Json(json!({
                 "status": "approved",
                 "request_id": request_id,
@@ -3385,6 +5289,15 @@ async fn api_resolve_consent(
                 "status": "rejected",
                 "request_id": request_id,
             }));
+            dispatch_outgoing_webhooks(
+                state.clone(),
+                "consent.resolved".to_string(),
+                json!({
+                    "request_id": request_id,
+                    "status": "rejected",
+                    "resolved_by": auth.user.email,
+                }),
+            );
             Json(json!({
                 "status": "rejected",
                 "request_id": request_id,
@@ -3619,6 +5532,23 @@ async fn api_ota_verify(
 // WebSocket Upgrade Endpoints
 // ---------------------------------------------------------------------------
 
+struct WsConnectionGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl WsConnectionGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self { counter }
+    }
+}
+
+impl Drop for WsConnectionGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 async fn ws_agent_upgrade(
     ws: WebSocketUpgrade,
     Path(panel_id): Path<String>,
@@ -3633,7 +5563,11 @@ async fn ws_agent_upgrade(
     }
     let core = Arc::clone(&state.core);
     let hub = Arc::clone(&state.hub);
-    ws.on_upgrade(move |socket| handle_agent_socket(socket, panel_id, core, hub))
+    let ws_counter = Arc::clone(&state.ws_connections_active);
+    ws.on_upgrade(move |socket| async move {
+        let _guard = WsConnectionGuard::new(ws_counter);
+        handle_agent_socket(socket, panel_id, core, hub).await;
+    })
 }
 
 async fn ws_console_upgrade(
@@ -3655,7 +5589,11 @@ async fn ws_console_upgrade(
     }
     let core = Arc::clone(&state.core);
     let hub = Arc::clone(&state.hub);
-    ws.on_upgrade(move |socket| handle_console_socket(socket, panel_id, core, hub))
+    let ws_counter = Arc::clone(&state.ws_connections_active);
+    ws.on_upgrade(move |socket| async move {
+        let _guard = WsConnectionGuard::new(ws_counter);
+        handle_console_socket(socket, panel_id, core, hub).await;
+    })
 }
 
 async fn ws_workspace_upgrade(
@@ -3675,7 +5613,11 @@ async fn ws_workspace_upgrade(
         Err(resp) => return resp,
     };
     let realtime = Arc::clone(&state.realtime);
-    ws.on_upgrade(move |socket| handle_workspace_socket(socket, auth, realtime))
+    let ws_counter = Arc::clone(&state.ws_connections_active);
+    ws.on_upgrade(move |socket| async move {
+        let _guard = WsConnectionGuard::new(ws_counter);
+        handle_workspace_socket(socket, auth, realtime).await;
+    })
 }
 
 async fn ws_meeting_upgrade(
@@ -3703,7 +5645,11 @@ async fn ws_meeting_upgrade(
         Err(resp) => return resp,
     };
     let meetings = Arc::clone(&state.meetings);
-    ws.on_upgrade(move |socket| handle_meeting_socket(socket, meeting_id, auth, meetings))
+    let ws_counter = Arc::clone(&state.ws_connections_active);
+    ws.on_upgrade(move |socket| async move {
+        let _guard = WsConnectionGuard::new(ws_counter);
+        handle_meeting_socket(socket, meeting_id, auth, meetings).await;
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3806,6 +5752,46 @@ fn from_hex_digit(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+fn percent_decode_header_value(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' && idx + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                from_hex_digit(bytes[idx + 1]),
+                from_hex_digit(bytes[idx + 2]),
+            ) {
+                out.push((h << 4) | l);
+                idx += 3;
+                continue;
+            }
+        }
+        out.push(bytes[idx]);
+        idx += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn percent_encode_query_value(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len() * 3);
+    for &byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
+    }
+    out
+}
+
+fn shell_single_quote_escape(input: &str) -> String {
+    input.replace('\'', "'\\''")
 }
 
 #[cfg(test)]

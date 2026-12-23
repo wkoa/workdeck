@@ -2,22 +2,45 @@
 //! `ExecutionContext` derivation for `workdeck-server`.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fmt;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::http::{header, HeaderMap};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use chrono::Utc;
 use cordon_core::{AgentIdentity, ExecutionContext};
+use rand::RngCore;
+use sha2::{Digest, Sha256};
 use workdeck_core::{
     execution_context_for_user, UserAccount, WorkdeckError, WorkdeckState, DEFAULT_PRINCIPAL_ID,
 };
-use workdeck_storage::{PasswordHasher, SessionAuthority, StorageError, PASSWORD_SCHEME_PREFIX};
+use workdeck_storage::{
+    verify_totp_code, PasswordHasher, SessionAuthority, StorageError, TotpSecret,
+    PASSWORD_SCHEME_PREFIX,
+};
 
 /// Name of the `HttpOnly` session cookie issued upon login, setup, registration, or demo switch.
 pub const SESSION_COOKIE_NAME: &str = "workdeck_session";
 
+/// Name of the `HttpOnly` transaction cookie binding an in-flight OIDC PKCE `state` parameter.
+pub const OIDC_TX_COOKIE_NAME: &str = "workdeck_oidc_tx";
+
 /// Session cookie lifetime in seconds (7 days).
 pub const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
+
+/// Lifetime of a pending TOTP 2FA setup challenge in seconds (10 minutes).
+pub const PENDING_TOTP_TTL_SECS: u64 = 600;
+
+/// Maximum number of concurrent pending TOTP setup entries held in memory.
+pub const MAX_PENDING_TOTP_ENTRIES: usize = 1024;
+
+/// Lifetime of an in-flight OIDC PKCE login transaction in seconds (10 minutes).
+pub const PENDING_OIDC_TTL_SECS: u64 = 600;
+
+/// Maximum number of concurrent in-flight OIDC transactions held in memory.
+pub const MAX_PENDING_OIDC_ENTRIES: usize = 1024;
 
 /// Demo-only password assigned to RFC 2606 seeded accounts (`alice@example.com`,
 /// `bob@example.com`, `carol@example.com`) when `--demo` mode is active.
@@ -347,8 +370,8 @@ pub fn resolve_auth(
     Err(AuthFailure::MissingSession)
 }
 
-/// Extracts the `workdeck_session` cookie value from HTTP request `Cookie` headers.
-pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+/// Extracts a named cookie value from HTTP request `Cookie` headers.
+pub fn extract_cookie_by_name(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
     for raw_header in headers.get_all(header::COOKIE) {
         let Ok(cookie_str) = raw_header.to_str() else {
             continue;
@@ -356,7 +379,7 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
         for pair in cookie_str.split(';') {
             let trimmed = pair.trim();
             if let Some((name, value)) = trimmed.split_once('=') {
-                if name.trim() == SESSION_COOKIE_NAME {
+                if name.trim() == cookie_name {
                     let clean = value.trim().trim_matches('"');
                     if !clean.is_empty() {
                         return Some(clean.to_string());
@@ -366,6 +389,11 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
         }
     }
     None
+}
+
+/// Extracts the `workdeck_session` cookie value from HTTP request `Cookie` headers.
+pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    extract_cookie_by_name(headers, SESSION_COOKIE_NAME)
 }
 
 /// Returns `true` if a reverse proxy forwarded the request over HTTPS (`X-Forwarded-Proto: https`).
@@ -398,6 +426,278 @@ pub fn build_clear_session_cookie(headers: &HeaderMap) -> String {
         ""
     };
     format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure_suffix}")
+}
+
+/// Formats the `Set-Cookie` header binding an in-flight OIDC PKCE `state` token for 10 minutes.
+pub fn build_oidc_tx_set_cookie(state_token: &str, headers: &HeaderMap) -> String {
+    let secure_suffix = if is_https_request(headers) {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!(
+        "{OIDC_TX_COOKIE_NAME}={state_token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={PENDING_OIDC_TTL_SECS}{secure_suffix}"
+    )
+}
+
+/// Formats the `Set-Cookie` header expiring and clearing the `workdeck_oidc_tx` cookie.
+pub fn build_clear_oidc_tx_cookie(headers: &HeaderMap) -> String {
+    let secure_suffix = if is_https_request(headers) {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("{OIDC_TX_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure_suffix}")
+}
+
+/// Generates a URL-safe base64url (unpadded) cryptographic token of `num_bytes` OS random bytes.
+pub fn generate_oidc_token(num_bytes: usize) -> String {
+    let mut raw = vec![0u8; num_bytes];
+    rand::rngs::OsRng.fill_bytes(&mut raw);
+    URL_SAFE_NO_PAD.encode(raw)
+}
+
+/// Computes the RFC 7636 PKCE `S256` code challenge (`BASE64URL(SHA256(code_verifier))`).
+pub fn compute_pkce_s256_challenge(code_verifier: &str) -> String {
+    let digest = Sha256::digest(code_verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+/// Constant-time comparison of two UTF-8 strings (used for OIDC `state` and `nonce` checks).
+pub fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[derive(Debug)]
+struct PendingTotpEntry {
+    secret: TotpSecret,
+    created_at: Instant,
+}
+
+/// Outcome of verifying a user's pending TOTP setup code against [`PendingTotpStore`].
+pub enum PendingTotpVerify {
+    /// No pending setup exists for this user or the 10-minute TTL elapsed.
+    MissingOrExpired,
+    /// Pending setup is active, but the supplied 6-digit code did not match.
+    InvalidCode,
+    /// Verification succeeded; carries the unpadded Base32 secret to persist on the user account.
+    Verified(String),
+}
+
+impl fmt::Debug for PendingTotpVerify {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingOrExpired => f.write_str("PendingTotpVerify::MissingOrExpired"),
+            Self::InvalidCode => f.write_str("PendingTotpVerify::InvalidCode"),
+            Self::Verified(_) => f.write_str("PendingTotpVerify::Verified([REDACTED])"),
+        }
+    }
+}
+
+/// Bounded-memory, TTL-enforced store of pending TOTP 2FA secrets awaiting user confirmation.
+#[derive(Debug)]
+pub struct PendingTotpStore {
+    ttl: Duration,
+    max_entries: usize,
+    entries: Mutex<HashMap<String, PendingTotpEntry>>,
+}
+
+impl Default for PendingTotpStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PendingTotpStore {
+    /// Creates a [`PendingTotpStore`] with a 10-minute TTL and 1024-entry capacity cap.
+    pub fn new() -> Self {
+        Self::with_limits(
+            Duration::from_secs(PENDING_TOTP_TTL_SECS),
+            MAX_PENDING_TOTP_ENTRIES,
+        )
+    }
+
+    /// Creates a [`PendingTotpStore`] with custom TTL and capacity bounds.
+    pub fn with_limits(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Records (or replaces) a pending [`TotpSecret`] for `user_id`, pruning expired entries.
+    pub fn insert(&self, user_id: String, secret: TotpSecret) {
+        self.insert_at(user_id, secret, Instant::now());
+    }
+
+    /// Records a pending [`TotpSecret`] at an explicit monotonic timestamp `now`.
+    pub fn insert_at(&self, user_id: String, secret: TotpSecret, now: Instant) {
+        let Ok(mut map) = self.entries.lock() else {
+            return;
+        };
+        map.retain(|_, entry| now.saturating_duration_since(entry.created_at) < self.ttl);
+        if !map.contains_key(&user_id) && map.len() >= self.max_entries {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.created_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(
+            user_id,
+            PendingTotpEntry {
+                secret,
+                created_at: now,
+            },
+        );
+    }
+
+    /// Verifies `code` against the pending TOTP secret for `user_id` at `unix_secs` (±1 step).
+    /// Consumes and removes the pending entry upon successful verification.
+    pub fn verify_and_take(&self, user_id: &str, code: &str, unix_secs: u64) -> PendingTotpVerify {
+        self.verify_and_take_at(user_id, code, unix_secs, Instant::now())
+    }
+
+    /// Verifies `code` at an explicit monotonic instant `now` and wall-clock `unix_secs`.
+    pub fn verify_and_take_at(
+        &self,
+        user_id: &str,
+        code: &str,
+        unix_secs: u64,
+        now: Instant,
+    ) -> PendingTotpVerify {
+        let Ok(mut map) = self.entries.lock() else {
+            return PendingTotpVerify::MissingOrExpired;
+        };
+        let expired = map
+            .get(user_id)
+            .map(|entry| now.saturating_duration_since(entry.created_at) >= self.ttl);
+        match expired {
+            None => return PendingTotpVerify::MissingOrExpired,
+            Some(true) => {
+                map.remove(user_id);
+                return PendingTotpVerify::MissingOrExpired;
+            }
+            Some(false) => {}
+        }
+
+        let is_valid = map
+            .get(user_id)
+            .is_some_and(|entry| verify_totp_code(&entry.secret, code, unix_secs, 1));
+        if !is_valid {
+            return PendingTotpVerify::InvalidCode;
+        }
+
+        match map.remove(user_id) {
+            Some(entry) => PendingTotpVerify::Verified(entry.secret.to_base32().to_string()),
+            None => PendingTotpVerify::MissingOrExpired,
+        }
+    }
+}
+
+/// In-flight OpenID Connect PKCE `S256` authentication transaction (redacted in `Debug`).
+#[derive(Clone)]
+pub struct OidcTransaction {
+    /// High-entropy RFC 7636 PKCE `code_verifier` sent only during server-side token exchange.
+    pub code_verifier: String,
+    /// Expected OIDC `nonce` claim for replay protection.
+    pub nonce: String,
+    /// Exact `redirect_uri` sent to the authorization endpoint.
+    pub redirect_uri: String,
+    /// Monotonic creation instant used to enforce the 10-minute transaction TTL.
+    pub created_at: Instant,
+}
+
+impl fmt::Debug for OidcTransaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcTransaction")
+            .field("code_verifier", &"[REDACTED]")
+            .field("nonce", &"[REDACTED]")
+            .field("redirect_uri", &self.redirect_uri)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// Bounded-memory, single-use, TTL-enforced store of active OIDC PKCE transactions keyed by `state`.
+#[derive(Debug)]
+pub struct PendingOidcStore {
+    ttl: Duration,
+    max_entries: usize,
+    entries: Mutex<HashMap<String, OidcTransaction>>,
+}
+
+impl Default for PendingOidcStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PendingOidcStore {
+    /// Creates a [`PendingOidcStore`] with a 10-minute TTL and 1024-entry capacity cap.
+    pub fn new() -> Self {
+        Self::with_limits(
+            Duration::from_secs(PENDING_OIDC_TTL_SECS),
+            MAX_PENDING_OIDC_ENTRIES,
+        )
+    }
+
+    /// Creates a [`PendingOidcStore`] with custom TTL and capacity bounds.
+    pub fn with_limits(ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            ttl,
+            max_entries,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Stores an in-flight [`OidcTransaction`] keyed by `state_token`.
+    pub fn insert(&self, state_token: String, tx: OidcTransaction) {
+        let Ok(mut map) = self.entries.lock() else {
+            return;
+        };
+        let now = tx.created_at;
+        map.retain(|_, entry| now.saturating_duration_since(entry.created_at) < self.ttl);
+        if map.len() >= self.max_entries {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.created_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(state_token, tx);
+    }
+
+    /// Atomically removes and returns an unexpired [`OidcTransaction`] matching `state_token`.
+    pub fn take(&self, state_token: &str) -> Option<OidcTransaction> {
+        self.take_at(state_token, Instant::now())
+    }
+
+    /// Atomically removes and returns an unexpired [`OidcTransaction`] at monotonic instant `now`.
+    pub fn take_at(&self, state_token: &str, now: Instant) -> Option<OidcTransaction> {
+        let Ok(mut map) = self.entries.lock() else {
+            return None;
+        };
+        let tx = map.remove(state_token)?;
+        if now.saturating_duration_since(tx.created_at) >= self.ttl {
+            return None;
+        }
+        Some(tx)
+    }
 }
 
 #[cfg(test)]
@@ -522,5 +822,66 @@ mod tests {
             auth_rate_limit_key(&headers, "auth_login"),
             "auth_login:198.51.100.42"
         );
+    }
+
+    #[test]
+    fn pending_totp_and_oidc_stores_enforce_ttl_redaction_and_single_use(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let totp_store = PendingTotpStore::with_limits(Duration::from_secs(600), 8);
+        let t0 = Instant::now();
+        let secret = TotpSecret::generate();
+        let expected_b32 = secret.to_base32().to_string();
+        let code = workdeck_storage::generate_totp_code(&secret, 1_700_000_000)?;
+        totp_store.insert_at("user-bob".into(), secret, t0);
+
+        // Wrong code leaves entry intact
+        assert!(matches!(
+            totp_store.verify_and_take_at("user-bob", "000000", 1_700_000_000, t0),
+            PendingTotpVerify::InvalidCode
+        ));
+
+        // Valid code consumes entry and returns redacted Debug
+        let ok = totp_store.verify_and_take_at(
+            "user-bob",
+            &code,
+            1_700_000_000,
+            t0 + Duration::from_secs(30),
+        );
+        assert!(format!("{ok:?}").contains("[REDACTED]"));
+        match ok {
+            PendingTotpVerify::Verified(b32) => assert_eq!(b32, expected_b32),
+            other => return Err(format!("expected Verified, got {other:?}").into()),
+        }
+        assert!(matches!(
+            totp_store.verify_and_take_at("user-bob", &code, 1_700_000_000, t0),
+            PendingTotpVerify::MissingOrExpired
+        ));
+
+        // OIDC store single-use + Debug redaction + PKCE S256
+        let oidc_store = PendingOidcStore::with_limits(Duration::from_secs(600), 8);
+        let tx = OidcTransaction {
+            code_verifier: "super-secret-verifier-value".into(),
+            nonce: "secret-nonce-value".into(),
+            redirect_uri: "http://127.0.0.1:8787/api/auth/oidc/callback".into(),
+            created_at: t0,
+        };
+        let tx_dbg = format!("{tx:?}");
+        assert!(tx_dbg.contains("[REDACTED]"));
+        assert!(!tx_dbg.contains("super-secret-verifier-value"));
+        assert!(!tx_dbg.contains("secret-nonce-value"));
+
+        oidc_store.insert("state-1".into(), tx);
+        assert!(oidc_store
+            .take_at("state-1", t0 + Duration::from_secs(60))
+            .is_some());
+        assert!(oidc_store
+            .take_at("state-1", t0 + Duration::from_secs(61))
+            .is_none());
+
+        // RFC 7636 Appendix B test vector for PKCE S256
+        let rfc_challenge =
+            compute_pkce_s256_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+        assert_eq!(rfc_challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        Ok(())
     }
 }
