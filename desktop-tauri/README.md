@@ -1,47 +1,73 @@
-# Workdeck Desktop Shell Blueprint (Tauri 2)
+# Workdeck Native Desktop Application (Tauri 2)
 
-This directory provides a clean-room **Tauri 2** desktop wrapper blueprint (`MIT OR Apache-2.0`) that packages the zero-build Web Operations & Office Console ([`../web/`](../web/)) together with [`cordon-tauri-bridge`](https://github.com/wkoa/trestle) into a native macOS, Windows, and Linux desktop application.
+Clean-room, open-source (**`MIT OR Apache-2.0`**) **Tauri 2** native desktop client (`v0.3.0`) for macOS, Windows, and Linux.
 
-## Why This Directory Is a Blueprint (Not a Root Cargo Workspace Member)
+## What's Inside
 
-The root Workdeck Rust workspace intentionally excludes native GUI/WebView crates (`tauri`, `webkit2gtk`, `wry`, `tao`) so that headless Linux CI, `cargo clippy`, `cargo test`, `cargo doc`, and `cargo deny` run deterministically without system GTK/WebKit headers.
-
-When you are ready to build a native desktop binary locally or in a dedicated desktop release workflow, scaffold `src-tauri/` right next to [`tauri.conf.json`](./tauri.conf.json).
+- **[`launcher/`](./launcher/)**: Zero-build bilingual (`中文 / English`) desktop launcher (`index.html`, `styles.css`, `app.js`) with adaptive `light-dark()` theming, native `<dialog>` confirmation, zero `innerHTML`/`eval`/CDN scripts, and three launch modes:
+  1. **Built-In Local Team Server (Persistent)** — spawns the bundled `workdeck-server` sidecar on an ephemeral `127.0.0.1:<port>` backed by crash-safe storage in the OS application data directory (`app_data_dir()/workspace-data`), waits for `/api/health`, and navigates straight into Workdeck.
+  2. **Instant Local Demo (`--demo`)** — starts an ephemeral sandbox preloaded with all 8 modules and a simulated Android conference panel (`panel-room-301`).
+  3. **Connect to Self-Hosted Team Server (`https://...`)** — validates URLs, tests live TCP reachability, manages persistent server profiles (`profiles.json`), and connects with one click.
+- **[`src-tauri/`](./src-tauri/)**: Standalone Tauri 2 Rust crate (`workdeck-desktop`, `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"`, `clippy::panic = "deny"`) with native System Tray (`Open Workdeck`, `Switch Server / Launcher`, `Quit Workdeck`), sidecar lifecycle management, and strict URL validation.
+- **[`src-tauri/tauri.conf.json`](./src-tauri/tauri.conf.json)**: Authoritative dev/CI Tauri 2 configuration.
+- **[`src-tauri/tauri.release.conf.json`](./src-tauri/tauri.release.conf.json)**: Release overlay adding `bundle.externalBin = ["binaries/workdeck-server"]` for sidecar installer builds.
 
 ## Security Architecture & Trust Boundary
 
-1. **Zero Key Material in WebView**: Ed25519 consent signing keys (`ConsentAuthority` / `ConsentSigner`), `ActionRegistry`, and the authoritative `ExecutionContext` remain exclusively inside Rust (`TauriCordonBridge`).
-2. **Untrusted WebView Frontend**: `web/index.html`, `web/styles.css`, and `web/app.js` contain zero `innerHTML` / `outerHTML` / `document.write` / `eval` sinks and zero external CDN script loads.
-3. **Strict Desktop CSP**: [`tauri.conf.json`](./tauri.conf.json) disables `withGlobalTauri`, blocks plugins (`object-src 'none'`), prevents framing (`frame-ancestors 'none'`), and restricts scripts/styles strictly to bundled first-party assets.
-4. **Native `<dialog>` HITL Consent**: Sensitive `L2HumanConsent` actions pause inside Rust, emit `cordon://consent-requested` (or return `InvokeOutcome::ConsentRequired`), and require explicit human confirmation in `#consent-dialog` before Rust mints a single-use Ed25519 `ConsentTicket`.
+1. **Scoped Tauri IPC**: [`src-tauri/capabilities/default.json`](./src-tauri/capabilities/default.json) grants `core:default` exclusively to the bundled local launcher origin on the `main` window (no remote capability grants). Once the window navigates to a local or remote Workdeck server URL, that server page does not receive desktop IPC privileges.
+2. **URL Allowlist**: `validate_server_url()` permits only `https://` URLs or strict loopback `http://` (`127.0.0.1`, `localhost`, `[::1]`) and rejects `javascript:`, `file:`, `data:`, embedded URL credentials, and non-loopback cleartext `http://`.
+3. **Zero `innerHTML` & Strict CSP**: `launcher/` contains zero `innerHTML`/`outerHTML`/`document.write`/`eval` sinks, zero inline scripts/styles, and zero external CDN script tags.
+4. **Orphan-Free Sidecar Lifecycle**: Managed `workdeck-server` child processes are cleanly terminated on `stop_local_server`, `Quit Workdeck`, `RunEvent::Exit`, and `Drop`.
 
-## Local Desktop Packaging Steps
+## Development (`cargo tauri dev`)
 
-1. Install the Tauri 2 CLI and platform WebView prerequisites (Xcode Command Line Tools on macOS, WebView2 on Windows, `libwebkit2gtk-4.1-dev` on Linux):
-
-```bash
-cargo install tauri-cli --version "^2"
-```
-
-2. Run `workdeck-server` locally (or embed the `workdeck-core` + `cordon-tauri-bridge` state directly inside `src-tauri/src/main.rs`):
+1. Install platform WebView prerequisites (Xcode Command Line Tools on macOS, WebView2 on Windows, `libwebkit2gtk-4.1-dev` + `libayatana-appindicator3-dev` + `librsvg2-dev` on Linux) and the Tauri 2 CLI:
 
 ```bash
-cargo run -p workdeck-server -- --demo --bind 127.0.0.1:8787
+cargo install tauri-cli --version "^2" --locked
 ```
 
-3. Create a local `desktop-tauri/src-tauri/` crate depending on `tauri = "2"`, `cordon-tauri-bridge`, and `workdeck-core`, exposing Tauri IPC commands that delegate directly to `TauriCordonBridge`:
-   - `list_actions` -> `bridge.list_actions_for(&current_ctx)`
-   - `invoke_action` -> `bridge.invoke(&current_ctx, action, params).await`
-   - `resolve_consent` -> `bridge.resolve_consent(&current_ctx, decision).await`
-   - `verify_audit_chain` -> `bridge.verify_audit_chain()`
+2. Build `workdeck-server` once from the repository root so the launcher automatically detects `target/debug/workdeck-server` (or `target/release/workdeck-server`):
 
-4. Launch in development mode or bundle native installers:
+```bash
+cargo build -p workdeck-server
+```
+
+3. Run the native desktop app in development mode:
 
 ```bash
 cd desktop-tauri
 cargo tauri dev
-# or
-cargo tauri build
+```
+
+## Checking, Linting & Testing the Desktop Crate
+
+The root Cargo workspace excludes `desktop-tauri/src-tauri` so headless server CI stays independent of platform WebView toolchains. Run desktop checks directly inside `desktop-tauri/src-tauri/`:
+
+```bash
+cd desktop-tauri/src-tauri
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Release Packaging with Bundled `workdeck-server` Sidecar
+
+1. Build the release `workdeck-server` binary for your target triple and place it under `desktop-tauri/src-tauri/binaries/workdeck-server-<target-triple>[.exe]`:
+
+```bash
+# Example on macOS Apple Silicon (aarch64-apple-darwin)
+cargo build --release -p workdeck-server --target aarch64-apple-darwin
+cp target/aarch64-apple-darwin/release/workdeck-server \
+   desktop-tauri/src-tauri/binaries/workdeck-server-aarch64-apple-darwin
+chmod +x desktop-tauri/src-tauri/binaries/workdeck-server-aarch64-apple-darwin
+```
+
+2. Build the native installer (`.dmg`, `.msi`, `.exe`, `.deb`, `.AppImage`) using the release sidecar overlay config:
+
+```bash
+cd desktop-tauri
+cargo tauri build --config src-tauri/tauri.release.conf.json
 ```
 
 ## License

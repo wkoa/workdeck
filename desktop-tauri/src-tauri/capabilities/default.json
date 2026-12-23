@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2/capability",
+  "identifier": "default",
+  "description": "Minimal Tauri 2 capability scoped strictly to the bundled local Workdeck launcher origin on the main window.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

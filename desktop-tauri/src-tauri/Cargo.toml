@@ -1,0 +1,30 @@
+[package]
+name = "workdeck-desktop"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/wkoa/workdeck"
+authors = ["Workdeck Contributors"]
+description = "Workdeck Tauri 2 native desktop application for Agent-Native office workspace, wireless casting, and Android conference panel operations."
+
+[lib]
+name = "workdeck_desktop_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+url = "2"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Workdeck Desktop Launcher</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="launcher-shell">
+    <header class="launcher-header">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 128 128" width="44" height="44" focusable="false">
+            <defs>
+              <linearGradient id="launcher-wd-bg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#1d4ed8"></stop>
+                <stop offset="100%" stop-color="#0f766e"></stop>
+              </linearGradient>
+            </defs>
+            <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#launcher-wd-bg)"></rect>
+            <path d="M26 38 L42 90 L56 54 L70 90 L86 38" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"></path>
+            <circle cx="98" cy="40" r="9" fill="#38bdf8"></circle>
+            <rect x="89" y="58" width="18" height="32" rx="6" fill="#ffffff" opacity="0.92"></rect>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-title-row">
+            <h1 id="app-title">Workdeck</h1>
+            <span id="version-badge" class="pill pill-neutral">v0.3.0</span>
+            <span id="sidecar-badge" class="pill pill-info">Checking sidecar...</span>
+          </div>
+          <p id="app-subtitle" class="brand-subtitle">
+            Agent-Native Office Workspace, Wireless Casting &amp; Conference Panel Console
+          </p>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" id="lang-zh" class="lang-btn" aria-pressed="false">中文</button>
+          <button type="button" id="lang-en" class="lang-btn" aria-pressed="true">English</button>
+        </div>
+      </div>
+    </header>
+
+    <section id="status-banner" class="status-banner" role="status" aria-live="polite" hidden>
+      <span id="status-banner-text"></span>
+    </section>
+
+    <section id="active-server-banner" class="active-server-card" aria-labelledby="active-server-heading" hidden>
+      <div class="active-server-info">
+        <div class="active-server-title-row">
+          <span class="status-dot" aria-hidden="true"></span>
+          <h2 id="active-server-heading">Local Server Running</h2>
+          <span id="active-server-mode-pill" class="pill pill-success">Persistent</span>
+        </div>
+        <p id="active-server-url-text" class="mono-line">http://127.0.0.1:8787</p>
+      </div>
+      <div class="active-server-actions">
+        <button type="button" id="btn-open-active" class="btn btn-primary">Open Workspace</button>
+        <button type="button" id="btn-stop-local" class="btn btn-danger-outline">Stop Server</button>
+      </div>
+    </section>
+
+    <main class="launcher-main">
+      <div class="launch-grid">
+        <!-- Option 1: Built-in Persistent Local Server -->
+        <article class="launch-card launch-card-featured" aria-labelledby="card-local-heading">
+          <div class="card-header">
+            <span class="pill pill-primary" id="card-local-tag">Option 1 · Built-In</span>
+            <h2 id="card-local-heading">Built-In Local Team Server</h2>
+          </div>
+          <p id="card-local-desc" class="card-desc">
+            Start the bundled Workdeck server on loopback <code>127.0.0.1</code> with crash-safe local storage inside your OS application data directory.
+          </p>
+          <p id="data-dir-note" class="card-meta mono-line"></p>
+          <div class="card-actions">
+            <button type="button" id="btn-launch-local" class="btn btn-primary btn-full">
+              Launch Local Team Server
+            </button>
+          </div>
+        </article>
+
+        <!-- Option 2: Instant Local Demo -->
+        <article class="launch-card" aria-labelledby="card-demo-heading">
+          <div class="card-header">
+            <span class="pill pill-emerald" id="card-demo-tag">Option 2 · Sandbox</span>
+            <h2 id="card-demo-heading">Instant Local Demo</h2>
+          </div>
+          <p id="card-demo-desc" class="card-desc">
+            Launch an ephemeral sandbox preloaded with all 8 modules (Messenger, Docs, Tasks, OA Approvals, Calendar, Meetings, Casting) and a simulated Android conference panel.
+          </p>
+          <p id="card-demo-note" class="card-meta">
+            Runs with <code>--demo</code>; state resets when stopped.
+          </p>
+          <div class="card-actions">
+            <button type="button" id="btn-launch-demo" class="btn btn-secondary btn-full">
+              Start Instant Demo
+            </button>
+          </div>
+        </article>
+      </div>
+
+      <!-- Option 3: Self-Hosted Remote Server + Saved Profiles -->
+      <section class="remote-section" aria-labelledby="remote-heading">
+        <div class="remote-section-header">
+          <div>
+            <span class="pill pill-neutral" id="remote-tag">Option 3 · Team Cloud / On-Prem</span>
+            <h2 id="remote-heading">Connect to Self-Hosted Team Server</h2>
+            <p id="remote-desc" class="card-desc">
+              Connect securely to your team's Workdeck server over HTTPS (or loopback HTTP for local development) and save multiple workspace profiles.
+            </p>
+          </div>
+        </div>
+
+        <div class="remote-layout">
+          <form id="remote-form" class="remote-form" aria-labelledby="remote-heading" novalidate>
+            <div class="form-field">
+              <label for="profile-name" id="label-profile-name">Profile Name</label>
+              <input
+                type="text"
+                id="profile-name"
+                name="profile_name"
+                maxlength="80"
+                autocomplete="organization"
+                enterkeyhint="next"
+                placeholder="Engineering Team (example.com)"
+              >
+            </div>
+
+            <div class="form-field">
+              <label for="server-url" id="label-server-url">
+                Server URL <span aria-hidden="true">*</span>
+              </label>
+              <input
+                type="url"
+                id="server-url"
+                name="server_url"
+                required
+                inputmode="url"
+                autocomplete="url"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="done"
+                aria-describedby="server-url-hint server-url-error"
+                placeholder="https://workdeck.example.com"
+              >
+              <span id="server-url-hint" class="field-hint">
+                Requires <code>https://</code> for remote servers, or <code>http://127.0.0.1:&lt;port&gt;</code> for loopback.
+              </span>
+              <span id="server-url-error" class="field-error" role="alert" hidden></span>
+            </div>
+
+            <div id="probe-result" class="probe-result" role="status" aria-live="polite" hidden></div>
+
+            <div class="form-actions">
+              <button type="submit" id="btn-connect-remote" class="btn btn-primary">Connect</button>
+              <button type="button" id="btn-probe-remote" class="btn btn-secondary">Test Connection</button>
+              <button type="button" id="btn-save-profile" class="btn btn-ghost">Save Profile</button>
+            </div>
+          </form>
+
+          <div class="profiles-panel" aria-labelledby="profiles-heading">
+            <div class="profiles-panel-header">
+              <h3 id="profiles-heading">Saved Server Profiles</h3>
+              <span id="profiles-count" class="pill pill-neutral">0</span>
+            </div>
+            <div id="profiles-empty" class="profiles-empty">
+              No saved server profiles yet. Enter a server URL and choose Save Profile.
+            </div>
+            <ul id="profiles-list" class="profiles-list" hidden></ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="launcher-footer">
+      <p id="footer-tray-tip">
+        Tip: Use the system tray menu at any time to switch servers or return to this launcher.
+      </p>
+      <p class="footer-license">MIT OR Apache-2.0 · Clean-Room Desktop Client</p>
+    </footer>
+  </div>
+
+  <!-- Native modal dialog for destructive profile deletion (no role="dialog" or aria-modal) -->
+  <dialog id="confirm-delete-dialog" class="confirm-dialog" aria-labelledby="confirm-delete-title">
+    <h1 id="confirm-delete-title" class="dialog-title">Delete server profile?</h1>
+    <p id="confirm-delete-message" class="dialog-body"></p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn btn-secondary" id="dialog-cancel-btn" autofocus>Cancel</button>
+      <button value="confirm" class="btn btn-danger" id="dialog-confirm-btn">Delete</button>
+    </form>
+  </dialog>
+</body>
+</html>
