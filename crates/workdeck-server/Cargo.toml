@@ -15,17 +15,21 @@ base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 cordon-core.workspace = true
+cordon-mcp.workspace = true
 cordon-tauri-bridge.workspace = true
 futures-util.workspace = true
+hex.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 telepane-proto.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 waybook-runtime.workspace = true
 weir-manifest.workspace = true
 workdeck-core.workspace = true
+workdeck-storage.workspace = true
 workgraph-schema.workspace = true
 
 [dev-dependencies]

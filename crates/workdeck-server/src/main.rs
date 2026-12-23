@@ -23,11 +23,11 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     demo: bool,
 
-    /// Optional persistent directory for Waybook SOP checkpoints and execution traces.
+    /// Optional persistent directory for full workspace state, attachments, audit trails, and SOP checkpoints.
     #[arg(long)]
     data_dir: Option<PathBuf>,
 
-    /// Additional trusted browser `Origin` headers allowed on `/ws/console/{panel_id}` (repeatable).
+    /// Additional trusted browser `Origin` headers allowed on WebSocket endpoints (repeatable).
     #[arg(long = "allowed-origin")]
     allowed_origins: Vec<String>,
 }

@@ -3,9 +3,13 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
+use cordon_mcp::{CONSENT_REQUIRED_ERROR_CODE, PERMISSION_DENIED_ERROR_CODE};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use telepane_proto::{
@@ -17,12 +21,15 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
+use uuid::Uuid;
 use weir_manifest::sha256_hex;
 use workdeck_core::{
     AgentCapabilities, AgentToServer, PanelTelemetry, ServerToAgent, DEMO_PANEL_ID,
     MINIMAL_VALID_JPEG, WIRE_PROTOCOL_VERSION,
 };
 use workdeck_server::app::{bind_and_prepare, ServerConfig};
+use workdeck_server::realtime::MAX_SDP_BYTES;
+use workdeck_storage::VerifiedBackupBundle;
 
 struct RunningServer {
     addr: SocketAddr,
@@ -155,7 +162,7 @@ async fn e2e_1_security_headers_and_unique_csp_nonce() -> Result<(), Box<dyn std
         );
         assert_eq!(
             r.headers.get("permissions-policy").map(String::as_str),
-            Some("camera=(), geolocation=(), microphone=()")
+            Some("camera=(self), microphone=(self), display-capture=(self), geolocation=()")
         );
     }
 
@@ -802,5 +809,1285 @@ async fn e2e_8_demo_simulated_panel_console_consent_touch_and_cast(
     let ack: Value = serde_json::from_str(ack_msg.into_text()?.as_str())?;
     assert_eq!(ack["type"], "cast_frame_ack");
     assert_eq!(ack["sequence"], 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Extended E2E Helpers & Tests (Auth, Persistence, Office Suite, Copilot, MCP,
+// Realtime Workspace Bus & Multi-Party WebRTC Meeting Signaling)
+// ---------------------------------------------------------------------------
+
+struct TempDataDir {
+    path: PathBuf,
+}
+
+impl TempDataDir {
+    fn new(prefix: &str) -> Result<Self, std::io::Error> {
+        let path = std::env::temp_dir().join(format!("workdeck-e2e-{prefix}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDataDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+async fn spawn_server_with_config(
+    demo: bool,
+    data_dir: Option<PathBuf>,
+) -> Result<RunningServer, Box<dyn std::error::Error>> {
+    let config = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        web_dir: PathBuf::from("nonexistent-web-dir-uses-fallback"),
+        demo,
+        data_dir,
+        allowed_origins: Vec::new(),
+    };
+    let (addr, router, listener) = bind_and_prepare(config).await?;
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    Ok(RunningServer { addr, task })
+}
+
+struct RawHttpResponse {
+    status: u16,
+    headers: HashMap<String, String>,
+    body_bytes: Vec<u8>,
+}
+
+impl RawHttpResponse {
+    fn json(&self) -> Result<Value, Box<dyn std::error::Error>> {
+        let text = String::from_utf8(self.body_bytes.clone())?;
+        Ok(serde_json::from_str(&text)?)
+    }
+}
+
+async fn http_request_with_cookie(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    json_body: Option<&Value>,
+) -> Result<RawHttpResponse, Box<dyn std::error::Error>> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let body_bytes = match json_body {
+        Some(v) => serde_json::to_vec(v)?,
+        None => Vec::new(),
+    };
+    let mut raw_req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body_bytes.len()
+    );
+    if let Some(c) = cookie {
+        raw_req.push_str(&format!("Cookie: {c}\r\n"));
+    }
+    if json_body.is_some() {
+        raw_req.push_str("Content-Type: application/json\r\n");
+    }
+    raw_req.push_str("\r\n");
+
+    stream.write_all(raw_req.as_bytes()).await?;
+    if !body_bytes.is_empty() {
+        stream.write_all(&body_bytes).await?;
+    }
+    stream.flush().await?;
+
+    let mut raw_resp = Vec::new();
+    stream.read_to_end(&mut raw_resp).await?;
+
+    let sep = raw_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("malformed HTTP response: missing header separator")?;
+    let head = String::from_utf8(raw_resp[..sep].to_vec())?;
+    let body = raw_resp[sep + 4..].to_vec();
+
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().ok_or("missing HTTP status line")?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or("missing HTTP status code")?
+        .parse()?;
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    Ok(RawHttpResponse {
+        status,
+        headers,
+        body_bytes: body,
+    })
+}
+
+fn extract_cookie_pair(resp: &RawHttpResponse) -> Result<String, Box<dyn std::error::Error>> {
+    let set_cookie = resp
+        .headers
+        .get("set-cookie")
+        .ok_or("missing Set-Cookie header")?;
+    let pair = set_cookie
+        .split(';')
+        .next()
+        .ok_or("malformed Set-Cookie header")?
+        .trim()
+        .to_string();
+    Ok(pair)
+}
+
+async fn recv_ws_json<S>(ws: &mut S) -> Result<Value, Box<dyn std::error::Error>>
+where
+    S: futures_util::Stream<Item = Result<WsMessage, WsError>> + Unpin,
+{
+    let msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        .await?
+        .ok_or("WebSocket closed before expected message")??;
+    let text = msg.into_text()?;
+    Ok(serde_json::from_str(text.as_str())?)
+}
+
+#[tokio::test]
+async fn e2e_9_non_demo_setup_auth_persistence_restart_and_logout_revocation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDataDir::new("non-demo-persist")?;
+    let server1 = spawn_server_with_config(false, Some(dir.path().to_path_buf())).await?;
+
+    // 1. First boot uninitialized; protected APIs MUST return 401; demo-switch MUST return 403.
+    let status_resp =
+        http_request_with_cookie(server1.addr, "GET", "/api/auth/status", None, None).await?;
+    assert_eq!(status_resp.status, 200);
+    let status_json = status_resp.json()?;
+    assert_eq!(status_json["initialized"], false);
+    assert_eq!(status_json["demo"], false);
+    assert_eq!(status_json["authenticated"], false);
+    assert_eq!(status_json["demo_users"], json!([]));
+
+    let unauth_summary =
+        http_request_with_cookie(server1.addr, "GET", "/api/workspace/summary", None, None).await?;
+    assert_eq!(unauth_summary.status, 401);
+
+    let demo_switch_blocked = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "alice@example.com" })),
+    )
+    .await?;
+    assert_eq!(demo_switch_blocked.status, 403);
+
+    // 2. First-run setup creates Organization + Owner and issues HttpOnly session cookie.
+    let setup_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/auth/setup",
+        None,
+        Some(&json!({
+            "organization_name": "Example Workspace Corp",
+            "email": "owner@example.com",
+            "display_name": "Olivia Owner",
+            "password": "correct-horse-battery-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(setup_resp.status, 201);
+    let setup_cookie_hdr = setup_resp
+        .headers
+        .get("set-cookie")
+        .ok_or("missing Set-Cookie on setup")?;
+    assert!(setup_cookie_hdr.contains("workdeck_session="));
+    assert!(setup_cookie_hdr.contains("HttpOnly"));
+    assert!(setup_cookie_hdr.contains("SameSite=Lax"));
+    assert!(setup_cookie_hdr.contains("Max-Age=604800"));
+
+    // Second setup attempt MUST fail with 409 Conflict.
+    let dup_setup = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/auth/setup",
+        None,
+        Some(&json!({
+            "organization_name": "Rogue Org",
+            "email": "rogue@example.com",
+            "display_name": "Rogue",
+            "password": "rogue-password-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(dup_setup.status, 409);
+
+    // 3. Login rejects wrong password (401) and accepts real PBKDF2 password (200).
+    let bad_login = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "owner@example.com",
+            "password": "wrong-password-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(bad_login.status, 401);
+
+    let login_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "owner@example.com",
+            "password": "correct-horse-battery-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(login_resp.status, 200);
+    let owner_cookie = extract_cookie_pair(&login_resp)?;
+    let owner_id = login_resp.json()?["user"]["id"]
+        .as_str()
+        .ok_or("missing owner user.id")?
+        .to_string();
+
+    // 4. Create full office state: department, invite -> register member, channel, message, doc,
+    //    task, approval, calendar meeting, and verified backup export.
+    let dept_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/org/departments",
+        Some(&owner_cookie),
+        Some(&json!({ "name": "Platform Security" })),
+    )
+    .await?;
+    assert_eq!(dept_resp.status, 201);
+    let dept_id = dept_resp.json()?["department"]["id"]
+        .as_str()
+        .ok_or("missing department id")?
+        .to_string();
+
+    let inv_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/org/invites",
+        Some(&owner_cookie),
+        Some(&json!({
+            "role": "member",
+            "department_id": dept_id,
+            "ttl_hours": 48,
+            "max_uses": 2
+        })),
+    )
+    .await?;
+    assert_eq!(inv_resp.status, 201);
+    let invite_code = inv_resp.json()?["invite"]["code"]
+        .as_str()
+        .ok_or("missing invite code")?
+        .to_string();
+
+    let reg_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/auth/register",
+        None,
+        Some(&json!({
+            "invite_code": invite_code,
+            "email": "member@example.com",
+            "display_name": "Mia Member",
+            "title": "Systems Engineer",
+            "password": "member-secure-password-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(reg_resp.status, 201);
+    let member_id = reg_resp.json()?["user"]["id"]
+        .as_str()
+        .ok_or("missing member id")?
+        .to_string();
+
+    let ch_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/channels",
+        Some(&owner_cookie),
+        Some(&json!({
+            "name": "platform-launch",
+            "topic": "Clean-room v1 launch checklist"
+        })),
+    )
+    .await?;
+    assert_eq!(ch_resp.status, 201);
+
+    let msg_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/messages",
+        Some(&owner_cookie),
+        Some(&json!({
+            "channel": "#platform-launch",
+            "body": "Persisted launch announcement @member"
+        })),
+    )
+    .await?;
+    assert_eq!(msg_resp.status, 201);
+
+    let doc_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/docs/import-markdown",
+        Some(&owner_cookie),
+        Some(&json!({
+            "id": "doc-launch-plan",
+            "markdown": "# Launch Plan\n\nAll services self-hosted and audited."
+        })),
+    )
+    .await?;
+    assert_eq!(doc_resp.status, 201);
+
+    let task_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/tasks",
+        Some(&owner_cookie),
+        Some(&json!({
+            "title": "Verify backup restore drill",
+            "priority": "high",
+            "assignee_id": member_id
+        })),
+    )
+    .await?;
+    assert_eq!(task_resp.status, 201);
+
+    let approval_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/approvals",
+        Some(&owner_cookie),
+        Some(&json!({
+            "template_id": "tpl-procurement",
+            "category": "procurement",
+            "title": "Conference Room Display Stand",
+            "fields": { "item_name": "Mobile Stand", "quantity": "2" },
+            "stages": [{ "label": "Owner Signoff", "approver_id": owner_id }]
+        })),
+    )
+    .await?;
+    assert_eq!(approval_resp.status, 201);
+
+    let start = Utc::now() + ChronoDuration::hours(4);
+    let end = start + ChronoDuration::hours(1);
+    let mtg_resp = http_request_with_cookie(
+        server1.addr,
+        "POST",
+        "/api/calendar/events",
+        Some(&owner_cookie),
+        Some(&json!({
+            "title": "Launch Readiness Review",
+            "start_at": start,
+            "end_at": end,
+            "attendee_ids": [member_id]
+        })),
+    )
+    .await?;
+    assert_eq!(mtg_resp.status, 201);
+
+    let export_resp = http_request_with_cookie(
+        server1.addr,
+        "GET",
+        "/api/admin/export",
+        Some(&owner_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(export_resp.status, 200);
+    let bundle: VerifiedBackupBundle = serde_json::from_value(export_resp.json()?)?;
+    assert!(bundle.verify_integrity());
+
+    // 5. Restart server on the SAME data_dir!
+    drop(server1);
+    let server2 = spawn_server_with_config(false, Some(dir.path().to_path_buf())).await?;
+
+    // Unauthenticated still blocked with 401.
+    let unauth_after =
+        http_request_with_cookie(server2.addr, "GET", "/api/channels", None, None).await?;
+    assert_eq!(unauth_after.status, 401);
+
+    // Pre-restart session cookie STILL authenticates because session.key persisted!
+    let summary_after = http_request_with_cookie(
+        server2.addr,
+        "GET",
+        "/api/workspace/summary",
+        Some(&owner_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(summary_after.status, 200);
+    let s = summary_after.json()?;
+    assert_eq!(s["organization_name"], "Example Workspace Corp");
+    assert_eq!(s["initialized"], true);
+    assert_eq!(s["user_count"], 2);
+    assert!(s["channel_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(s["document_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(s["task_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(s["pending_approval_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(s["calendar_event_count"].as_u64().unwrap_or(0) >= 1);
+
+    // 6. Logout revokes session, clears cookie, and sets Clear-Site-Data header.
+    let logout_resp = http_request_with_cookie(
+        server2.addr,
+        "POST",
+        "/api/auth/logout",
+        Some(&owner_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(logout_resp.status, 200);
+    assert_eq!(
+        logout_resp
+            .headers
+            .get("clear-site-data")
+            .map(String::as_str),
+        Some("\"cookies\", \"storage\", \"cache\"")
+    );
+    assert!(logout_resp
+        .headers
+        .get("set-cookie")
+        .is_some_and(|c| c.contains("Max-Age=0")));
+
+    // Replaying revoked cookie MUST return 401 Unauthorized.
+    let replay_resp = http_request_with_cookie(
+        server2.addr,
+        "GET",
+        "/api/workspace/summary",
+        Some(&owner_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(replay_resp.status, 401);
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_10_safe_attachment_upload_and_download_blocks_inline_html(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDataDir::new("blobs-e2e")?;
+    let server = spawn_server_with_config(true, Some(dir.path().to_path_buf())).await?;
+
+    // 1. Upload HTML payload — must be downgraded and forced to Content-Disposition: attachment.
+    let html_payload = b"<!doctype html><html><body><script>alert('xss')</script></body></html>";
+    let up_html = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/files",
+        None,
+        Some(&json!({
+            "filename": "report.html",
+            "content_type": "text/html",
+            "data_b64": BASE64.encode(html_payload)
+        })),
+    )
+    .await?;
+    assert_eq!(up_html.status, 201);
+    let html_meta = up_html.json()?["file"].clone();
+    assert_eq!(html_meta["content_type"], "application/octet-stream");
+    let html_blob_id = html_meta["blob_id"]
+        .as_str()
+        .ok_or("missing html blob_id")?;
+
+    let dl_html = http_request_with_cookie(
+        server.addr,
+        "GET",
+        &format!("/api/files/{html_blob_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(dl_html.status, 200);
+    assert_eq!(dl_html.body_bytes, html_payload);
+    assert_eq!(
+        dl_html
+            .headers
+            .get("x-content-type-options")
+            .map(String::as_str),
+        Some("nosniff")
+    );
+    assert_eq!(
+        dl_html.headers.get("content-type").map(String::as_str),
+        Some("application/octet-stream")
+    );
+    assert!(dl_html
+        .headers
+        .get("content-disposition")
+        .is_some_and(|cd| cd.starts_with("attachment;") && cd.contains("report.html")));
+
+    // 2. Upload legitimate PNG image — served inline safely with nosniff.
+    let png_payload = b"\x89PNG\r\n\x1a\nworkdeck-png-preview";
+    let up_png = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/files",
+        None,
+        Some(&json!({
+            "filename": "architecture.png",
+            "content_type": "image/png",
+            "data_b64": BASE64.encode(png_payload)
+        })),
+    )
+    .await?;
+    assert_eq!(up_png.status, 201);
+    let png_blob_id = up_png.json()?["file"]["blob_id"]
+        .as_str()
+        .ok_or("missing png blob_id")?
+        .to_string();
+
+    let dl_png = http_request_with_cookie(
+        server.addr,
+        "GET",
+        &format!("/api/files/{png_blob_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(dl_png.status, 200);
+    assert_eq!(dl_png.body_bytes, png_payload);
+    assert_eq!(
+        dl_png.headers.get("content-type").map(String::as_str),
+        Some("image/png")
+    );
+    assert!(dl_png
+        .headers
+        .get("content-disposition")
+        .is_some_and(|cd| cd.starts_with("inline;") && cd.contains("architecture.png")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_11_multi_stage_oa_approval_and_audit_chain_verification(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+
+    // Templates endpoint lists all 4 built-in bilingual OA templates.
+    let tpls_resp =
+        http_request_with_cookie(server.addr, "GET", "/api/approvals/templates", None, None)
+            .await?;
+    assert_eq!(tpls_resp.status, 200);
+    assert_eq!(
+        tpls_resp.json()?["templates"].as_array().map(Vec::len),
+        Some(4)
+    );
+
+    // Demo-switch to Bob (Member), Alice (Admin), and Carol (Operator).
+    let bob_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "bob@example.com" })),
+    )
+    .await?;
+    assert_eq!(bob_switch.status, 200);
+    let bob_cookie = extract_cookie_pair(&bob_switch)?;
+
+    let alice_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "alice@example.com" })),
+    )
+    .await?;
+    assert_eq!(alice_switch.status, 200);
+    let alice_cookie = extract_cookie_pair(&alice_switch)?;
+
+    let carol_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "carol@example.com" })),
+    )
+    .await?;
+    assert_eq!(carol_switch.status, 200);
+    let carol_cookie = extract_cookie_pair(&carol_switch)?;
+
+    // Bob submits a 2-stage OA procurement approval: Stage 1 = Alice, Stage 2 = Carol.
+    let submit_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/approvals",
+        Some(&bob_cookie),
+        Some(&json!({
+            "template_id": "tpl-procurement",
+            "category": "procurement",
+            "title": "4K USB-C Conference Camera",
+            "fields": { "item_name": "4K Camera", "quantity": "3" },
+            "stages": [
+                { "label": "Engineering VP Approval", "approver_id": "user-alice" },
+                { "label": "IT Ops Provisioning Signoff", "approver_id": "user-carol" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(submit_resp.status, 201);
+    let approval_id = submit_resp.json()?["approval"]["id"]
+        .as_str()
+        .ok_or("missing approval id")?
+        .to_string();
+
+    // Carol cannot skip ahead and approve Stage 1 out of order (403).
+    let wrong_stage = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/approvals/{approval_id}/decide"),
+        Some(&carol_cookie),
+        Some(&json!({ "approved": true })),
+    )
+    .await?;
+    assert_eq!(wrong_stage.status, 403);
+
+    // Stage 1: Alice approves -> overall status remains Pending, current_stage advances to 1.
+    let stage1_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/approvals/{approval_id}/decide"),
+        Some(&alice_cookie),
+        Some(&json!({ "approved": true, "comment": "Approved for Q2 budget" })),
+    )
+    .await?;
+    assert_eq!(stage1_resp.status, 200);
+    let s1 = stage1_resp.json()?["approval"].clone();
+    assert_eq!(s1["status"], "pending");
+    assert_eq!(s1["current_stage"], 1);
+    assert_eq!(s1["stages"][0]["status"], "approved");
+    assert_eq!(s1["stages"][1]["status"], "pending");
+
+    // Stage 2: Carol approves -> overall status transitions to Approved!
+    let stage2_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/approvals/{approval_id}/decide"),
+        Some(&carol_cookie),
+        Some(&json!({ "approved": true, "comment": "Hardware compatibility confirmed" })),
+    )
+    .await?;
+    assert_eq!(stage2_resp.status, 200);
+    let s2 = stage2_resp.json()?["approval"].clone();
+    assert_eq!(s2["status"], "approved");
+    assert_eq!(s2["stages"][1]["status"], "approved");
+
+    // SHA-256 Cordon audit chain remains intact and recorded both OA stage decisions.
+    let audit_resp =
+        http_request_with_cookie(server.addr, "GET", "/api/audit", Some(&alice_cookie), None)
+            .await?;
+    assert_eq!(audit_resp.status, 200);
+    let audit_json = audit_resp.json()?;
+    assert_eq!(audit_json["valid"], true);
+    let entries = audit_json["entries"]
+        .as_array()
+        .ok_or("audit entries not an array")?;
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e["action"] == "office.approval.decide")
+            .count()
+            >= 2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_12_calendar_room_double_booking_returns_409_conflict(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+    let base = Utc::now() + ChronoDuration::hours(24);
+    let slot1_start = base;
+    let slot1_end = base + ChronoDuration::hours(1);
+
+    let first = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        None,
+        Some(&json!({
+            "title": "Architecture Review",
+            "description": "Zero-trust panel casting review",
+            "attendee_ids": ["user-bob", "user-carol"],
+            "start_at": slot1_start,
+            "end_at": slot1_end,
+            "room_panel_id": DEMO_PANEL_ID
+        })),
+    )
+    .await?;
+    assert_eq!(first.status, 201);
+    let first_event = first.json()?["event"].clone();
+    let event_id = first_event["id"]
+        .as_str()
+        .ok_or("missing event id")?
+        .to_string();
+    assert!(first_event["meeting_room_code"]
+        .as_str()
+        .is_some_and(|c| c.starts_with("MTG-")));
+
+    // Overlapping booking on panel-room-301 MUST return 409 Conflict!
+    let overlap = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        None,
+        Some(&json!({
+            "title": "Conflicting Sync",
+            "start_at": base + ChronoDuration::minutes(30),
+            "end_at": base + ChronoDuration::minutes(90),
+            "room_panel_id": DEMO_PANEL_ID
+        })),
+    )
+    .await?;
+    assert_eq!(overlap.status, 409);
+    assert_eq!(overlap.json()?["code"], "room_booking_conflict");
+
+    // RSVP works cleanly.
+    let rsvp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/calendar/events/{event_id}/rsvp"),
+        None,
+        Some(&json!({ "status": "accepted" })),
+    )
+    .await?;
+    assert_eq!(rsvp.status, 200);
+
+    // Deleting the first booking frees the room slot.
+    let del = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/calendar/events/{event_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(del.status, 200);
+
+    let rebook = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        None,
+        Some(&json!({
+            "title": "Rebooked Sync",
+            "start_at": base + ChronoDuration::minutes(30),
+            "end_at": base + ChronoDuration::minutes(90),
+            "room_panel_id": DEMO_PANEL_ID
+        })),
+    )
+    .await?;
+    assert_eq!(rebook.status, 201);
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_13_global_bilingual_english_and_cjk_search() -> Result<(), Box<dyn std::error::Error>>
+{
+    let server = spawn_test_server().await?;
+
+    // Seed Chinese document + message and English task.
+    let doc_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/docs/import-markdown",
+        None,
+        Some(&json!({
+            "id": "doc-wireless-cast-zh",
+            "markdown": "# 无线投屏操作指南\n\n支持 Android 会议室大屏低延迟无线投屏。"
+        })),
+    )
+    .await?;
+    assert_eq!(doc_resp.status, 201);
+
+    let msg_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/messages",
+        None,
+        Some(&json!({
+            "channel": "#general",
+            "body": "三楼会议室无线投屏联调测试已通过"
+        })),
+    )
+    .await?;
+    assert_eq!(msg_resp.status, 201);
+
+    let task_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/tasks",
+        None,
+        Some(&json!({
+            "title": "Calibrate Ultrasonic Telemetry Probe",
+            "description": "Verify firmware metrics for conference room panels"
+        })),
+    )
+    .await?;
+    assert_eq!(task_resp.status, 201);
+
+    // Search Chinese CJK query ("无线投屏" percent-encoded UTF-8).
+    let zh_resp = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/search?q=%E6%97%A0%E7%BA%BF%E6%8A%95%E5%B1%8F&limit=10",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(zh_resp.status, 200);
+    let zh_json = zh_resp.json()?;
+    let zh_hits = zh_json["hits"].as_array().ok_or("zh hits not an array")?;
+    assert!(zh_hits.len() >= 2);
+    assert_eq!(zh_hits[0]["id"], "doc-wireless-cast-zh");
+    assert!(zh_hits.iter().any(|h| h["kind"] == "message"));
+
+    // Search English query.
+    let en_resp = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/search?q=Ultrasonic%20Telemetry&limit=10",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(en_resp.status, 200);
+    let en_json = en_resp.json()?;
+    let en_hits = en_json["hits"].as_array().ok_or("en hits not an array")?;
+    assert!(en_hits.iter().any(|h| h["kind"] == "task"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_14_copilot_and_external_mcp_gateway_enforce_cordon_tiers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+
+    // 1. Copilot L1 allowed: /task creates a Kanban task immediately with audit metadata.
+    let task_chat = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/copilot/chat",
+        None,
+        Some(&json!({ "prompt": "/task Audit conference room Wi-Fi --priority high" })),
+    )
+    .await?;
+    assert_eq!(task_chat.status, 200);
+    let task_reply = task_chat.json()?;
+    assert_eq!(task_reply["status"], "completed");
+    assert_eq!(task_reply["action_invoked"], "office.task.create");
+    assert!(task_reply["audit_seq"].as_u64().is_some());
+
+    // 2. Copilot L2 requires Ed25519 human consent: /restart panel-room-301 returns consent card.
+    let restart_chat = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/copilot/chat",
+        None,
+        Some(&json!({ "prompt": format!("/restart {DEMO_PANEL_ID}") })),
+    )
+    .await?;
+    assert_eq!(restart_chat.status, 200);
+    let restart_reply = restart_chat.json()?;
+    assert_eq!(restart_reply["status"], "consent_required");
+    assert_eq!(restart_reply["action_invoked"], "panel.app.restart");
+    assert!(restart_reply["pending_consent"]["requestId"]
+        .as_str()
+        .is_some());
+    assert_eq!(restart_reply["card"]["payload"]["kind"], "approval_request");
+
+    // 3. External MCP JSON-RPC 2.0: initialize, ping, tools/list (hiding L3), tools/call!
+    let mcp_init = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mcp",
+        None,
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        })),
+    )
+    .await?;
+    assert_eq!(mcp_init.status, 200);
+    let init_json = mcp_init.json()?;
+    assert_eq!(init_json["result"]["serverInfo"]["name"], "workdeck-mcp");
+    assert_eq!(init_json["result"]["protocolVersion"], "2025-03-26");
+
+    let mcp_ping = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mcp",
+        None,
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "ping",
+            "params": {}
+        })),
+    )
+    .await?;
+    assert_eq!(mcp_ping.status, 200);
+    assert_eq!(mcp_ping.json()?["result"], json!({}));
+
+    let mcp_list = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mcp",
+        None,
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/list",
+            "params": {}
+        })),
+    )
+    .await?;
+    assert_eq!(mcp_list.status, 200);
+    let tools = mcp_list.json()?["result"]["tools"]
+        .as_array()
+        .ok_or("MCP tools not an array")?
+        .clone();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"office.workspace.summary"));
+    assert!(names.contains(&"panel.health.inspect"));
+    assert!(
+        !names.contains(&"panel.factory.reset"),
+        "L3Forbidden tool MUST be hidden from MCP tools/list"
+    );
+
+    // tools/call on L0 office.workspace.summary succeeds with structuredContent + auditSeq.
+    let mcp_call = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mcp",
+        None,
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "office.workspace.summary",
+                "arguments": {}
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(mcp_call.status, 200);
+    let call_res = mcp_call.json()?["result"].clone();
+    assert_eq!(call_res["isError"], false);
+    assert_eq!(
+        call_res["structuredContent"]["organization_name"],
+        "Workdeck Demo Workspace"
+    );
+    assert!(call_res["_meta"]["auditSeq"].as_u64().is_some());
+
+    // Direct MCP tools/call on L3 panel.factory.reset is denied (-32003); L2 restart requires consent (-32001).
+    let mcp_l3 = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mcp",
+        None,
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "panel.factory.reset",
+                "arguments": { "panel_id": DEMO_PANEL_ID }
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(
+        mcp_l3.json()?["error"]["code"],
+        PERMISSION_DENIED_ERROR_CODE
+    );
+
+    let mcp_l2 = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mcp",
+        None,
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "panel.app.restart",
+                "arguments": { "panel_id": DEMO_PANEL_ID }
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(mcp_l2.json()?["error"]["code"], CONSENT_REQUIRED_ERROR_CODE);
+
+    // Unified audit chain stays valid across HTTP Copilot and MCP gateway calls.
+    let verify =
+        http_request_with_cookie(server.addr, "GET", "/api/audit/verify", None, None).await?;
+    assert_eq!(verify.json()?["valid"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_15_realtime_workspace_ws_live_broadcast_and_cswsh_rejection(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+    let ws_url = format!("ws://{}/ws/workspace", server.addr);
+
+    // 1. Cross-origin attacker MUST be rejected with 403 Forbidden (CSWSH defense).
+    let mut evil_req = ws_url.as_str().into_client_request()?;
+    evil_req.headers_mut().insert(
+        "Origin",
+        HeaderValue::from_static("https://attacker.example.com"),
+    );
+    match tokio_tungstenite::connect_async(evil_req).await {
+        Err(WsError::Http(resp)) => assert_eq!(resp.status().as_u16(), 403),
+        other => return Err(format!("expected 403 for evil Origin, got: {other:?}").into()),
+    }
+
+    // 2. Same-origin loopback connects cleanly and receives live presence_update.
+    let mut ok_req = ws_url.as_str().into_client_request()?;
+    ok_req.headers_mut().insert(
+        "Origin",
+        HeaderValue::from_str(&format!("http://{}", server.addr))?,
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(ok_req).await?;
+
+    let presence = recv_ws_json(&mut ws).await?;
+    assert_eq!(presence["type"], "presence_update");
+    assert!(presence["online_users"]
+        .as_array()
+        .ok_or("online_users not an array")?
+        .iter()
+        .any(|u| u["user_id"] == "user-alice"));
+
+    // 3. Ping -> Pong & Typing indicator broadcast.
+    ws.send(WsMessage::Text(
+        json!({ "type": "ping" }).to_string().into(),
+    ))
+    .await?;
+    let pong = recv_ws_json(&mut ws).await?;
+    assert_eq!(pong["type"], "pong");
+
+    ws.send(WsMessage::Text(
+        json!({ "type": "typing", "channel": "#general" })
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    let typing = recv_ws_json(&mut ws).await?;
+    assert_eq!(typing["type"], "typing");
+    assert_eq!(typing["channel"], "#general");
+
+    // 4. Posting a message via REST broadcasts `message_created` live over /ws/workspace!
+    let post_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/messages",
+        None,
+        Some(&json!({
+            "channel": "#general",
+            "body": "Live WebSocket broadcast check"
+        })),
+    )
+    .await?;
+    assert_eq!(post_resp.status, 201);
+    let posted_id = post_resp.json()?["message"]["id"]
+        .as_str()
+        .ok_or("missing posted message id")?
+        .to_string();
+
+    let live_evt = recv_ws_json(&mut ws).await?;
+    assert_eq!(live_evt["type"], "message_created");
+    assert_eq!(live_evt["message"]["id"], posted_id);
+    assert_eq!(
+        live_evt["message"]["body"],
+        "Live WebSocket broadcast check"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_16_two_peer_webrtc_meeting_signaling_relay() -> Result<(), Box<dyn std::error::Error>>
+{
+    let server = spawn_test_server().await?;
+    let meeting_url = format!("ws://{}/ws/meeting/mtg-demo-1", server.addr);
+
+    // CSWSH protection on /ws/meeting/{meeting_id}.
+    let mut evil_req = meeting_url.as_str().into_client_request()?;
+    evil_req.headers_mut().insert(
+        "Origin",
+        HeaderValue::from_static("https://evil.example.com"),
+    );
+    match tokio_tungstenite::connect_async(evil_req).await {
+        Err(WsError::Http(resp)) => assert_eq!(resp.status().as_u16(), 403),
+        other => return Err(format!("expected 403 for evil Origin, got: {other:?}").into()),
+    }
+
+    let origin_header = format!("http://{}", server.addr);
+
+    // Switch to Bob to obtain a second distinct user cookie for Peer B.
+    let bob_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "bob@example.com" })),
+    )
+    .await?;
+    let bob_cookie = extract_cookie_pair(&bob_switch)?;
+
+    // Peer A (Alice) connects & joins.
+    let mut req_a = meeting_url.as_str().into_client_request()?;
+    req_a
+        .headers_mut()
+        .insert("Origin", HeaderValue::from_str(&origin_header)?);
+    let (mut ws_a, _) = tokio_tungstenite::connect_async(req_a).await?;
+
+    ws_a.send(WsMessage::Text(
+        json!({
+            "type": "join",
+            "display_name": "Alice Chen",
+            "audio_enabled": true,
+            "video_enabled": true
+        })
+        .to_string()
+        .into(),
+    ))
+    .await?;
+    let joined_a = recv_ws_json(&mut ws_a).await?;
+    assert_eq!(joined_a["type"], "room_joined");
+    assert_eq!(joined_a["meeting_id"], "mtg-demo-1");
+    let peer_a = joined_a["peer_id"]
+        .as_str()
+        .ok_or("missing peer_a id")?
+        .to_string();
+
+    // Peer B (Bob) connects & joins.
+    let mut req_b = meeting_url.as_str().into_client_request()?;
+    req_b
+        .headers_mut()
+        .insert("Origin", HeaderValue::from_str(&origin_header)?);
+    req_b
+        .headers_mut()
+        .insert("Cookie", HeaderValue::from_str(&bob_cookie)?);
+    let (mut ws_b, _) = tokio_tungstenite::connect_async(req_b).await?;
+
+    ws_b.send(WsMessage::Text(
+        json!({
+            "type": "join",
+            "display_name": "Bob Lin",
+            "audio_enabled": true,
+            "video_enabled": false
+        })
+        .to_string()
+        .into(),
+    ))
+    .await?;
+    let joined_b = recv_ws_json(&mut ws_b).await?;
+    assert_eq!(joined_b["type"], "room_joined");
+    assert_eq!(joined_b["participants"].as_array().map(Vec::len), Some(2));
+    let peer_b = joined_b["peer_id"]
+        .as_str()
+        .ok_or("missing peer_b id")?
+        .to_string();
+
+    // Peer A receives `peer_joined` for Peer B.
+    let peer_joined = recv_ws_json(&mut ws_a).await?;
+    assert_eq!(peer_joined["type"], "peer_joined");
+    assert_eq!(peer_joined["participant"]["peer_id"], peer_b);
+    assert_eq!(peer_joined["participant"]["display_name"], "Bob Lin");
+
+    // Oversized SDP (> 64 KiB) is cleanly rejected with `sdp_too_large`.
+    let huge_sdp = "a".repeat(MAX_SDP_BYTES + 1);
+    ws_a.send(WsMessage::Text(
+        json!({
+            "type": "offer",
+            "target_peer_id": peer_b,
+            "sdp": huge_sdp
+        })
+        .to_string()
+        .into(),
+    ))
+    .await?;
+    let sdp_err = recv_ws_json(&mut ws_a).await?;
+    assert_eq!(sdp_err["type"], "error");
+    assert_eq!(sdp_err["code"], "sdp_too_large");
+
+    // Offer A -> B
+    let offer_sdp = "v=0\r\no=- 1001 2 IN IP4 192.0.2.10\r\ns=WorkdeckCall\r\n";
+    ws_a.send(WsMessage::Text(
+        json!({
+            "type": "offer",
+            "target_peer_id": peer_b,
+            "sdp": offer_sdp
+        })
+        .to_string()
+        .into(),
+    ))
+    .await?;
+    let got_offer = recv_ws_json(&mut ws_b).await?;
+    assert_eq!(got_offer["type"], "offer");
+    assert_eq!(got_offer["from_peer_id"], peer_a);
+    assert_eq!(got_offer["sdp"], offer_sdp);
+
+    // Answer B -> A
+    let answer_sdp = "v=0\r\no=- 2002 2 IN IP4 198.51.100.20\r\ns=WorkdeckCall\r\n";
+    ws_b.send(WsMessage::Text(
+        json!({
+            "type": "answer",
+            "target_peer_id": peer_a,
+            "sdp": answer_sdp
+        })
+        .to_string()
+        .into(),
+    ))
+    .await?;
+    let got_answer = recv_ws_json(&mut ws_a).await?;
+    assert_eq!(got_answer["type"], "answer");
+    assert_eq!(got_answer["from_peer_id"], peer_b);
+    assert_eq!(got_answer["sdp"], answer_sdp);
+
+    // ICE candidate A -> B
+    let ice_candidate = "candidate:1 1 UDP 2122252543 192.0.2.10 54400 typ host";
+    ws_a.send(WsMessage::Text(
+        json!({
+            "type": "ice_candidate",
+            "target_peer_id": peer_b,
+            "candidate": ice_candidate,
+            "sdp_mid": "0",
+            "sdp_mline_index": 0
+        })
+        .to_string()
+        .into(),
+    ))
+    .await?;
+    let got_ice = recv_ws_json(&mut ws_b).await?;
+    assert_eq!(got_ice["type"], "ice_candidate");
+    assert_eq!(got_ice["from_peer_id"], peer_a);
+    assert_eq!(got_ice["candidate"], ice_candidate);
+    assert_eq!(got_ice["sdp_mid"], "0");
+    assert_eq!(got_ice["sdp_mline_index"], 0);
+
+    // Peer B disconnects -> Peer A immediately receives `peer_left`.
+    ws_b.close(None).await?;
+    drop(ws_b);
+    let left_evt = recv_ws_json(&mut ws_a).await?;
+    assert_eq!(left_evt["type"], "peer_left");
+    assert_eq!(left_evt["peer_id"], peer_b);
     Ok(())
 }
