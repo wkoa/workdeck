@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<resources>
+    <color name="surface_bg">#020617</color>
+    <color name="surface_card">#0F172A</color>
+    <color name="surface_code">#1E293B</color>
+    <color name="border_subtle">#334155</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="accent_primary">#38BDF8</color>
+    <color name="accent_danger">#F87171</color>
+    <color name="accent_success">#4ADE80</color>
+    <color name="accent_warning">#FBBF24</color>
+    <color name="badge_neutral_bg">#1E293B</color>
+    <color name="cast_bg">#020617</color>
+    <color name="cast_overlay_bg">#CC0F172A</color>
+    <color name="cast_text_primary">#F8FAFC</color>
+    <color name="cast_text_secondary">#CBD5E1</color>
+</resources>

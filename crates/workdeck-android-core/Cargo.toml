@@ -1,0 +1,25 @@
+[package]
+name = "workdeck-android-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Pure-Rust Android conference panel security core (consent-first input, Weir OTA verification, and canonical TPVF video framing) ready for cargo-ndk."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+telepane-input.workspace = true
+telepane-proto.workspace = true
+telepane-session.workspace = true
+thiserror.workspace = true
+weir-manifest.workspace = true
+
+[lints]
+workspace = true

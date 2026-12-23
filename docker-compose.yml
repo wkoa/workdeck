@@ -1,0 +1,12 @@
+services:
+  workdeck:
+    build: .
+    ports:
+      - "8787:8787"
+    command:
+      - "--bind"
+      - "0.0.0.0:8787"
+      - "--web-dir"
+      - "/app/web"
+      - "--demo"
+    restart: unless-stopped

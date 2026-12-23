@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Workdeck — Agent-Native Workspace &amp; Conference Panel Console</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" nonce="{{CSP_NONCE}}" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main workspace</a>
+
+  <div class="app-shell">
+    <header class="topbar" aria-label="Workspace header">
+      <div class="topbar-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+            <path d="M8 20h8"></path>
+            <path d="M12 16v4"></path>
+            <path d="M7 9l3 3 5-5"></path>
+          </svg>
+        </span>
+        <div class="brand-copy">
+          <span class="brand-name">Workdeck</span>
+          <span class="brand-tagline">Agent-Native Office &amp; Panel Operations</span>
+        </div>
+      </div>
+
+      <div class="topbar-status">
+        <span id="server-mode-pill" class="status-pill status-neutral">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="server-mode-text">Connecting...</span>
+        </span>
+        <span id="principal-pill" class="status-pill status-info" title="Active Cordon principal">
+          <span class="pill-prefix">Principal</span>
+          <span id="principal-label" class="mono">operator@example.com</span>
+        </span>
+        <button type="button" id="pending-approvals-jump" class="btn btn-amber btn-sm" hidden>
+          <span aria-hidden="true">&#9888;</span>
+          <span id="pending-approvals-jump-label">0 Pending L2 Approvals</span>
+        </button>
+        <div class="theme-switcher" role="group" aria-label="Color theme">
+          <button type="button" class="theme-btn" data-theme-choice="system" aria-pressed="true">Auto</button>
+          <button type="button" class="theme-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
+        <button type="button" id="refresh-all-btn" class="btn btn-secondary btn-sm" aria-label="Refresh workspace state">
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <div class="nav-strip">
+      <nav class="workspace-nav" aria-label="Workspace views">
+        <button type="button" class="nav-item" data-view="feed" aria-current="false">
+          <span class="nav-label">Feed &amp; Approvals</span>
+          <span id="nav-badge-feed" class="nav-badge">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="docs" aria-current="false">
+          <span class="nav-label">Docs &amp; Graph</span>
+          <span id="nav-badge-docs" class="nav-badge">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="panels" aria-current="page">
+          <span class="nav-label">Conference Panels &amp; Casting</span>
+          <span id="nav-badge-panels" class="nav-badge">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="sops" aria-current="false">
+          <span class="nav-label">Living SOPs &amp; Audit Chain</span>
+          <span id="nav-badge-sops" class="nav-badge">0</span>
+        </button>
+      </nav>
+
+      <div class="summary-kpis" aria-label="Workspace summary metrics">
+        <div class="kpi-chip">
+          <span class="kpi-label">Panels Online</span>
+          <strong id="kpi-panels-online" class="kpi-value tabular">0/0</strong>
+        </div>
+        <div class="kpi-chip">
+          <span class="kpi-label">L2 Consents</span>
+          <strong id="kpi-pending-consents" class="kpi-value tabular">0</strong>
+        </div>
+        <div class="kpi-chip">
+          <span class="kpi-label">SOP Gates</span>
+          <strong id="kpi-pending-sops" class="kpi-value tabular">0</strong>
+        </div>
+        <div class="kpi-chip">
+          <span class="kpi-label">Audit Chain</span>
+          <strong id="kpi-audit-chain" class="kpi-value tabular">Unchecked</strong>
+        </div>
+      </div>
+    </div>
+
+    <main id="main-content" class="workspace-main">
+      <!-- VIEW 1: FEED & APPROVALS -->
+      <section id="view-feed" class="workspace-view" aria-labelledby="feed-heading" hidden>
+        <div class="view-header">
+          <div>
+            <h1 id="feed-heading">Feed &amp; Approvals</h1>
+            <p class="view-subtitle">Workspace channels, live Workgraph interactive cards, and cryptographic L2 approval reviews.</p>
+          </div>
+          <div class="view-actions">
+            <button type="button" id="feed-refresh-btn" class="btn btn-secondary btn-sm">Sync Feed</button>
+          </div>
+        </div>
+
+        <div class="feed-layout">
+          <aside class="panel-card feed-sidebar" aria-label="Workspace channels">
+            <div class="card-header">
+              <h2>Channels</h2>
+            </div>
+            <ul id="channel-list" class="channel-list"></ul>
+
+            <div class="sidebar-divider"></div>
+            <div class="card-header">
+              <h2>Pending L2 Consents</h2>
+              <span id="feed-consent-count" class="risk-pill risk-l2">0</span>
+            </div>
+            <div id="feed-pending-consents" class="stack-sm"></div>
+          </aside>
+
+          <div class="feed-main stack-md">
+            <section class="panel-card" aria-labelledby="feed-stream-heading">
+              <div class="card-header">
+                <div>
+                  <h2 id="feed-stream-heading">#all-channels</h2>
+                  <p class="muted-text">Messages and Workgraph interactive cards</p>
+                </div>
+              </div>
+              <div id="feed-messages" class="message-stream" aria-live="polite"></div>
+            </section>
+
+            <section class="panel-card" aria-labelledby="composer-heading">
+              <div class="card-header">
+                <h2 id="composer-heading">Post Workspace Message</h2>
+              </div>
+              <form id="message-composer-form" class="composer-form">
+                <div class="form-row-2">
+                  <div class="field">
+                    <label for="composer-channel">Channel</label>
+                    <input id="composer-channel" name="channel" type="text" value="ops-general" required autocomplete="off">
+                  </div>
+                  <div class="field">
+                    <label for="composer-author">Author</label>
+                    <input id="composer-author" name="author" type="text" value="alice@example.com" required autocomplete="off">
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="composer-body">Message</label>
+                  <textarea id="composer-body" name="body" rows="3" placeholder="Share an operational update, room note, or workgraph:// reference..." required></textarea>
+                </div>
+                <div class="form-actions">
+                  <span id="composer-status" class="muted-text" role="status"></span>
+                  <button type="submit" class="btn btn-primary">Send Message</button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: DOCS & GRAPH -->
+      <section id="view-docs" class="workspace-view" aria-labelledby="docs-heading" hidden>
+        <div class="view-header">
+          <div>
+            <h1 id="docs-heading">Docs &amp; Graph</h1>
+            <p class="view-subtitle">Dual-representation Workgraph documents with atomic optimistic-concurrency patches and bidirectional entity backlinks.</p>
+          </div>
+          <div class="view-actions">
+            <button type="button" id="docs-refresh-btn" class="btn btn-secondary btn-sm">Reload Docs</button>
+          </div>
+        </div>
+
+        <div class="docs-layout">
+          <aside class="stack-md" aria-label="Document list and Markdown import">
+            <section class="panel-card">
+              <div class="card-header">
+                <h2>Documents</h2>
+                <span id="docs-count-pill" class="badge-neutral">0</span>
+              </div>
+              <div id="docs-list" class="doc-list"></div>
+            </section>
+
+            <section class="panel-card" aria-labelledby="import-md-heading">
+              <div class="card-header">
+                <h2 id="import-md-heading">Import / Create Markdown</h2>
+              </div>
+              <form id="doc-import-form" class="stack-sm">
+                <div class="field">
+                  <label for="doc-import-id">Document Entity ID</label>
+                  <input id="doc-import-id" name="id" type="text" value="room-ops-checklist" pattern="[a-z0-9][a-z0-9._-]*" required autocomplete="off">
+                  <span class="field-hint">Lowercase alphanumeric, hyphens, underscores, or dots (e.g. room-a-runbook).</span>
+                </div>
+                <div class="field">
+                  <label for="doc-import-markdown">Markdown Content</label>
+                  <textarea id="doc-import-markdown" name="markdown" rows="9" class="mono-input" required># Room A Pre-Meeting Checklist
+
+## Hardware Checks
+
+- [ ] Verify panel display wake and HDMI input
+- [ ] Confirm wireless cast receiver code is ready
+
+> [!NOTE] Escalate firmware anomalies through Waybook SOP triage.
+
+> Embedded [Conference Room A Panel](workgraph://endpoint/panel-room-a)</textarea>
+                </div>
+                <div class="form-actions">
+                  <span id="doc-import-status" class="muted-text" role="status"></span>
+                  <button type="submit" class="btn btn-primary btn-sm">Import Markdown</button>
+                </div>
+              </form>
+            </section>
+          </aside>
+
+          <div class="stack-md">
+            <section class="panel-card" aria-labelledby="doc-viewer-title">
+              <div class="card-header">
+                <div>
+                  <h2 id="doc-viewer-title">Select a document</h2>
+                  <p id="doc-viewer-meta" class="muted-text mono">workgraph://document/...</p>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="doc-toggle-raw-btn" class="btn btn-secondary btn-sm" aria-pressed="false">Markdown View</button>
+                </div>
+              </div>
+
+              <div id="doc-patch-banner" class="inline-banner" role="status" hidden></div>
+              <div id="doc-blocks-container" class="doc-blocks"></div>
+              <pre id="doc-raw-markdown" class="code-block" hidden></pre>
+
+              <form id="doc-add-task-form" class="inline-form" hidden>
+                <label class="visually-hidden" for="doc-new-task-text">Append checklist item</label>
+                <input id="doc-new-task-text" type="text" placeholder="Append new checklist item via atomic DocumentPatch..." required autocomplete="off">
+                <button type="submit" class="btn btn-secondary btn-sm">Add Checklist Item</button>
+              </form>
+            </section>
+
+            <section class="panel-card" aria-labelledby="backlinks-heading">
+              <div class="card-header">
+                <div>
+                  <h2 id="backlinks-heading">Entity Graph Backlinks</h2>
+                  <p id="backlinks-uri" class="muted-text mono">No entity selected</p>
+                </div>
+                <button type="button" id="backlinks-refresh-btn" class="btn btn-secondary btn-sm">Refresh Graph</button>
+              </div>
+              <div class="backlinks-grid">
+                <div>
+                  <h3 class="subheading">Incoming References</h3>
+                  <ul id="backlinks-incoming" class="link-list"></ul>
+                </div>
+                <div>
+                  <h3 class="subheading">Outgoing References</h3>
+                  <ul id="backlinks-outgoing" class="link-list"></ul>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: CONFERENCE PANELS & CASTING (FLAGSHIP) -->
+      <section id="view-panels" class="workspace-view" aria-labelledby="panels-heading">
+        <div class="view-header">
+          <div>
+            <h1 id="panels-heading">Conference Panels &amp; Casting</h1>
+            <p class="view-subtitle">Real-time Telepane screen viewer, remote touch &amp; Android key control, TPVF wireless screen casting, Cordon L0–L3 policy controls, and Weir APK OTA verification.</p>
+          </div>
+          <div class="view-actions">
+            <button type="button" id="panels-refresh-btn" class="btn btn-secondary btn-sm">Refresh Fleet</button>
+          </div>
+        </div>
+
+        <div class="panels-layout">
+          <aside class="panel-card fleet-sidebar" aria-label="Managed Android conference panels">
+            <div class="card-header">
+              <h2>Panel Fleet</h2>
+              <span id="fleet-count-pill" class="badge-neutral">0</span>
+            </div>
+            <div id="fleet-list" class="fleet-list"></div>
+          </aside>
+
+          <div class="panel-workbench stack-md">
+            <!-- SELECTED PANEL HEADER & STAGE -->
+            <section class="panel-card stage-card" aria-labelledby="active-panel-title">
+              <div class="stage-header">
+                <div class="stage-title-group">
+                  <div class="title-row">
+                    <h2 id="active-panel-title">No panel selected</h2>
+                    <span id="active-panel-online-pill" class="status-pill status-neutral">Offline</span>
+                    <span id="active-panel-consent-pill" class="status-pill status-warn">Consent Required</span>
+                  </div>
+                  <p id="active-panel-meta" class="muted-text mono">Select an Android conference panel from the fleet sidebar.</p>
+                </div>
+
+                <div class="cast-code-banner" aria-label="Wireless cast code">
+                  <span class="cast-code-label">Cast Code</span>
+                  <strong id="active-cast-code" class="cast-code-value mono tabular">------</strong>
+                  <span id="active-cast-mode" class="cast-mode-tag">idle</span>
+                </div>
+              </div>
+
+              <div id="active-panel-capabilities" class="capability-row" aria-label="Panel capabilities"></div>
+
+              <!-- SESSION & WIRELESS CAST TOOLBAR -->
+              <div class="session-controls">
+                <div class="control-cluster" role="group" aria-label="Telepane session consent">
+                  <span class="cluster-label">Session</span>
+                  <button type="button" id="ws-connect-btn" class="btn btn-secondary btn-sm">Reconnect WS</button>
+                  <button type="button" id="ws-request-consent-btn" class="btn btn-primary btn-sm">Request Remote Consent</button>
+                  <button type="button" id="ws-approve-demo-btn" class="btn btn-emerald btn-sm">Approve Demo Consent</button>
+                  <button type="button" id="ws-revoke-btn" class="btn btn-danger-outline btn-sm">Revoke Session</button>
+                </div>
+
+                <div class="control-cluster" role="group" aria-label="TPVF wireless casting">
+                  <span class="cluster-label">Wireless Cast (TPVF)</span>
+                  <label class="visually-hidden" for="cast-presenter-name">Presenter name</label>
+                  <input id="cast-presenter-name" type="text" class="input-compact" value="Alice (Workdeck)" aria-label="Presenter name" autocomplete="off">
+                  <button type="button" id="cast-screen-btn" class="btn btn-primary btn-sm">Cast Screen to Panel</button>
+                  <button type="button" id="cast-demo-btn" class="btn btn-secondary btn-sm">Cast Demo Slide</button>
+                  <button type="button" id="cast-prev-slide-btn" class="btn btn-secondary btn-sm" hidden>Prev Slide</button>
+                  <button type="button" id="cast-next-slide-btn" class="btn btn-secondary btn-sm" hidden>Next Slide</button>
+                  <button type="button" id="cast-stop-btn" class="btn btn-danger-outline btn-sm" hidden>Stop Cast</button>
+                </div>
+              </div>
+
+              <div id="panel-ws-banner" class="inline-banner" role="status" hidden></div>
+
+              <!-- INTERACTIVE REMOTE DISPLAY CANVAS -->
+              <div class="canvas-stage-wrap">
+                <div class="canvas-hud">
+                  <span id="ws-state-pill" class="hud-pill">WS: Disconnected</span>
+                  <span id="frame-stats-pill" class="hud-pill mono tabular">0 FPS &middot; 0x0 &middot; seq 0</span>
+                  <span id="touch-coords-pill" class="hud-pill mono tabular">Touch: idle</span>
+                </div>
+                <div class="canvas-viewport">
+                  <canvas id="panel-canvas" width="960" height="540" aria-label="Interactive remote Android conference panel display"></canvas>
+                </div>
+              </div>
+
+              <!-- ANDROID HARDWARE TOOLBAR + TEXT SEQUENCE -->
+              <div class="hardware-bar">
+                <div class="hw-buttons" role="group" aria-label="Android hardware actions">
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="back">Back</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="home">Home</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="recents">Recents</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="volume_down">Vol &minus;</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="volume_up">Vol +</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="volume_mute">Mute</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="wake_screen">Wake</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="switch_input_source">Input Source</button>
+                  <button type="button" class="btn btn-secondary btn-sm hw-action-btn" data-hw-action="power_toggle">Power</button>
+                </div>
+
+                <form id="panel-text-form" class="text-send-form">
+                  <label class="visually-hidden" for="panel-text-input">Send text sequence to panel</label>
+                  <input id="panel-text-input" type="text" placeholder="Type text sequence to send to panel..." autocomplete="off">
+                  <button type="submit" class="btn btn-primary btn-sm">Send Text</button>
+                </form>
+              </div>
+            </section>
+
+            <!-- CORDON POLICY ACTIONS + WEIR OTA VERIFIER -->
+            <div class="panels-bottom-grid">
+              <section class="panel-card" aria-labelledby="cordon-actions-heading">
+                <div class="card-header">
+                  <div>
+                    <h2 id="cordon-actions-heading">Cordon Policy Actions (L0–L3)</h2>
+                    <p class="muted-text">L0/L1 auto-execute &amp; audit; L2 requires Ed25519 HITL approval; L3 is hard-denied.</p>
+                  </div>
+                </div>
+                <div id="cordon-action-groups" class="action-groups"></div>
+                <div id="cordon-invoke-result" class="result-box" role="status" hidden></div>
+              </section>
+
+              <section class="panel-card" aria-labelledby="weir-ota-heading">
+                <div class="card-header">
+                  <div>
+                    <h2 id="weir-ota-heading">Weir Android APK OTA Verifier</h2>
+                    <p class="muted-text">Ed25519 signature, channel, monotonic versionCode, min_sdk &amp; pinned cert check.</p>
+                  </div>
+                  <button type="button" id="ota-load-demo-btn" class="btn btn-secondary btn-sm">Load Signed Demo</button>
+                </div>
+
+                <form id="ota-verify-form" class="stack-sm">
+                  <div class="form-row-3">
+                    <div class="field">
+                      <label for="ota-current-version">Current SemVer</label>
+                      <input id="ota-current-version" type="text" value="2.0.0" required autocomplete="off">
+                    </div>
+                    <div class="field">
+                      <label for="ota-current-code">Current versionCode</label>
+                      <input id="ota-current-code" type="number" min="1" value="200" required>
+                    </div>
+                    <div class="field">
+                      <label for="ota-device-sdk">Device API Level</label>
+                      <input id="ota-device-sdk" type="number" min="21" max="64" value="34" required>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="ota-package-name">Expected Package Name</label>
+                    <input id="ota-package-name" type="text" value="org.workdeck.panelagent" class="mono-input" required autocomplete="off">
+                  </div>
+                  <div class="field">
+                    <label for="ota-cert-pin">Pinned APK Signing Cert SHA-256</label>
+                    <input id="ota-cert-pin" type="text" class="mono-input" placeholder="64-char lowercase hex SHA-256" required autocomplete="off">
+                  </div>
+                  <div class="field">
+                    <label for="ota-manifest-json">Signed Release Manifest JSON</label>
+                    <textarea id="ota-manifest-json" rows="6" class="mono-input" placeholder="Click 'Load Signed Demo' to fetch a live Ed25519-signed Weir manifest..."></textarea>
+                  </div>
+                  <div class="ota-test-bar">
+                    <button type="submit" class="btn btn-primary btn-sm">Verify OTA Manifest</button>
+                    <button type="button" id="ota-tamper-downgrade-btn" class="btn btn-secondary btn-sm">Test Downgrade Block</button>
+                    <button type="button" id="ota-tamper-cert-btn" class="btn btn-secondary btn-sm">Test Bad Cert Pin</button>
+                  </div>
+                </form>
+                <div id="ota-verify-result" class="result-box" role="status" hidden></div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: LIVING SOPS & AUDIT CHAIN -->
+      <section id="view-sops" class="workspace-view" aria-labelledby="sops-heading" hidden>
+        <div class="view-header">
+          <div>
+            <h1 id="sops-heading">Living SOPs &amp; Audit Chain</h1>
+            <p class="view-subtitle">Run Waybook SOPs with deterministic human_gate checkpoints and cryptographically verify the Cordon SHA-256 audit hash chain.</p>
+          </div>
+          <div class="view-actions">
+            <button type="button" id="sops-refresh-btn" class="btn btn-secondary btn-sm">Refresh SOPs &amp; Audit</button>
+          </div>
+        </div>
+
+        <div class="sops-grid">
+          <section class="panel-card" aria-labelledby="sop-catalog-heading">
+            <div class="card-header">
+              <div>
+                <h2 id="sop-catalog-heading">Waybook SOP Catalog</h2>
+                <p class="muted-text">Execute allowlisted procedures against a target conference panel.</p>
+              </div>
+              <div class="inline-select">
+                <label for="sop-target-panel">Target Panel</label>
+                <select id="sop-target-panel"></select>
+              </div>
+            </div>
+            <div id="sop-catalog-list" class="stack-sm"></div>
+          </section>
+
+          <section class="panel-card" aria-labelledby="sop-pending-heading">
+            <div class="card-header">
+              <div>
+                <h2 id="sop-pending-heading">Suspended Human Gates</h2>
+                <p class="muted-text">Review checkpoints paused at human_gate before resuming execution.</p>
+              </div>
+              <span id="sop-pending-badge" class="risk-pill risk-l2">0 Pending</span>
+            </div>
+            <div id="sop-pending-list" class="stack-sm"></div>
+          </section>
+        </div>
+
+        <section id="sop-trace-section" class="panel-card" aria-labelledby="sop-trace-heading" hidden>
+          <div class="card-header">
+            <div>
+              <h2 id="sop-trace-heading">Latest SOP Execution Trace</h2>
+              <p id="sop-trace-meta" class="muted-text mono"></p>
+            </div>
+            <span id="sop-trace-state" class="status-pill status-neutral">Idle</span>
+          </div>
+          <ol id="sop-trace-steps" class="trace-list"></ol>
+        </section>
+
+        <section class="panel-card audit-card" aria-labelledby="audit-section-heading">
+          <div class="card-header">
+            <div>
+              <h2 id="audit-section-heading">Tamper-Evident SHA-256 Audit Chain</h2>
+              <p id="audit-verify-summary" class="muted-text">Every L0–L3 action invocation, consent challenge, approval, and denial is hash-chained.</p>
+            </div>
+            <div class="btn-group">
+              <button type="button" id="audit-verify-btn" class="btn btn-primary btn-sm">Verify SHA-256 Chain</button>
+              <button type="button" id="audit-export-btn" class="btn btn-secondary btn-sm">Export JSONL</button>
+            </div>
+          </div>
+
+          <div id="audit-verify-banner" class="inline-banner" role="status" hidden></div>
+
+          <div tabindex="0" role="region" aria-labelledby="audit-table-caption" class="table-wrapper">
+            <table id="audit-table" class="audit-table">
+              <caption id="audit-table-caption">Cordon SHA-256 hash-chained audit trail</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Seq</th>
+                  <th scope="col">Timestamp</th>
+                  <th scope="col">Actor</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Risk Tier</th>
+                  <th scope="col">Outcome</th>
+                  <th scope="col">Params Digest</th>
+                  <th scope="col">Entry Hash</th>
+                </tr>
+              </thead>
+              <tbody id="audit-table-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- Native modal dialog for L2HumanConsent Ed25519 HITL approvals (showModal provides dialog semantics) -->
+  <dialog id="consent-dialog" aria-labelledby="consent-dialog-title">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <span class="risk-pill risk-l2">L2 Human Consent &middot; Ed25519 HITL</span>
+        <h1 id="consent-dialog-title">Authorize Sensitive Panel Action</h1>
+        <p id="consent-dialog-summary" class="dialog-summary">Review the authoritative server-pinned parameters before minting a single-use Ed25519 consent ticket.</p>
+      </header>
+
+      <dl class="consent-details">
+        <div class="detail-row">
+          <dt>Action</dt>
+          <dd id="consent-action" class="mono"></dd>
+        </div>
+        <div class="detail-row">
+          <dt>Request ID</dt>
+          <dd id="consent-request-id" class="mono"></dd>
+        </div>
+        <div class="detail-row">
+          <dt>Principal</dt>
+          <dd id="consent-principal" class="mono"></dd>
+        </div>
+        <div class="detail-row">
+          <dt>Expires At</dt>
+          <dd id="consent-expires" class="mono tabular"></dd>
+        </div>
+        <div class="detail-row">
+          <dt>Params SHA-256 Digest</dt>
+          <dd id="consent-digest" class="mono digest-value"></dd>
+        </div>
+      </dl>
+
+      <div class="consent-preview-wrap">
+        <span class="preview-label">Server-Pinned Parameters (Read-Only)</span>
+        <pre id="consent-params-preview" class="code-block"></pre>
+      </div>
+
+      <p class="dialog-footnote">
+        Signing keys never leave the Rust server. Pressing <kbd>Esc</kbd> dismisses this dialog without approving.
+      </p>
+
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="reject" class="btn btn-danger-outline" autofocus>Reject / Cancel</button>
+        <button type="submit" value="approve" class="btn btn-primary">Approve &amp; Sign Ed25519 Ticket</button>
+      </form>
+    </div>
+  </dialog>
+
+  <div id="toast-region" role="region" aria-label="Notifications" class="toast-region"></div>
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

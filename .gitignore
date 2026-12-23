@@ -1,0 +1,21 @@
+/target
+**/*.rs.bk
+.DS_Store
+*.log
+.workdeck-data/
+
+# Android Gradle build artifacts
+android-agent/.gradle/
+android-agent/build/
+android-agent/app/build/
+android-agent/local.properties
+android-agent/app/src/main/jniLibs/
+*.keystore
+*.jks
+*.apk
+*.aab
+
+# Frontend / Tauri build artifacts
+desktop-tauri/target/
+web/node_modules/
+web/dist/

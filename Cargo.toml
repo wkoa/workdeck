@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/workdeck-core",
+    "crates/workdeck-server",
+    "crates/workdeck-android-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/wkoa/workdeck"
+authors = ["Workdeck Contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4.5", features = ["derive"] }
+futures-util = "0.3"
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
+uuid = { version = "1.11", features = ["serde", "v4"] }
+
+# Pinned one-way foundation dependencies from wkoa/trestle (MIT OR Apache-2.0)
+cordon-core = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+cordon-tauri-bridge = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+waybook-spec = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+waybook-runtime = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+waybook-store = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+waybook-cordon = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+weir-manifest = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+weir-policy = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+telepane-proto = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+telepane-input = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+telepane-session = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+workgraph-schema = { git = "https://github.com/wkoa/trestle.git", rev = "1aae705ac8e275c87c3fedcb40d200d92f676046" }
+
+# Internal workspace crate
+workdeck-core = { path = "crates/workdeck-core", version = "0.1.0" }

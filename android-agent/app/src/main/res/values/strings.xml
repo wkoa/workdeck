@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<resources>
+    <string name="app_name">Workdeck Panel Agent</string>
+    <string name="device_admin_label">Workdeck Panel Device Owner</string>
+    <string name="device_admin_description">Enables kiosk lock-task allowlisting, safe remote reboot, and cryptographically verified APK updates on dedicated conference panels.</string>
+    <string name="accessibility_service_label">Workdeck Consent-First Remote Input</string>
+    <string name="accessibility_service_description">Dispatches multi-touch gestures and system actions only after an active remote-control session has been explicitly approved on this panel.</string>
+
+    <string name="title_panel_agent">Workdeck Conference Panel Agent</string>
+    <string name="subtitle_panel_agent">Consent-first remote operations, verified OTA, and wireless casting</string>
+
+    <string name="section_connection">Control Plane Connection</string>
+    <string name="label_panel_id">Panel ID</string>
+    <string name="hint_panel_id">panel-conf-a</string>
+    <string name="label_room_name">Room Name</string>
+    <string name="hint_room_name">Conference Room A</string>
+    <string name="label_server_url">Server URL (wss:// recommended)</string>
+    <string name="hint_server_url">wss://workdeck.example.com</string>
+    <string name="label_auth_token">Enrollment / Agent Token (sent in first-frame hello, never in URL)</string>
+    <string name="hint_auth_token">Optional bearer token</string>
+    <string name="checkbox_allow_dev_ws">Allow local dev cleartext ws:// (loopback / local net only)</string>
+    <string name="btn_connect">Connect Agent</string>
+    <string name="btn_disconnect">Disconnect</string>
+
+    <string name="section_capabilities">Panel Capabilities &amp; Status</string>
+    <string name="section_actions">Quick Actions</string>
+    <string name="btn_open_accessibility">Open Accessibility Settings</string>
+    <string name="btn_start_projection">Start Screen Sharing</string>
+    <string name="btn_stop_projection">Stop Screen Sharing</string>
+    <string name="btn_open_cast_receiver">Open Wireless Cast Receiver</string>
+    <string name="btn_revoke_session">Revoke Active Remote Session</string>
+
+    <string name="section_provisioning">Device Owner Provisioning (Dedicated Panel)</string>
+    <string name="provisioning_command">adb shell dpm set-device-owner org.workdeck.panelagent/.mdm.PanelDeviceAdminReceiver</string>
+    <string name="btn_copy_dpm">Copy Provisioning Command</string>
+
+    <string name="consent_dialog_title">Incoming Remote Control Request</string>
+    <string name="consent_dialog_warning">Remote input remains completely blocked until you approve. You can revoke access immediately at any time.</string>
+    <string name="btn_consent_approve">Approve (15 min)</string>
+    <string name="btn_consent_reject">Reject</string>
+
+    <string name="cast_receiver_title">Wireless Cast Ready</string>
+    <string name="cast_receiver_subtitle">Enter this 6-digit code in Workdeck Web or Desktop to cast your screen to this panel.</string>
+    <string name="btn_new_cast_code">Rotate Code</string>
+    <string name="btn_stop_casting">Stop Casting</string>
+    <string name="btn_close_cast_screen">Exit Receiver</string>
+
+    <string name="notif_channel_agent">Workdeck Agent Service</string>
+    <string name="notif_channel_capture">Workdeck Screen Sharing</string>
+    <string name="notif_channel_consent">Workdeck Consent Prompts</string>
+</resources>

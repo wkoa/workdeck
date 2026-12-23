@@ -1,0 +1,17 @@
+# Optional local co-development override when developing `workdeck` alongside a sibling
+# `../trestle` checkout. Copy to `.cargo/config.toml` (git-ignored if desired) to test
+# uncommitted Trestle changes locally without modifying `Cargo.toml`.
+
+[patch."https://github.com/wkoa/trestle.git"]
+cordon-core = { path = "../trestle/projects/cordon/cordon-core" }
+cordon-tauri-bridge = { path = "../trestle/projects/cordon/cordon-tauri-bridge" }
+waybook-spec = { path = "../trestle/projects/waybook/waybook-spec" }
+waybook-runtime = { path = "../trestle/projects/waybook/waybook-runtime" }
+waybook-store = { path = "../trestle/projects/waybook/waybook-store" }
+waybook-cordon = { path = "../trestle/projects/waybook/waybook-cordon" }
+weir-manifest = { path = "../trestle/projects/weir/weir-manifest" }
+weir-policy = { path = "../trestle/projects/weir/weir-policy" }
+telepane-proto = { path = "../trestle/projects/telepane/telepane-proto" }
+telepane-input = { path = "../trestle/projects/telepane/telepane-input" }
+telepane-session = { path = "../trestle/projects/telepane/telepane-session" }
+workgraph-schema = { path = "../trestle/projects/workgraph/workgraph-schema" }
