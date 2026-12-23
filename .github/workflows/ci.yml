@@ -45,10 +45,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure optional private Trestle read token
-        if: ${{ secrets.TRESTLE_READ_TOKEN != '' }}
+        env:
+          TRESTLE_READ_TOKEN: ${{ secrets.TRESTLE_READ_TOKEN }}
         shell: bash
         run: |
-          git config --global url."https://x-access-token:${{ secrets.TRESTLE_READ_TOKEN }}@github.com/wkoa/trestle".insteadOf "https://github.com/wkoa/trestle"
+          if [ -n "$TRESTLE_READ_TOKEN" ]; then
+            git config --global url."https://x-access-token:${TRESTLE_READ_TOKEN}@github.com/wkoa/trestle".insteadOf "https://github.com/wkoa/trestle"
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
