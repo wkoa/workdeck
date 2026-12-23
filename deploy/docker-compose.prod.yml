@@ -1,0 +1,39 @@
+services:
+  workdeck:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command:
+      - "--bind"
+      - "0.0.0.0:8787"
+      - "--web-dir"
+      - "/app/web"
+      - "--data-dir"
+      - "/data"
+      - "--allowed-origin"
+      - "https://${WORKDECK_DOMAIN:-workdeck.example.com}"
+    volumes:
+      - workdeck_data:/data
+    expose:
+      - "8787"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      WORKDECK_DOMAIN: "${WORKDECK_DOMAIN:-workdeck.example.com}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - workdeck
+
+volumes:
+  workdeck_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,15 @@
+# Clean-room Caddy reverse proxy for Workdeck (Apache-2.0)
+# Set WORKDECK_DOMAIN=workdeck.yourdomain.example before `docker compose -f deploy/docker-compose.prod.yml up -d`
+
+{$WORKDECK_DOMAIN:workdeck.example.com} {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        -Server
+    }
+
+    reverse_proxy workdeck:8787 {
+        flush_interval -1
+    }
+}

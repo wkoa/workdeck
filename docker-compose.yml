@@ -8,5 +8,12 @@ services:
       - "0.0.0.0:8787"
       - "--web-dir"
       - "/app/web"
+      - "--data-dir"
+      - "/data"
       - "--demo"
+    volumes:
+      - workdeck_data:/data
     restart: unless-stopped
+
+volumes:
+  workdeck_data:
