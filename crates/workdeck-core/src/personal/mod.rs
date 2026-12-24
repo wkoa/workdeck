@@ -12,9 +12,11 @@ mod inbox;
 pub use inbox::{Capture, Inbox, InboxCommand, Intent, Pattern, Replay};
 mod release;
 mod rounds;
+mod source_impact;
 pub use improvement::{Outcomes, Proposal, ProposalState, Version};
 pub use release::{Brief, Change, Draft, Entry, Group, Language, Rule, Rules, Verification};
 pub use rounds::{Review, Round, RoundCommand};
+pub use source_impact::{fixture_source_impact, FixtureImpact, SourceImpact};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

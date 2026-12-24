@@ -1175,3 +1175,204 @@ fn recorded_pair_and_rsi_preview_are_read_only_without_savings_claims() -> Resul
     assert_eq!(s.export_snapshot()?, before);
     Ok(())
 }
+
+#[test]
+fn source_impact_is_metadata_only_and_withdrawal_does_not_reapprove_history() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let note = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Capture {
+                text: "Check a private source".into(),
+                opc: true,
+            },
+        },
+    )?;
+    let task = plan(&s, p)?;
+    let r = submit(
+        &s,
+        Command::Round {
+            input: RoundCommand::OpenAccounted {
+                goal: "Check summary".into(),
+                tasks: vec![task],
+                attempts: 1,
+                minutes: 30,
+                source_note_id: Some(note),
+            },
+        },
+    )?;
+    let run = start(&s, task)?;
+    attest(&s, r, &run)?;
+    close_round(&s, r)?;
+    let before = s.export_snapshot()?;
+    let observed = s.personal_desk(OWNER)?.source_impact(OWNER, note)?;
+    let first = serde_json::to_value(&observed)?;
+    assert_eq!(first["can_resolve"], false);
+    assert_eq!(first["trust_state"], "independent_head_unavailable");
+    assert_eq!(
+        first["rounds"][0]["current_source_state"],
+        "present_unverified"
+    );
+    assert_eq!(first["rounds"][0]["historical_attestations"], 1);
+    assert!(!serde_json::to_string(&first)?.contains("Check a private source"));
+    assert_eq!(s.export_snapshot()?, before);
+    assert!(s
+        .personal_desk("user-bob")?
+        .source_impact("user-bob", note)
+        .is_err());
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Resolve {
+                id: note,
+                done: true,
+            },
+        },
+    )?;
+    let newer = serde_json::to_value(s.personal_desk(OWNER)?.source_impact(OWNER, note)?)?;
+    assert_eq!(newer["rounds"][0]["current_source_state"], "superseded");
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Forget { id: note },
+        },
+    )?;
+    let withdrawn = s.personal_desk(OWNER)?.source_impact(OWNER, note)?;
+    let w = serde_json::to_value(&withdrawn)?;
+    assert_eq!(w["observed_note_status"], "withdrawn");
+    assert!(w["current_revision"].is_null());
+    assert_eq!(w["rounds"][0]["current_source_state"], "withdrawn");
+    assert_eq!(w["rounds"][0]["historical_attestations"], 1);
+    assert_eq!(
+        s.personal_desk(OWNER)?.rounds[0]
+            .closed
+            .as_ref()
+            .ok_or("history")?
+            .accepted,
+        [task]
+    );
+    let fresh = WorkdeckState::new(WorkdeckConfig::default())?;
+    fresh.restore_snapshot(s.export_snapshot()?)?;
+    assert_eq!(
+        fresh.personal_desk(OWNER)?.source_impact(OWNER, note)?,
+        withdrawn
+    );
+    // An older snapshot alone does NOT recreate a trusted current pointer.
+    fresh.restore_snapshot(before)?;
+    let old = serde_json::to_value(fresh.personal_desk(OWNER)?.source_impact(OWNER, note)?)?;
+    assert_eq!(old["can_resolve"], false);
+    assert_eq!(old["trust_state"], "independent_head_unavailable");
+    let fixture = serde_json::to_value(fixture_source_impact()?)?;
+    assert_eq!(fixture["affected"].as_array().ok_or("impacts")?.len(), 3);
+    assert_eq!(fixture["after"][0]["state"]["state"], "invalidated");
+    assert_eq!(
+        fixture["after"][1]["state"]["state"],
+        "dependency_unavailable"
+    );
+    assert_eq!(
+        fixture["after"][2]["state"]["state"],
+        "dependency_unavailable"
+    );
+    assert_eq!(fixture["after"][3]["state"]["state"], "current");
+    assert_eq!(fixture["missing_log_rejected"], true);
+    assert_eq!(fixture["rolled_back_log_rejected"], true);
+    assert_eq!(fixture["withdrawn_body_blocked"], true);
+    Ok(())
+}
+
+#[test]
+fn forget_impact_predicts_pending_rule_and_existing_truncation_without_changes() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let capture = |text: &str| {
+        submit(
+            &s,
+            Command::Inbox {
+                input: InboxCommand::Capture {
+                    text: text.into(),
+                    opc: false,
+                },
+            },
+        )
+    };
+    let a = capture("Recheck the test case")?;
+    let b = capture("Recheck package version")?;
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Label {
+                id: a,
+                intent: Intent::Remind,
+                learn: true,
+                phrase: Some("recheck".into()),
+            },
+        },
+    )?;
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Label {
+                id: b,
+                intent: Intent::Remind,
+                learn: true,
+                phrase: None,
+            },
+        },
+    )?;
+    let c = capture("Recheck another example")?;
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Label {
+                id: c,
+                intent: Intent::Remind,
+                learn: true,
+                phrase: None,
+            },
+        },
+    )?;
+    let before = s.export_snapshot()?;
+    assert!(
+        s.personal_desk(OWNER)?
+            .source_impact(OWNER, a)?
+            .pending_candidate_affected
+    );
+    assert!(
+        s.personal_desk(OWNER)?
+            .source_impact(OWNER, c)?
+            .pending_candidate_affected
+    );
+    assert_eq!(s.export_snapshot()?, before);
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::DecidePattern { enable: true },
+        },
+    )?;
+    let after = s.export_snapshot()?;
+    assert_eq!(
+        s.personal_desk(OWNER)?
+            .source_impact(OWNER, a)?
+            .affected_active_rules,
+        1
+    );
+    assert_eq!(s.export_snapshot()?, after);
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Forget { id: a },
+        },
+    )?;
+    assert_eq!(
+        s.personal_desk(OWNER)?
+            .source_impact(OWNER, a)?
+            .affected_active_rules,
+        0
+    );
+    Ok(())
+}

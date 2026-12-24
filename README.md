@@ -8,6 +8,8 @@ Designed so **teams of any size — from a 5-person startup to a 500-person orga
 
 ## Local assistant pilot
 
+[Preview source withdrawal impact (V4)](docs/AGENT-NATIVE-V4-SOURCE-IMPACT.md): metadata only, with no current-source authorization where trusted watermark is missing.
+
 [Compare recorded observations and preview governed improvements (V4)](docs/AGENT-NATIVE-V4-EVIDENCE-PREVIEWS.md): no activation, billing, or claim of causal savings.
 
 [Preview private intent and reconcile a frozen work inventory (V4)](docs/AGENT-NATIVE-V4-EXPECTATIONS.md). Missing time or authority remains unresolved; omitted registered work is visible even if not selected for a round.

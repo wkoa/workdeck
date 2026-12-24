@@ -1655,6 +1655,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
   const intentName = (code) => new Map(categories()).get(code);
 
   const planningAvailable = () => view?.expectations != null;
+  const sourceImpactAvailable = () => view?.source_impact_preview === true;
   const previewIntent = (intent) =>
     ({
       note: tr('记录', 'Note'),
@@ -1722,8 +1723,10 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       tr('允许这条记录参加本机复盘', 'Include this note in local evaluation'),
       n.learn,
     );
-    const [editor, save] = form(tr('纠正分类', 'Correct label'), tr('保存分类', 'Save label'), async () => {
-      const keyword = learn.checked && !phrase.disabled ? phrase.value.trim() : '';
+    const [editor, save] = form(tr('纠正分类', 'Correct label'), tr('保存分类', 'Save label'), async (data) => {
+      // FormData predates the busy lock and omits genuinely disabled/unmounted
+      // fields, so the lock cannot silently discard an authorized proposal.
+      const keyword = learn.checked ? String(data.get(phrase.name) || '').trim() : '';
       if (keyword && (keyword.length < 2 || !n.text.toLowerCase().includes(keyword.toLowerCase())))
         throw new Error(
           tr('请填写原文中至少两个字的词组。', 'Use a phrase of at least two characters from the note.'),
@@ -1873,6 +1876,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         );
         if (planningAvailable())
           tools.append(button(tr('查看意图预览', 'Preview intent'), () => planPreview(n)));
+        if (sourceImpactAvailable())
+          tools.append(button(tr('预览忘记影响', 'Preview forget impact'), () => sourceImpact('actual', n.id)));
         const response = box('pd-lines');
         if (profile) {
           const ask = el('button', 'btn btn-secondary', tr('请本机模型建议', 'Ask local model'));
@@ -2113,6 +2118,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       tr('独立期望清单', 'Independent expectation list') + ' · r' + frozen.baseline_revision,
       tr('父项目：', 'Parent project: ') + frozen.project_id,
       ...referenceLines(frozen.source_note, tr('目标来源', 'Goal source')),
+      tr('来源引用是批准时的历史版本，不证明当前可解析或授权。', 'The source reference is the historical approved version, not proof of current resolution or authority.'),
       tr('上级战略目标未建模；父项目及来源均不增授权限。', 'Higher strategic goals are unmodeled; project and source do not grant authority.'),
       report?.cutoff_revision != null ?
         tr('结算截止修订 r', 'Settlement cutoff r') + report.cutoff_revision :
@@ -2150,6 +2156,9 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       details(tr('目标来源与父项目', 'Goal source and parent project'),
         info(tr('父项目：', 'Parent project: ') + frozen.project_id),
         ...referenceLines(frozen.source_note, tr('目标来源', 'Goal source')).map(info),
+        info(tr('来源引用是批准时的历史版本，不证明当前可解析或授权。', 'The source reference is the historical approved version, not proof of current resolution or authority.')),
+        sourceImpactAvailable() && frozen.source_note ?
+          button(tr('查看来源当前观察', 'Inspect observed source impact'), () => sourceImpact('actual', frozen.source_note.entity.id)) : null,
         info(tr('上级战略目标未建模；父项目及来源均不增授权限。', 'Higher strategic goals are unmodeled; project and source do not grant authority.')),
       ),
       info(tr('按批准前全部未完成、未取消的自营委派冻结。未列入本轮表示范围缺口，不等于任务未完成。', 'Frozen from all unfinished, uncancelled internal assignments before approval. Not in this round is a scope gap, not proof of non-completion.')),
@@ -2646,6 +2655,120 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     );
   }
 
+  const sourceStateName = (state) =>
+    ({
+      present_unverified: tr('加载中观察到同版本 · 未核实独立最新水位', 'Loaded version observed · Independent latest head unverified'),
+      superseded: tr('加载中观察到版本已更新 · 历史版本不可当作现行许可', 'Newer loaded version observed · Historical version is not current authority'),
+      withdrawn: tr('加载中观察到已登记忘记 · 不解析正文', 'Recorded forgetting observed · No body resolution'),
+    })[state] || tr('当前来源状态无法核对', 'Current source state unavailable');
+
+  function actualSourceImpact(value, back) {
+    const present = value.observed_note_status === 'present';
+    return modal(
+      tr('来源影响 · 只读观察', 'Source impact · Read-only observation'),
+      tag(tr('独立最新水位不可核验 · 不允许解析', 'Independent latest head unavailable · Resolution blocked'), 'amber'),
+      info(tr('仅依据当前加载的个人工作区，并非独立、实时撤回日志。不能据此证明来源当前有效、获取正文或授予权限。', 'Based only on the loaded private workspace, not an independently verified current revocation log. This cannot establish current validity, resolve content or grant authority.')),
+      box('pd-evidence-preview pd-source-observation',
+        el('strong', '', tr('来源元数据', 'Source metadata')),
+        info(tr('来源 ID：', 'Source ID: ') + value.note_id),
+        info(tr('所观察的工作区修订 r', 'Observed workspace revision r') + value.observed_at_revision),
+        tag(present ? tr('加载状态：存在记录（未核验最新）', 'Loaded state: record present (latest unverified)') :
+          tr('加载状态：已登记忘记', 'Loaded state: forgetting recorded'), 'amber'),
+        info(tr('加载中的来源修订：', 'Loaded source revision: ') +
+          (value.current_revision == null ? tr('未知 / 无正文记录', 'Unknown / no text record') : 'r' + value.current_revision)),
+        info(tr('已登记忘记修订：', 'Recorded forgetting revision: ') +
+          (value.withdrawal_revision == null ? tr('未观察到', 'Not observed') : 'r' + value.withdrawal_revision)),
+      ),
+      box('pd-evidence-preview',
+        el('strong', '', tr('当前加载状态下的影响估计', 'Estimated impact in loaded state')),
+        info(tr('受影响的启用分类规则：', 'Affected active category rules: ') + value.affected_active_rules),
+        info(value.pending_candidate_affected ?
+          tr('待审分类候选可能受影响，需要重新核对；不等同于全部候选已撤回。', 'A pending category candidate may be affected and needs review; this does not mean all candidates were withdrawn.') :
+          tr('当前加载状态未观察到待审分类候选影响，不证明全局无影响。', 'No pending candidate impact observed in the loaded state; this does not establish global absence of impact.')),
+      ),
+      box('pd-evidence-preview',
+        el('strong', '', tr('关联治理回合 · 历史与当前分开', 'Linked governed rounds · History and current state separate')),
+        ...(value.rounds.length ? value.rounds.map((r) => box('pd-source-impact-round',
+          info(tr('回合 ID：', 'Round ID: ') + r.round_id),
+          info(tr('冻结来源修订 r', 'Frozen source revision r') + r.source_revision),
+          tag(sourceStateName(r.current_source_state), 'amber'),
+          info(tr('历史签收记录数：', 'Historical attestations: ') + r.historical_attestations),
+        )) : [info(tr('当前加载状态无关联治理回合。', 'No linked governed round in the loaded state.'))]),
+        info(tr('历史签收只是既往观察，不被本预览重写，也不能充当当前许可。', 'Historical attestations are past observations. Preview neither rewrites them nor makes them current permission.')),
+      ),
+      info(tr('本预览没有执行忘记、删除、重新获取原文、启用规则或扩大授权。独立备份的物理擦除未经验证。', 'This preview does not forget, delete, retrieve text, enable rules or expand authority. Physical erasure of independent backups is not verified.')),
+      back ? row(button(tr('返回回合历史', 'Back to round history'), back)) : null,
+    );
+  }
+
+  const fixtureSourceState = (state) =>
+    ({
+      current: tr('合成状态：当前版本', 'Fixture state: current version'),
+      superseded: tr('合成状态：已有替代版本', 'Fixture state: superseded'),
+      invalidated: tr('合成状态：已失效', 'Fixture state: invalidated'),
+      dependency_unavailable: tr('合成状态：依赖不可用', 'Fixture state: dependency unavailable'),
+    })[state] || tr('合成状态无法核对', 'Fixture state unavailable');
+
+  function fixtureAuditRows(entries) {
+    return entries.map((entry) => box('pd-source-impact-round',
+      el('strong', '', entry.reference.entity.id + ' · r' + entry.reference.revision),
+      tag(fixtureSourceState(entry.state.state), 'blue'),
+      info(tr('合成范围：', 'Fixture scope: ') + entry.reference.scope),
+      info(tr('合成观察水位：', 'Fixture observation head: ') + entry.observed_at),
+      entry.state.state === 'invalidated' ?
+        info(tr('失效原因：', 'Invalidation reason: ') +
+          (({ withdrawn: tr('撤回', 'Withdrawn'), expired: tr('过期', 'Expired') })[entry.state.reason] || entry.state.reason) +
+          ' · ' + tr('序列 ', 'Sequence ') + entry.state.sequence) : null,
+    ));
+  }
+
+  function fixtureSourceImpact(value) {
+    const test = (passed, yes, no) => tag(passed === true ? yes : no, passed === true ? 'green' : 'amber');
+    modal(
+      tr('合成来源撤回示例 · 只读', 'Synthetic source withdrawal · Read-only'),
+      tag(tr('固定合成日志 · 非真实工作区', 'Fixed synthetic journal · Not a real workspace'), 'blue'),
+      info(tr('在固定合成源、派生项及独立项上运行失效传递判据。例内“当前版本”不表示任何真实来源可读或获授权。', 'Runs invalidation propagation on fixed synthetic source, descendants and independent item. A “current version” inside this fixture does not make a real source readable or authorized.')),
+      box('pd-observation-grid',
+        box('pd-evidence-preview',
+          el('h3', '', tr('合成撤回之前', 'Before synthetic withdrawal')),
+          ...fixtureAuditRows(value.before)),
+        box('pd-evidence-preview',
+          el('h3', '', tr('合成撤回之后', 'After synthetic withdrawal')),
+          ...fixtureAuditRows(value.after)),
+      ),
+      box('pd-evidence-preview',
+        el('strong', '', tr('合成受影响引用：', 'Affected fixture references: ') + value.affected.length),
+        el('ul', 'pd-obligation-list', ...value.affected.map((r) =>
+          el('li', '', r.entity.id + ' · r' + r.revision))),
+      ),
+      box('pd-evidence-preview',
+        el('strong', '', tr('负例 · 不能恢复正文', 'Negative cases · No body recovery')),
+        test(value.missing_log_rejected, tr('缺日志被拒绝', 'Missing log rejected'), tr('缺日志拒绝检查未通过', 'Missing-log rejection check failed')),
+        test(value.rolled_back_log_rejected, tr('旧日志回滚被拒绝', 'Rolled-back log rejected'), tr('旧日志拒绝检查未通过', 'Rolled-back-log rejection check failed')),
+        test(value.withdrawn_body_blocked, tr('撤回后正文解析被阻断', 'Body resolution blocked after withdrawal'), tr('正文阻断检查未通过', 'Body blocking check failed')),
+      ),
+      info(tr('只读合成演示不改真实记录、规则、授权、通知或历史签收，也不证明真实独立日志已部署。', 'A read-only synthetic demonstration changes no real records, rules, grants, notifications or historical attestations, and does not establish deployment of an independent real journal.')),
+      row(button(tr('返回治理证据预览', 'Back to evidence previews'), evidenceMenu)),
+    );
+  }
+
+  async function sourceImpact(mode, noteId = null, back = null) {
+    const args = mode === 'fixture' ? { mode } : { mode, note_id: noteId };
+    const result = await readEvidence('/api/personal/source-impact', args);
+    if (!result) return;
+    const actual = mode === 'actual' && result.evidence_kind === 'workspace_records' &&
+      result.trust_state === 'independent_head_unavailable' && result.note_id === noteId &&
+      ['present', 'withdrawn'].includes(result.observed_note_status) &&
+      result.observed_at_revision === view.desk.revision;
+    const fixture = mode === 'fixture' && result.evidence_kind === 'synthetic_fixture_only' &&
+      result.trust_state === 'synthetic_fixture';
+    if (result.can_resolve !== false || !(actual || fixture)) {
+      throw new Error(tr('无法确认来源元数据和只读限制。请刷新。', 'Cannot verify source metadata and read-only limits. Refresh.'));
+    }
+    if (actual) actualSourceImpact(result, back);
+    else fixtureSourceImpact(result);
+  }
+
   function evidenceMenu() {
     const rounds = view.desk.rounds.filter((r) => r.closed && r.contract);
     const options = rounds.map((r) => [r.id, r.goal + ' · r' + r.closed.revision]);
@@ -2671,6 +2794,11 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         button(tr('查看合成回放示例', 'Inspect synthetic replay'), () => improvementPreview('fixture')),
         info(tr('合成示例只演示判据与否决；不代表真实学习质量或本人验收。', 'The fixture demonstrates checks and rejection only; not real learning quality or owner acceptance.')),
       ),
+      sourceImpactAvailable() ? box('pd-evidence-preview',
+        el('h3', '', tr('来源影响', 'Source impact')),
+        info(tr('当前来源影响可从收件箱原记录或回合历史的冻结来源打开。独立最新水位不可核验。', 'Inspect a source from its inbox record or frozen source in round history. Independent latest head is unavailable.')),
+        button(tr('查看合成来源撤回示例', 'Inspect synthetic source withdrawal'), () => sourceImpact('fixture')),
+      ) : null,
     );
   }
 
@@ -2713,13 +2841,23 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         tr('下轮 · ', 'Next · ') + c.next,
       ].join('\n');
     });
+    const records = closed.map((round, index) => ({ round, text: parts[index] })).reverse();
     modal(
       tr('回合历史', 'Round history'),
       row(
-        button(tr('导出复盘', 'Export reviews'), () => download(parts.join('\n\n'), 'OPC-001-rounds')),
+        button(tr('导出复盘', 'Export reviews'), () => download(records.map((entry) => entry.text).join('\n\n'), 'OPC-001-rounds')),
         evidenceAvailable() ? button(tr('治理证据预览', 'Evidence previews'), evidenceMenu) : null,
       ),
-      ...parts.reverse().map((s) => el('pre', 'pd-inbox-body', s)),
+      ...records.map(({ round, text }) => {
+        const frozenSource = round.contract?.expectation?.source_note;
+        return box('pd-history-record',
+          el('pre', 'pd-inbox-body', text),
+          sourceImpactAvailable() && frozenSource ? row(button(
+            tr('查看来源当前观察', 'Inspect observed source impact'),
+            () => sourceImpact('actual', frozenSource.entity.id, () => roundLog(own)),
+          )) : null,
+        );
+      }),
     );
   }
 

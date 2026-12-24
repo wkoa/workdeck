@@ -791,3 +791,17 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
   cursor: wait;
   opacity: 0.68;
 }
+
+/* Impact previews are metadata, not restored source content. */
+.pd-source-impact-round,
+.pd-history-record {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding-block: 0.65rem;
+  border-block-start: var(--pd-line);
+  overflow-wrap: anywhere;
+}
+.pd-source-impact-round > .pd-tag {
+  justify-self: start;
+}

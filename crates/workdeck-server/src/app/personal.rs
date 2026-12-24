@@ -25,10 +25,16 @@ const READ: &str = "personal.desk.read";
 const PREVIEW: &str = "personal.inbox.preview";
 const COMPARE: &str = "personal.round.compare";
 const IMPROVEMENT: &str = "personal.round.improvement_preview";
+const SOURCE_IMPACT: &str = "personal.inbox.source_impact";
 const CATALOG: &str = "personal.magpie.models";
 const ESTIMATE: &str = "ops.batch.assess";
 const DELEGATE: &str = "personal.run.delegate";
 const ACTIONS: &[(&str, &str, RiskTier)] = &[
+    (
+        SOURCE_IMPACT,
+        "Preview metadata-only source withdrawal impact",
+        RiskTier::L0ReadOnly,
+    ),
     (
         COMPARE,
         "Read comparable recorded round observations",
@@ -296,12 +302,28 @@ impl ActionHandler for PrivateAction {
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
             return Ok(
-                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
+                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"source_impact_preview":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),
               "demo":self.core.is_demo(),"persistent":self.store.is_some()}),
             );
+        }
+        if action == SOURCE_IMPACT {
+            let selection: SourceSelection =
+                serde_json::from_value(params).map_err(|_| "invalid source selection")?;
+            let response = match selection {
+                SourceSelection::Actual { note_id } => json!(self
+                    .core
+                    .personal_desk(owner)
+                    .map_err(failure)?
+                    .source_impact(owner, note_id)
+                    .map_err(failure)?),
+                SourceSelection::Fixture {} => {
+                    json!(workdeck_core::personal::fixture_source_impact().map_err(failure)?)
+                }
+            };
+            return Ok(response);
         }
         if action == COMPARE {
             let selection: CompareSelection =
@@ -542,4 +564,18 @@ pub(super) async fn improvement_preview(
     Json(value): Json<ImprovementSelection>,
 ) -> Response {
     invoke(state, headers, IMPROVEMENT, json!(value)).await
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum SourceSelection {
+    Actual { note_id: uuid::Uuid },
+    Fixture {},
+}
+pub(super) async fn source_impact(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<SourceSelection>,
+) -> Response {
+    invoke(state, headers, SOURCE_IMPACT, json!(value)).await
 }

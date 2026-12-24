@@ -1029,3 +1029,134 @@ async fn read_only_evidence_views_derive_receipts_and_never_activate() -> TestRe
     assert_eq!(personal(&s, &c).await?, prior);
     Ok(())
 }
+
+#[tokio::test]
+async fn source_impact_is_scoped_nonmutating_and_fail_closed() -> TestResult {
+    let dir = TempDataDir::new("source-impact")?;
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&s, true).await?;
+    let route = "/api/personal/source-impact";
+    assert_eq!(
+        request(&s, "", "POST", route, Some(json!({"mode":"fixture"})))
+            .await?
+            .status,
+        401
+    );
+    let p = ok(
+        &s,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"open_opc"}}),
+    )
+    .await?;
+    let note = ok(
+        &s,
+        &c,
+        2,
+        json!({"kind":"inbox","input":{"type":"capture","text":"Private source", "opc":true}}),
+    )
+    .await?;
+    let brief = personal(&s, &c).await?["sample"]["en"].clone();
+    let task = ok(
+        &s,
+        &c,
+        3,
+        json!({"kind":"plan","project_id":p,"brief":brief}),
+    )
+    .await?;
+    let key=prompt_key(&s,&c,4,json!({"kind":"round","input":{"type":"open_accounted","goal":"Check summary","tasks":[task],"attempts":1,"minutes":20,"source_note_id":note}})).await?;
+    let r = consent_result(&s, &c, key, true).await?.json()?["target"].clone();
+    let run = ok(
+        &s,
+        &c,
+        5,
+        json!({"kind":"start","task_id":task,"mode":"rules"}),
+    )
+    .await?;
+    let artifact =
+        personal(&s, &c).await?["governance"][r.as_str().ok_or("r")?][0]["artifact_id"].clone();
+    let key=prompt_key(&s,&c,6,json!({"kind":"round","input":{"type":"verify","id":r,"run_id":run,"artifact_id":artifact,"note":"Checked sources"}})).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let key=prompt_key(&s,&c,7,json!({"kind":"round","input":{"type":"close","id":r,"actual_minutes":null,"lesson":"Finished","next":"Continue"}})).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let prior = personal(&s, &c).await?;
+    let selection = json!({"mode":"actual","note_id":note});
+    let view = request(&s, &c, "POST", route, Some(selection.clone()))
+        .await?
+        .json()?;
+    assert_eq!(view["trust_state"], "independent_head_unavailable");
+    assert_eq!(view["can_resolve"], false);
+    assert_eq!(view["rounds"][0]["historical_attestations"], 1);
+    assert!(!view.to_string().contains("Private source"));
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            route,
+            Some(json!({"mode":"actual","note_id":Uuid::new_v4()}))
+        )
+        .await?
+        .status,
+        404
+    );
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            route,
+            Some(json!({"mode":"fixture","head":{"scope":"attacker"}}))
+        )
+        .await?
+        .status,
+        422
+    );
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            route,
+            Some(json!({"mode":"actual","note_id":note,"delete":true}))
+        )
+        .await?
+        .status,
+        422
+    );
+    let fixture = request(&s, &c, "POST", route, Some(json!({"mode":"fixture"})))
+        .await?
+        .json()?;
+    assert_eq!(fixture["evidence_kind"], "synthetic_fixture_only");
+    assert_eq!(fixture["missing_log_rejected"], true);
+    assert_eq!(fixture["rolled_back_log_rejected"], true);
+    assert_eq!(fixture["withdrawn_body_blocked"], true);
+    assert_eq!(personal(&s, &c).await?, prior);
+    let key = prompt_key(
+        &s,
+        &c,
+        8,
+        json!({"kind":"inbox","input":{"type":"forget","id":note}}),
+    )
+    .await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let current = request(&s, &c, "POST", route, Some(selection.clone()))
+        .await?
+        .json()?;
+    assert_eq!(current["rounds"][0]["current_source_state"], "withdrawn");
+    assert_eq!(current["rounds"][0]["historical_attestations"], 1);
+    assert!(current["current_revision"].is_null());
+    assert_eq!(
+        personal(&s, &c).await?["desk"]["rounds"][0]["closed"]["accepted"],
+        json!([task])
+    );
+    drop(s);
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(
+        request(&s, &c, "POST", route, Some(selection))
+            .await?
+            .json()?,
+        current
+    );
+    Ok(())
+}
