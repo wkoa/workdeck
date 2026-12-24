@@ -1273,7 +1273,7 @@
                     </div>
                     <div class="field">
                       <label for="llm-max-tokens" data-i18n="llm.maxTokens">Max Tokens</label>
-                      <input id="llm-max-tokens" name="max_tokens" type="number" min="64" max="32768" step="64" value="1024" required>
+                      <input id="llm-max-tokens" name="max_tokens" type="number" min="1" max="131072" step="1" value="1024" required>
                     </div>
                   </div>
                   <div class="form-actions">
@@ -1485,6 +1485,7 @@
 
                 <div class="btn-group storage-actions-row">
                   <button type="button" id="storage-compact-btn" class="btn btn-primary btn-sm" data-i18n="storage.compactBtn">Compact WAL</button>
+                  <button type="button" id="storage-export-btn" class="btn btn-secondary btn-sm" data-i18n="storage.exportBtn">Export Verified Backup</button>
                   <label class="btn btn-danger-outline btn-sm file-upload-label" for="restore-backup-file">
                     <span data-i18n="storage.restoreBtn">Restore Verified Backup (.json)</span>
                   </label>
@@ -1522,7 +1523,7 @@
       <form id="auth-login-form" class="stack-sm">
         <div class="field">
           <label for="auth-login-email" data-i18n="auth.email">Email</label>
-          <input id="auth-login-email" type="email" required autocomplete="username" placeholder="alice@example.com" autofocus>
+          <input id="auth-login-email" type="email" required autocomplete="username" spellcheck="false" placeholder="alice@example.com" autofocus>
         </div>
         <div class="field">
           <label for="auth-login-password" data-i18n="auth.password">Password</label>
@@ -1530,7 +1531,7 @@
         </div>
         <div id="auth-login-totp-wrap" class="field" hidden>
           <label for="auth-login-totp" data-i18n="auth.totpCode">2FA Verification or Recovery Code</label>
-          <input id="auth-login-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" class="mono-input" data-i18n-placeholder="auth.totpPlaceholder" placeholder="6-digit authenticator or recovery code">
+          <input id="auth-login-totp" name="totp_code" type="text" inputmode="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" class="mono-input" data-i18n-placeholder="auth.totpPlaceholder" placeholder="6-digit authenticator or recovery code">
         </div>
         <div class="dialog-actions">
           <button type="button" id="auth-cancel-btn" class="btn btn-secondary" data-i18n="common.cancel">Cancel</button>
@@ -1551,7 +1552,7 @@
         <div class="form-row-2">
           <div class="field">
             <label for="auth-reg-email" data-i18n="auth.email">Email</label>
-            <input id="auth-reg-email" type="email" required autocomplete="email" placeholder="member@example.com">
+            <input id="auth-reg-email" type="email" required autocomplete="email" spellcheck="false" placeholder="member@example.com">
           </div>
           <div class="field">
             <label for="auth-reg-name" data-i18n="auth.displayName">Display Name</label>
@@ -1583,7 +1584,7 @@
         <div class="form-row-2">
           <div class="field">
             <label for="auth-setup-email" data-i18n="auth.ownerEmail">Owner Email</label>
-            <input id="auth-setup-email" type="email" required autocomplete="email" placeholder="owner@example.com">
+            <input id="auth-setup-email" type="email" required autocomplete="email" spellcheck="false" placeholder="owner@example.com">
           </div>
           <div class="field">
             <label for="auth-setup-name" data-i18n="auth.displayName">Display Name</label>
@@ -1738,7 +1739,7 @@
         <form id="totp-disable-form" class="inline-form">
           <div class="field field-grow">
             <label for="totp-disable-code" data-i18n="totp.disableCodeLabel">Current 2FA or Recovery Code</label>
-            <input id="totp-disable-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" required class="mono-input" placeholder="123456">
+            <input id="totp-disable-code" name="code" type="text" inputmode="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="characters" spellcheck="false" required class="mono-input" placeholder="123456">
           </div>
           <button type="submit" class="btn btn-danger-outline btn-sm align-end" data-i18n="totp.disableBtn">Disable 2FA</button>
         </form>

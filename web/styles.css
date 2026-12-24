@@ -1024,6 +1024,7 @@ a:focus-visible,
 
 input[type="text"],
 input[type="email"],
+input[type="url"],
 input[type="password"],
 input[type="search"],
 input[type="number"],
@@ -1150,6 +1151,7 @@ textarea {
 }
 
 .code-block {
+  color-scheme: dark;
   background: var(--code-bg);
   color: var(--code-fg);
   font-family: var(--font-mono);
@@ -3367,6 +3369,9 @@ dialog::backdrop {
   .doc-list-btn,
   .kanban-card,
   .task-card,
+  .secret-reveal-box,
+  .webhook-item-card,
+  .recovery-code-pill,
   dialog,
   .toast-item {
     border: 1px solid CanvasText;

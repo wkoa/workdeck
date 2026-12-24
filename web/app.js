@@ -458,6 +458,7 @@ const I18N = {
     'storage.journalBytesLabel': 'WAL Journal Size',
     'storage.journalEntriesLabel': 'WAL Journal Entries',
     'storage.compactBtn': 'Compact WAL',
+    'storage.exportBtn': 'Export Verified Backup',
     'storage.restoreBtn': 'Restore Verified Backup (.json)',
     'storage.modePersistent': 'Persistent (Snapshot + WAL)',
     'storage.modeInMemory': 'In-Memory / Demo',
@@ -916,6 +917,7 @@ const I18N = {
     'storage.journalBytesLabel': 'WAL 日志大小',
     'storage.journalEntriesLabel': 'WAL 日志条数',
     'storage.compactBtn': '压缩 WAL 日志',
+    'storage.exportBtn': '导出校验备份',
     'storage.restoreBtn': '恢复校验备份 (.json)',
     'storage.modePersistent': '磁盘持久化 (快照 + WAL)',
     'storage.modeInMemory': '内存 / 演示模式',
@@ -1661,7 +1663,7 @@ function renderDocToMarkdown(doc) {
   return lines.join('\n\n');
 }
 
-async function copyText(text, label) {
+async function copyText(text, label, triggerBtn = null) {
   try {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       await navigator.clipboard.writeText(text);
@@ -1673,7 +1675,28 @@ async function copyText(text, label) {
       document.execCommand('copy');
       ta.remove();
     }
-    showToast(`${t('common.copied')}: ${label || text}`, 'ok');
+    const msg = `${t('common.copied')}: ${label || text}`;
+    const btn =
+      triggerBtn ||
+      (document.activeElement &&
+      document.activeElement.tagName === 'BUTTON' &&
+      document.activeElement.closest('dialog[open]')
+        ? document.activeElement
+        : null);
+    if (btn && anyModalDialogOpen()) {
+      const orig = btn.dataset.origCopyLabel || btn.textContent;
+      btn.dataset.origCopyLabel = orig;
+      btn.textContent = `✓ ${t('common.copied')}`;
+      announceToScreenReader(msg);
+      window.setTimeout(() => {
+        if (btn.dataset.origCopyLabel) {
+          btn.textContent = btn.dataset.origCopyLabel;
+          delete btn.dataset.origCopyLabel;
+        }
+      }, 1600);
+    } else {
+      showToast(msg, 'ok');
+    }
   } catch (err) {
     showToast(`Copy failed: ${err.message}`, 'warn');
   }
@@ -2862,6 +2885,15 @@ function handleWorkspaceRealtimeEvent(ev) {
           : `Workspace snapshot restored by ${actor}. Syncing latest state...`,
         'warn',
       );
+      if (state.selectedDocId) {
+        setBanner(
+          'doc-patch-banner',
+          state.lang === 'zh'
+            ? `↻ 工作区快照已由 ${actor} 恢复，当前文档已同步。`
+            : `↻ Workspace restored by ${actor}; active document synchronized.`,
+          'info',
+        );
+      }
       state.messagesNextCursor = null;
       state.activeThreadRootId = null;
       byId('thread-drawer').hidden = true;
@@ -4053,21 +4085,34 @@ async function handleDocUpdatedEvent(ev) {
       docsView.contains(activeEl) &&
       (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT'),
   );
+  const eventDocId =
+    (ev && ev.doc_id) ||
+    (ev && ev.document && (ev.document.id || (ev.document.doc_ref && ev.document.doc_ref.id))) ||
+    null;
+  const isCurrentDoc = Boolean(eventDocId && eventDocId === state.selectedDocId);
 
   // Comment-only update on the currently selected doc: refresh comments/history without touching doc blocks
-  if (ev && ev.action === 'comment_added' && ev.doc_id && ev.doc_id === state.selectedDocId) {
+  if (ev && ev.action === 'comment_added' && isCurrentDoc) {
     await loadSelectedDocDetails();
+    setBanner(
+      'doc-patch-banner',
+      state.lang === 'zh'
+        ? '↻ 实时协作：收到新的文档评审评论。'
+        : '↻ Live sync: New review comment added to this document.',
+      'info',
+    );
     return;
   }
 
   await loadDocs();
 
-  if (ev && ev.doc_id && ev.doc_id === state.selectedDocId && ev.revision !== undefined) {
+  if (isCurrentDoc) {
+    const revSuffix = ev && ev.revision !== undefined ? ` (rev ${ev.revision})` : '';
     setBanner(
       'doc-patch-banner',
       state.lang === 'zh'
-        ? `↻ 已实时同步文档修订 rev ${ev.revision}。`
-        : `↻ Synced live document update (rev ${ev.revision}).`,
+        ? `↻ 已实时同步文档更新${revSuffix}。`
+        : `↻ Synced live document update${revSuffix}.`,
       'info',
     );
   }
@@ -8763,12 +8808,24 @@ function initEnterpriseAdminHandlers() {
       byId('wh-in-signing').checked = false;
 
       const fullUrl = `${window.location.origin}${res.invoke_url || ''}`;
-      const curlSnippet = [
-        `# Workdeck / Feishu / DingTalk compatible JSON payload`,
-        `curl -X POST '${fullUrl}' \\`,
-        `  -H 'Content-Type: application/json' \\`,
-        `  -d '{"msg_type":"text","content":{"text":"Release v0.4.0 deployed cleanly"}}'`,
-      ].join('\n');
+      const payloadJson = '{"msg_type":"text","content":{"text":"Release v0.4.0 deployed cleanly"}}';
+      const curlLines = res.raw_signing_secret
+        ? [
+            '# Feishu / DingTalk / Workdeck JSON (HMAC-SHA256 signed)',
+            `BODY='${payloadJson}'`,
+            `SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac '${res.raw_signing_secret}' | awk '{print $2}')`,
+            `curl -X POST '${fullUrl}' \\`,
+            "  -H 'Content-Type: application/json' \\",
+            '  -H "X-Workdeck-Signature-256: sha256=${SIG}" \\',
+            '  -d "$BODY"',
+          ]
+        : [
+            '# Feishu / DingTalk / Workdeck compatible JSON payload',
+            `curl -X POST '${fullUrl}' \\`,
+            "  -H 'Content-Type: application/json' \\",
+            `  -d '${payloadJson}'`,
+          ];
+      const curlSnippet = curlLines.join('\n');
 
       state.lastCreatedIncomingWebhook = {
         url: fullUrl,
@@ -8892,6 +8949,8 @@ function initEnterpriseAdminHandlers() {
   });
 
   // Card D: Storage Maintenance & Verified Backup Restore
+  byId('storage-export-btn').addEventListener('click', downloadVerifiedBackup);
+
   byId('storage-refresh-btn').addEventListener('click', async () => {
     try {
       state.adminStorage = await apiRequest('/api/admin/storage');
@@ -8947,6 +9006,8 @@ function initEnterpriseAdminHandlers() {
             : 'Invalid verified backup JSON (missing exported_at, sha256_hex, or snapshot_json).',
         );
       }
+      // Fast client-side syntax check before opening destructive confirm dialog
+      JSON.parse(parsed.snapshot_json);
       state.pendingRestoreBundle = parsed;
       state.pendingRestoreFilename = file.name;
       byId('restore-confirm-filename').textContent = file.name;
