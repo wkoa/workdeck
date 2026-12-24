@@ -26,10 +26,37 @@ const PREVIEW: &str = "personal.inbox.preview";
 const COMPARE: &str = "personal.round.compare";
 const IMPROVEMENT: &str = "personal.round.improvement_preview";
 const SOURCE_IMPACT: &str = "personal.inbox.source_impact";
+const GOAL_REVIEW: &str = "personal.goal.review";
+const DATED: &str = "personal.round.dated_preview";
 const CATALOG: &str = "personal.magpie.models";
 const ESTIMATE: &str = "ops.batch.assess";
 const DELEGATE: &str = "personal.run.delegate";
 const ACTIONS: &[(&str, &str, RiskTier)] = &[
+    (
+        DATED,
+        "Review dated internal attestations at an explicit instant",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        GOAL_REVIEW,
+        "Review owner-local goal declaration and current trust limits",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        "personal.goal.propose",
+        "Stage a private goal declaration version",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.goal.approve",
+        "Record a specific goal version's owner confirmation without issuing execution authority",
+        RiskTier::L2HumanConsent,
+    ),
+    (
+        "personal.goal.withdraw",
+        "Record withdrawal of a specific current goal declaration",
+        RiskTier::L2HumanConsent,
+    ),
     (
         SOURCE_IMPACT,
         "Preview metadata-only source withdrawal impact",
@@ -302,12 +329,39 @@ impl ActionHandler for PrivateAction {
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
             return Ok(
-                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"source_impact_preview":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
+                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"source_impact_preview":true,"goal_declarations":true,"dated_preview":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),
               "demo":self.core.is_demo(),"persistent":self.store.is_some()}),
             );
+        }
+        if action == DATED {
+            let select: DatedSelection =
+                serde_json::from_value(params).map_err(|_| "invalid date selection")?;
+            return Ok(json!(self
+                .core
+                .personal_desk(owner)
+                .map_err(failure)?
+                .dated_preview(owner, select.round_id, &select.as_of)
+                .map_err(failure)?));
+        }
+        if action == GOAL_REVIEW {
+            let select: GoalReviewSelection =
+                serde_json::from_value(params).map_err(|_| "invalid goal selection")?;
+            let selection = match (select.id, select.version) {
+                (None, None) => None,
+                (Some(id), Some(version)) => {
+                    Some(workdeck_core::personal::LocalGoalKey { id, version })
+                }
+                _ => return Err("select an exact goal version".into()),
+            };
+            return Ok(json!(self
+                .core
+                .personal_desk(owner)
+                .map_err(failure)?
+                .goal_review(owner, selection)
+                .map_err(failure)?));
         }
         if action == SOURCE_IMPACT {
             let selection: SourceSelection =
@@ -578,4 +632,32 @@ pub(super) async fn source_impact(
     Json(value): Json<SourceSelection>,
 ) -> Response {
     invoke(state, headers, SOURCE_IMPACT, json!(value)).await
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GoalReviewSelection {
+    id: Option<uuid::Uuid>,
+    version: Option<u64>,
+}
+pub(super) async fn goal_review(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<GoalReviewSelection>,
+) -> Response {
+    invoke(state, headers, GOAL_REVIEW, json!(value)).await
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DatedSelection {
+    round_id: uuid::Uuid,
+    as_of: String,
+}
+pub(super) async fn dated_preview(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<DatedSelection>,
+) -> Response {
+    invoke(state, headers, DATED, json!(value)).await
 }

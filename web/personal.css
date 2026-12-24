@@ -805,3 +805,13 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
 .pd-source-impact-round > .pd-tag {
   justify-self: start;
 }
+
+/* Owner declarations and date observations never resemble action grants. */
+.pd-goal-record,
+.pd-dated-item {
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+.pd-goal-record .pd-split > strong {
+  flex: 1 1 9rem;
+}

@@ -1,9 +1,13 @@
 //! Private project work, separate from organization-wide tasks and search.
 //! Commands are applied to a disposable candidate, saved and only then published.
+mod dated;
+pub use dated::DatedPreview;
 mod evidence;
 pub use evidence::{fixture_improvement_preview, ImprovementPreview, RoundComparison};
 mod expectations;
 pub use expectations::{Expectation, ExpectationReport, ExpectationStatus, ExpectedTask};
+mod goals;
+pub use goals::{GoalCommand, GoalRecord, GoalReview, LocalGoalKey};
 mod governed;
 mod planner;
 pub use governed::{Assessment, Attestation, Contract, FrozenTask};
@@ -208,6 +212,8 @@ pub struct Event {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Desk {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<GoalRecord>,
     #[serde(default)]
     pub rounds: Vec<Round>,
     #[serde(default)]
@@ -244,6 +250,9 @@ pub struct Mutation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Goal {
+        input: GoalCommand,
+    },
     Round {
         input: RoundCommand,
     },
@@ -305,6 +314,7 @@ pub enum Command {
 impl Command {
     pub fn action(&self) -> &'static str {
         match self {
+            Self::Goal { input } => input.action(),
             Self::Round { input } => input.action(),
             Self::Inbox { input } => input.action(),
             Self::Prefer { .. } => "personal.layout.set",
@@ -491,6 +501,7 @@ impl Desk {
     fn apply(&mut self, owner: &str, command: Command) -> Result<Uuid> {
         let action = command.action();
         let target = match command {
+            Command::Goal { input } => self.goal(owner, input)?,
             Command::Round { input } => self.round(owner, input)?,
             Command::Inbox { input } => self.intake(owner, input)?,
             Command::Prefer { personal } => {
@@ -713,6 +724,7 @@ impl Desk {
                 }
             }
         }
+        self.validate_goals(owner, &mut ids)?;
         self.validate_rounds(owner, &mut ids)
     }
 }

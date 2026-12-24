@@ -54,26 +54,26 @@ uuid = { version = "1.11", features = ["serde", "v4"] }
 zeroize = { version = "1.8", features = ["derive"] }
 
 # Pinned one-way foundation dependencies from wkoa/trestle (MIT OR Apache-2.0)
-agent-runtime-core = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-agent-runtime-cli = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-cordon-core = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-cordon-mcp = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-cordon-tauri-bridge = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-waybook-eval = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-waybook-spec = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-waybook-runtime = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-waybook-store = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-waybook-cordon = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-weir-manifest = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-weir-policy = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-telepane-proto = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-telepane-input = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-telepane-session = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-workgraph-schema = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-ferry-proto = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-ferry-lan = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-tallier-core = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
-tallier-bom = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "95d8bdaec26f6b22087981bea22390234837ca8b" }
+agent-runtime-core = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+agent-runtime-cli = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+cordon-core = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+cordon-mcp = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+cordon-tauri-bridge = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+waybook-eval = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+waybook-spec = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+waybook-runtime = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+waybook-store = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+waybook-cordon = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+weir-manifest = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+weir-policy = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+telepane-proto = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+telepane-input = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+telepane-session = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+workgraph-schema = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+ferry-proto = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+ferry-lan = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+tallier-core = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
+tallier-bom = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "7c477a076fdee99b8055d9b057579976543b914a" }
 
 # Internal workspace crates
 workdeck-storage = { path = "crates/workdeck-storage", version = "0.5.0" }

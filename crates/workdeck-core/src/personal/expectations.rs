@@ -23,6 +23,8 @@ pub struct Expectation {
     pub source_note: Option<ScopedReference>,
     pub expected: Vec<ExpectedTask>,
     pub cutoff: Cutoff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +59,7 @@ impl Desk {
         &self,
         owner: &str,
         source: Option<Uuid>,
+        deadline: Option<String>,
     ) -> Result<Expectation> {
         let project = self.business().ok_or_else(absent)?;
         let source_note = source
@@ -87,6 +90,7 @@ impl Desk {
             source_note,
             expected,
             cutoff: Cutoff::RoundClose,
+            deadline: dated::normalize_deadline(deadline)?,
         })
     }
     fn inventory_before(&self, p: &Project, rev: u64) -> Result<Vec<Uuid>> {
@@ -142,6 +146,9 @@ impl Desk {
                 .any(|id| !e.expected.iter().any(|x| x.task_id == *id))
         {
             return Err(invalid("invalid frozen expected inventory"));
+        }
+        if dated::normalize_deadline(e.deadline.clone())? != e.deadline {
+            return Err(invalid("invalid frozen deadline"));
         }
         for item in &e.expected {
             field(&item.title, 140)?;

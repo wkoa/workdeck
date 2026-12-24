@@ -8,6 +8,8 @@ Designed so **teams of any size — from a 5-person startup to a 500-person orga
 
 ## Local assistant pilot
 
+[Declare versioned owner goals and inspect explicit dates (V4)](docs/AGENT-NATIVE-V4-GOALS-DATES.md): accountable declarations and internal signoff observations, not execution authority or scheduling.
+
 [Preview source withdrawal impact (V4)](docs/AGENT-NATIVE-V4-SOURCE-IMPACT.md): metadata only, with no current-source authorization where trusted watermark is missing.
 
 [Compare recorded observations and preview governed improvements (V4)](docs/AGENT-NATIVE-V4-EVIDENCE-PREVIEWS.md): no activation, billing, or claim of causal savings.

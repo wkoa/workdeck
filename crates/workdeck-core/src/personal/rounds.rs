@@ -48,6 +48,8 @@ pub enum RoundCommand {
         attempts: u32,
         minutes: u32,
         source_note_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline: Option<String>,
     },
     Verify {
         id: Uuid,
@@ -185,8 +187,13 @@ impl Desk {
             command,
             RoundCommand::OpenGoverned { .. } | RoundCommand::OpenAccounted { .. }
         );
-        let expectation = if let RoundCommand::OpenAccounted { source_note_id, .. } = &command {
-            Some(self.freeze_expectation(owner, *source_note_id)?)
+        let expectation = if let RoundCommand::OpenAccounted {
+            source_note_id,
+            deadline,
+            ..
+        } = &command
+        {
+            Some(self.freeze_expectation(owner, *source_note_id, deadline.clone())?)
         } else {
             None
         };

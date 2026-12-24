@@ -526,6 +526,8 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/personal/suggest", post(personal::suggest))
         .route("/api/personal/plan-preview", post(personal::plan_preview))
         .route("/api/personal/source-impact", post(personal::source_impact))
+        .route("/api/personal/goal-review", post(personal::goal_review))
+        .route("/api/personal/dated-preview", post(personal::dated_preview))
         .route(
             "/api/personal/compare-rounds",
             post(personal::compare_rounds),

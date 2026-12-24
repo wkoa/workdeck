@@ -1160,3 +1160,238 @@ async fn source_impact_is_scoped_nonmutating_and_fail_closed() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn goal_declarations_require_precise_owner_confirmation_without_grant() -> TestResult {
+    let dir = TempDataDir::new("goal-declarations")?;
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&s, true).await?;
+    let path = "/api/personal/goal-review";
+    assert_eq!(
+        request(&s, "", "POST", path, Some(json!({}))).await?.status,
+        401
+    );
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(json!({})))
+            .await?
+            .json()?["report"]["status"],
+        "unmodeled"
+    );
+    ok(
+        &s,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"open_opc"}}),
+    )
+    .await?;
+    let draft = |level: &str, parent: Value, revises: Value, starts: u64| {
+        json!({"kind":"goal","input":{"type":"propose","level":level,"parent":parent,"revises":revises,
+        "purpose":"Review internal work","criteria":["State verified outcomes"],"effects":["internal_read"],"max_starts":starts,"planned_minutes":30}})
+    };
+    let mut fake = draft("g0", Value::Null, Value::Null, 4);
+    fake["input"]["approved"] = json!(true);
+    assert_eq!(send(&s, &c, 2, fake).await?.status, 422);
+    let a = ok(&s, &c, 2, draft("g0", Value::Null, Value::Null, 4)).await?;
+    let approve = |id: Value, version: u64| json!({"kind":"goal","input":{"type":"approve","id":id,"version":version}});
+    let a_key = json!({"id":a,"version":1});
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(a_key.clone()))
+            .await?
+            .json()?["observed_state"],
+        "pending"
+    );
+    assert_ne!(
+        send(&s, &c, 3, draft("g1", a_key.clone(), Value::Null, 2))
+            .await?
+            .status,
+        200
+    );
+    let stale = prompt_key(&s, &c, 3, approve(a.clone(), 1)).await?;
+    ok(
+        &s,
+        &c,
+        3,
+        json!({"kind":"inbox","input":{"type":"capture","text":"Keep a record","opc":false}}),
+    )
+    .await?;
+    assert_ne!(consent_result(&s, &c, stale, true).await?.status, 200);
+    let key = prompt_key(&s, &c, 4, approve(a.clone(), 1)).await?;
+    assert_eq!(
+        consent_result(&s, &c, key, false).await?.json()?["declined"],
+        true
+    );
+    let key = prompt_key(&s, &c, 4, approve(a.clone(), 1)).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    assert_ne!(
+        send(&s, &c, 5, draft("g1", a_key.clone(), Value::Null, 5))
+            .await?
+            .status,
+        200
+    );
+    let b = ok(&s, &c, 5, draft("g1", a_key.clone(), Value::Null, 3)).await?;
+    let key = prompt_key(&s, &c, 6, approve(b.clone(), 1)).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let b_key = json!({"id":b,"version":1});
+    let prior = personal(&s, &c).await?;
+    let review = request(&s, &c, "POST", path, Some(b_key.clone()))
+        .await?
+        .json()?;
+    assert_eq!(review["observed_state"], "recorded_confirmation");
+    assert_eq!(review["report"]["status"], "currentness_unknown");
+    assert_eq!(review["execution_authorization_issued"], false);
+    assert_eq!(
+        review["record"]["confirmed_ancestors"]
+            .as_array()
+            .ok_or("ancestors")?
+            .len(),
+        1
+    );
+    assert_eq!(personal(&s, &c).await?, prior);
+    let same = ok(&s, &c, 7, draft("g0", Value::Null, a_key.clone(), 4)).await?;
+    assert_eq!(same, a);
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(b_key.clone()))
+            .await?
+            .json()?["observed_state"],
+        "stale_parent"
+    );
+    let key = prompt_key(&s, &c, 8, approve(a.clone(), 2)).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let key = prompt_key(
+        &s,
+        &c,
+        9,
+        json!({"kind":"goal","input":{"type":"withdraw","id":a,"version":2}}),
+    )
+    .await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let withdrawn = request(&s, &c, "POST", path, Some(json!({"id":a,"version":2})))
+        .await?
+        .json()?;
+    assert_eq!(withdrawn["observed_state"], "withdrawn");
+    drop(s);
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(json!({"id":a,"version":2})))
+            .await?
+            .json()?,
+        withdrawn
+    );
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(b_key)).await?.json()?["observed_state"],
+        "stale_parent"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dated_round_preview_uses_explicit_offset_and_admitted_signoff_only() -> TestResult {
+    let dir = TempDataDir::new("dated-round")?;
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&s, true).await?;
+    let p = ok(
+        &s,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"open_opc"}}),
+    )
+    .await?;
+    let brief = personal(&s, &c).await?["sample"]["en"].clone();
+    let task = ok(
+        &s,
+        &c,
+        2,
+        json!({"kind":"plan","project_id":p,"brief":brief}),
+    )
+    .await?;
+    let command = |deadline: &str| json!({"kind":"round","input":{"type":"open_accounted","goal":"Sign internally","tasks":[task],"attempts":1,"minutes":20,"source_note_id":null,"deadline":deadline}});
+    let key = prompt_key(&s, &c, 3, command("2026-12-25T09:00:00-00:00")).await?;
+    assert_ne!(consent_result(&s, &c, key, true).await?.status, 200);
+    let key = prompt_key(&s, &c, 3, command("2099-01-01T08:00:00+08:00")).await?;
+    let round = consent_result(&s, &c, key, true).await?.json()?["target"].clone();
+    let path = "/api/personal/dated-preview";
+    let old = request(
+        &s,
+        &c,
+        "POST",
+        path,
+        Some(json!({"round_id":round,"as_of":"1900-01-01T00:00:00Z"})),
+    )
+    .await?
+    .json()?;
+    assert_eq!(old["as_of_before_approval"], true);
+    assert_eq!(old["items"], json!([]));
+    let run = ok(
+        &s,
+        &c,
+        4,
+        json!({"kind":"start","task_id":task,"mode":"rules"}),
+    )
+    .await?;
+    let desk = personal(&s, &c).await?;
+    let start = desk["desk"]["events"]
+        .as_array()
+        .ok_or("events")?
+        .last()
+        .ok_or("event")?["at"]
+        .clone();
+    let artifact = desk["governance"][round.as_str().ok_or("id")?][0]["artifact_id"].clone();
+    let preview = |as_of: Value| json!({"round_id":round,"as_of":as_of});
+    let pending = request(&s, &c, "POST", path, Some(preview(start.clone())))
+        .await?
+        .json()?;
+    assert_eq!(
+        pending["items"][0]["report"]["state"],
+        "pending_verification"
+    );
+    let key=prompt_key(&s,&c,5,json!({"kind":"round","input":{"type":"verify","id":round,"run_id":run,"artifact_id":artifact,"note":"Internal source review"}})).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let desk = personal(&s, &c).await?;
+    let verified = desk["desk"]["events"]
+        .as_array()
+        .ok_or("events")?
+        .last()
+        .ok_or("event")?["at"]
+        .clone();
+    let shown = request(&s, &c, "POST", path, Some(preview(verified.clone())))
+        .await?
+        .json()?;
+    assert_eq!(shown["deadline_utc"], "2099-01-01T00:00:00Z");
+    assert_eq!(shown["items"][0]["report"]["state"], "on_time");
+    assert_eq!(shown["read_only"], true);
+    assert_eq!(shown["action_taken"], false);
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(preview(start)))
+            .await?
+            .json()?["items"],
+        pending["items"]
+    );
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(preview(json!("tomorrow"))))
+            .await?
+            .json()?["as_of_utc"],
+        Value::Null
+    );
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            path,
+            Some(json!({"round_id":Uuid::new_v4(),"as_of":verified}))
+        )
+        .await?
+        .status,
+        404
+    );
+    assert_eq!(personal(&s, &c).await?, desk);
+    let key=prompt_key(&s,&c,6,json!({"kind":"round","input":{"type":"close","id":round,"actual_minutes":0,"lesson":"Internal signoff only","next":"Continue"}})).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    drop(s);
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let recovered = request(&s, &c, "POST", path, Some(preview(verified)))
+        .await?
+        .json()?;
+    assert_eq!(recovered["items"], shown["items"]);
+    Ok(())
+}

@@ -991,6 +991,7 @@ fn accounted_round_inventory_includes_omitted_work_and_freezes_cutoff() -> Resul
             attempts: 2,
             minutes: 20,
             source_note_id,
+            deadline: None,
         },
     };
     assert!(submit(&s, command(Some(unrelated))).is_err());
@@ -1204,6 +1205,7 @@ fn source_impact_is_metadata_only_and_withdrawal_does_not_reapprove_history() ->
                 attempts: 1,
                 minutes: 30,
                 source_note_id: Some(note),
+                deadline: None,
             },
         },
     )?;
@@ -1374,5 +1376,237 @@ fn forget_impact_predicts_pending_rule_and_existing_truncation_without_changes()
             .affected_active_rules,
         0
     );
+    Ok(())
+}
+
+fn draft_goal(
+    s: &WorkdeckState,
+    level: workgraph_schema::goal_chain::GoalLevel,
+    parent: Option<LocalGoalKey>,
+    revises: Option<LocalGoalKey>,
+    limit: u64,
+) -> Result<LocalGoalKey> {
+    let id = submit(
+        s,
+        Command::Goal {
+            input: GoalCommand::Propose {
+                revises,
+                level,
+                parent,
+                purpose: "Record a private objective".into(),
+                criteria: vec!["Verify the intended outcome".into()],
+                effects: BTreeSet::from([workgraph_schema::goal_chain::GoalEffect::InternalRead]),
+                max_starts: limit,
+                planned_minutes: Some(20),
+            },
+        },
+    )?;
+    Ok(LocalGoalKey {
+        id,
+        version: revises.map_or(1, |v| v.version + 1),
+    })
+}
+fn approve_goal(s: &WorkdeckState, g: LocalGoalKey) -> Result<Uuid> {
+    submit(
+        s,
+        Command::Goal {
+            input: GoalCommand::Approve {
+                id: g.id,
+                version: g.version,
+            },
+        },
+    )
+}
+
+#[test]
+fn owner_goal_versions_are_declarations_with_stale_and_withdrawn_ancestry() -> Result {
+    use workgraph_schema::goal_chain::GoalLevel::*;
+    let s = WorkdeckState::with_demo_seed()?;
+    let empty = s.personal_desk(OWNER)?;
+    assert!(empty.goals.is_empty());
+    assert_eq!(
+        serde_json::to_value(empty.goal_review(OWNER, None)?)?["report"]["status"],
+        "unmodeled"
+    );
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    assert!(draft_goal(&s, G1, None, None, 1).is_err());
+    assert!(draft_goal(&s, G4, None, None, 1).is_err());
+    let a = draft_goal(&s, G0, None, None, 10)?;
+    assert!(draft_goal(&s, G1, Some(a), None, 3).is_err());
+    approve_goal(&s, a)?;
+    assert!(draft_goal(&s, G1, Some(a), None, 11).is_err());
+    let b = draft_goal(&s, G1, Some(a), None, 5)?;
+    approve_goal(&s, b)?;
+    let c = draft_goal(&s, G2, Some(b), None, 4)?;
+    approve_goal(&s, c)?;
+    let d = draft_goal(&s, G3, Some(c), None, 2)?;
+    approve_goal(&s, d)?;
+    let desk = s.personal_desk(OWNER)?;
+    let review = serde_json::to_value(desk.goal_review(OWNER, Some(d))?)?;
+    assert_eq!(review["observed_state"], "recorded_confirmation");
+    assert_eq!(review["report"]["status"], "currentness_unknown");
+    assert_eq!(review["execution_authorization_issued"], false);
+    assert_eq!(
+        review["record"]["confirmed_ancestors"]
+            .as_array()
+            .ok_or("ancestors")?
+            .len(),
+        3
+    );
+    let snapshot = s.export_snapshot()?;
+    assert!(s
+        .personal_desk("user-bob")?
+        .goal_review("user-bob", Some(d))
+        .is_err());
+    assert_eq!(s.export_snapshot()?, snapshot);
+    let a2 = draft_goal(&s, G0, None, Some(a), 8)?;
+    assert_eq!(
+        serde_json::to_value(s.personal_desk(OWNER)?.goal_review(OWNER, Some(d))?)?
+            ["observed_state"],
+        "stale_parent"
+    );
+    assert!(approve_goal(&s, a).is_err());
+    assert!(draft_goal(&s, G1, Some(a2), Some(b), 4).is_err());
+    approve_goal(&s, a2)?;
+    let b2 = draft_goal(&s, G1, Some(a2), Some(b), 4)?;
+    approve_goal(&s, b2)?;
+    submit(
+        &s,
+        Command::Goal {
+            input: GoalCommand::Withdraw {
+                id: a2.id,
+                version: a2.version,
+            },
+        },
+    )?;
+    assert_eq!(
+        serde_json::to_value(s.personal_desk(OWNER)?.goal_review(OWNER, Some(a2))?)?
+            ["observed_state"],
+        "withdrawn"
+    );
+    assert_eq!(
+        serde_json::to_value(s.personal_desk(OWNER)?.goal_review(OWNER, Some(b2))?)?
+            ["observed_state"],
+        "stale_parent"
+    );
+    let after = s.export_snapshot()?;
+    let fresh = WorkdeckState::new(WorkdeckConfig::default())?;
+    fresh.restore_snapshot(after.clone())?;
+    assert_eq!(fresh.personal_desk(OWNER)?, s.personal_desk(OWNER)?);
+    let mut bad = serde_json::to_value(after)?;
+    bad["personal"]["owners"][OWNER]["goals"][0]["spec"]["purpose"] =
+        serde_json::json!("forged purpose");
+    assert!(fresh
+        .restore_snapshot(serde_json::from_value(bad)?)
+        .is_err());
+    fresh.restore_snapshot(snapshot)?;
+    assert_eq!(
+        serde_json::to_value(fresh.personal_desk(OWNER)?.goal_review(OWNER, Some(d))?)?["report"]
+            ["status"],
+        "currentness_unknown"
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_deadline_uses_only_admitted_internal_confirmation_at_as_of() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let task = plan(&s, p)?;
+    let omitted = plan(&s, p)?;
+    let open = |date: Option<String>| Command::Round {
+        input: RoundCommand::OpenAccounted {
+            goal: "Dated review".into(),
+            tasks: vec![task],
+            attempts: 1,
+            minutes: 30,
+            source_note_id: None,
+            deadline: date,
+        },
+    };
+    let before = s.export_snapshot()?;
+    for invalid in [
+        "tomorrow",
+        "2026-12-25T01:00:00",
+        "2026-12-25T01:00:00-00:00",
+        "2026-02-30T01:00:00Z",
+    ] {
+        assert!(submit(&s, open(Some(invalid.into()))).is_err());
+    }
+    assert_eq!(s.export_snapshot()?, before);
+    let r = submit(&s, open(Some("2000-01-01T08:00:00+08:00".into())))?;
+    let d = s.personal_desk(OWNER)?;
+    let opened = d.events.last().ok_or("open event")?.at;
+    let before_time = (opened - chrono::Duration::nanoseconds(1)).to_rfc3339();
+    let as_of_open = opened.to_rfc3339();
+    let v = d.dated_preview(OWNER, r, &before_time)?;
+    assert!(v.as_of_before_approval && v.items.is_empty());
+    let v = d.dated_preview(OWNER, r, &as_of_open)?;
+    assert_eq!(v.deadline_utc.as_deref(), Some("2000-01-01T00:00:00Z"));
+    assert_eq!(v.items.len(), 1);
+    assert_eq!(
+        v.items[0].report.state,
+        waybook_eval::dated_expectations::State::DueMissingEvidence
+    );
+    let run = start(&s, task)?;
+    let started = s
+        .personal_desk(OWNER)?
+        .events
+        .last()
+        .ok_or("start")?
+        .at
+        .to_rfc3339();
+    let pending = s.personal_desk(OWNER)?.dated_preview(OWNER, r, &started)?;
+    assert_eq!(
+        pending.items[0].report.state,
+        waybook_eval::dated_expectations::State::PendingVerification
+    );
+    attest(&s, r, &run)?;
+    let verified = s
+        .personal_desk(OWNER)?
+        .events
+        .last()
+        .ok_or("verify")?
+        .at
+        .to_rfc3339();
+    close_round(&s, r)?;
+    let desk = s.personal_desk(OWNER)?;
+    let observed = desk.dated_preview(OWNER, r, &verified)?;
+    assert_eq!(
+        observed.items[0].report.state,
+        waybook_eval::dated_expectations::State::LateCompletion
+    );
+    assert_eq!(observed.items[0].task_id, task);
+    assert_ne!(observed.items[0].task_id, omitted);
+    assert_eq!(observed.items[0].report.completion_records.len(), 1);
+    assert_eq!(desk.dated_preview(OWNER, r, &started)?.items, pending.items);
+    assert!(desk
+        .dated_preview(OWNER, r, "relative now")?
+        .as_of_utc
+        .is_none());
+    assert!(
+        desk.dated_preview(OWNER, r, "2099-01-01T00:00:00Z")?
+            .as_of_after_last_record
+    );
+    let snapshot = s.export_snapshot()?;
+    let fresh = WorkdeckState::new(WorkdeckConfig::default())?;
+    fresh.restore_snapshot(snapshot.clone())?;
+    assert_eq!(
+        fresh
+            .personal_desk(OWNER)?
+            .dated_preview(OWNER, r, &verified)?,
+        observed
+    );
+    assert_eq!(s.export_snapshot()?, snapshot);
     Ok(())
 }

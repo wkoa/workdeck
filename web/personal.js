@@ -1656,6 +1656,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
 
   const planningAvailable = () => view?.expectations != null;
   const sourceImpactAvailable = () => view?.source_impact_preview === true;
+  const goalsAvailable = () => view?.goal_declarations === true;
+  const datedAvailable = () => view?.dated_preview === true;
   const previewIntent = (intent) =>
     ({
       note: tr('记录', 'Note'),
@@ -2101,6 +2103,35 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       entry.task_id + ' · ' + tr('登记修订 r', 'Registered at r') + entry.registered_revision;
   }
 
+  function explicitInstant(text) {
+    const value = text.trim();
+    const parts = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?([Zz]|[+-]\d{2}:\d{2})$/.exec(value);
+    const [year, month, day, hour, minute, second] = parts ? parts.slice(1, 7).map(Number) : [];
+    const offset = parts?.[7];
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    // No Date normalization, local-zone coercion or unknown-offset guess;
+    // the service's strict parser still decides the canonical UTC value.
+    if (!parts || month < 1 || month > 12 || day < 1 || day > days[month - 1] ||
+        hour > 23 || minute > 59 || second > 59 || offset === '-00:00' ||
+        (!/^[Zz]$/.test(offset) && (Number(offset.slice(1, 3)) > 23 || Number(offset.slice(4)) > 59))) {
+      throw new Error(tr('请明确填写 RFC3339 时刻及 Z 或数字时差（如 +08:00）。不能只填日期或本地时间。', 'Enter an explicit RFC3339 instant with Z or a numeric offset (such as +08:00), not a date or local time alone.'));
+    }
+    return value;
+  }
+
+  function instantField(name) {
+    const control = input(name, '', 48);
+    control.placeholder = '2026-12-31T18:00:00+08:00';
+    return control;
+  }
+
+  function deadlineLine(frozen) {
+    return frozen.deadline ?
+      tr('已登记明确日期截止（UTC）：', 'Declared explicit deadline (UTC): ') + frozen.deadline :
+      tr('未登记日期截止；不是自动日历任务。', 'No declared date deadline; no automatic calendar task.');
+  }
+
   function expectationLines(r) {
     const frozen = r.contract?.expectation;
     if (!frozen) return [];
@@ -2116,6 +2147,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     };
     return [
       tr('独立期望清单', 'Independent expectation list') + ' · r' + frozen.baseline_revision,
+      ...(datedAvailable() ? [deadlineLine(frozen)] : []),
       tr('父项目：', 'Parent project: ') + frozen.project_id,
       ...referenceLines(frozen.source_note, tr('目标来源', 'Goal source')),
       tr('来源引用是批准时的历史版本，不证明当前可解析或授权。', 'The source reference is the historical approved version, not proof of current resolution or authority.'),
@@ -2150,6 +2182,10 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     return box('pd-contract-evidence pd-expectations',
       el('h3', '', tr('独立期望清单', 'Independent expectation list')),
       info(tr('批准前基线修订 r', 'Pre-approval baseline r') + frozen.baseline_revision),
+      datedAvailable() ? box('pd-evidence-preview',
+        info(deadlineLine(frozen)),
+        info(tr('日期观察只核对登记的内部签收，不安排提醒，不替代结算截止。', 'Date observations check registered internal attestations only; no reminders, and no replacement of the settlement cutoff.')),
+        button(tr('核对日期观察', 'Inspect dated observation'), () => datedEditor(r))) : null,
       report?.cutoff_revision != null ?
         info(tr('结算截止修订 r', 'Settlement cutoff r') + report.cutoff_revision) :
         info(tr('结算时固定观察截止修订，不是日历期限。', 'Closing freezes the observation cutoff revision; this is not a calendar deadline.')),
@@ -2273,6 +2309,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     const goal = input('round-goal', previous?.next?.slice(0, 160) || eligible[0]?.brief.title, 160);
     const runs = input('round-runs', '3', 2),
       minutes = input('round-minutes', '30', 5);
+    const deadline = instantField('round-deadline');
+    deadline.required = false;
     const choices = el(
       'fieldset',
       'pd-stack pd-source-set',
@@ -2343,7 +2381,10 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
           minutes: Number(minutes.value),
         },
       };
-      if (accounted) command.input.source_note_id = source.value || null;
+      if (accounted) {
+        command.input.source_note_id = source.value || null;
+        if (datedAvailable()) command.input.deadline = deadline.value.trim() ? explicitInstant(deadline.value) : null;
+      }
       if (governed) {
         const names = eligible.filter((t) => tasks.includes(t.id)).map((t) => t.brief.title).join(' / ');
         const expectationSummary = accounted ? [
@@ -2352,7 +2393,10 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
           tr('父项目：', 'Parent project: ') + own.id,
           tr('独立期望（全部未结委派）：', 'Independent expectations (all unfinished assignments): ') +
             expected.map((t) => (selection(t) ? tr('列入', 'Selected') : tr('未列入', 'Omitted')) + ' · ' + t.brief.title).join(' / '),
-          tr('截止为结算修订，不是日历期限。未列入并不证明任务未完成。', 'Cutoff is the settlement revision, not a calendar deadline. Omission does not prove non-completion.'),
+          tr('截止为结算修订，日期另行观察。未列入并不证明任务未完成。', 'The inventory cutoff is the settlement revision; dates are observed separately. Omission does not prove non-completion.'),
+          ...(datedAvailable() ? [tr('明确日期截止：', 'Explicit date deadline: ') +
+            (command.input.deadline || tr('未登记', 'None declared')) +
+            tr('；不设置提醒或日程。', '; no reminders or scheduling.')] : []),
         ] : [];
         await approve(command, tr('确认冻结治理契约', 'Approve frozen contract'),
           [goal.value.trim(), names, ...expectationSummary,
@@ -2369,6 +2413,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       ...(accounted ? [
         field(tr('目标来源 · 可留空', 'Goal source · optional'), source,
           tr('仅可选择当前自营项目的原始记录。选择引用不等于授权；上级战略目标未建模。', 'Select a source only from the current internal project. A reference grants no authority; higher strategic goals are unmodeled.')),
+        ...(datedAvailable() ? [field(tr('明确日期截止 · 可留空', 'Explicit date deadline · optional'), deadline,
+          tr('RFC3339 时刻，需明确 Z 或数字时差。空白是不设期限。仅用于内部签收观察，不设置提醒。', 'RFC3339 instant with explicit Z or numeric offset. Blank means no deadline. Internal attestation observation only; no reminders.'))] : []),
         box('pd-contract-evidence',
           el('h3', '', tr('独立期望清单 · 批准前预览', 'Independent expectation list · approval preview')),
           info(tr('父项目：', 'Parent project: ') + own.id),
@@ -2769,6 +2815,319 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     else fixtureSourceImpact(result);
   }
 
+  const goalLevelName = (level) => ({
+    g0: tr('G0 价值', 'G0 Value'),
+    g1: tr('G1 使命', 'G1 Mission'),
+    g2: tr('G2 战略', 'G2 Strategy'),
+    g3: tr('G3 阶段候选（本人登记）', 'G3 Stage candidate (owner-declared)'),
+  })[level] || String(level);
+  const goalEffectName = (effect) => ({
+    internal_read: tr('内部读取', 'Internal read'),
+    offline_draft: tr('离线起草', 'Offline drafting'),
+    deterministic_check: tr('确定性核对', 'Deterministic check'),
+  })[effect] || String(effect);
+  const goalStateName = (state) => ({
+    unmodeled: tr('尚未登记目标 · 未建模', 'No goal declarations · Unmodeled'),
+    pending: tr('已登记候选 · 待本人批准', 'Candidate recorded · Awaiting owner approval'),
+    recorded_confirmation: tr('已登记本人批准 · 当前性未知', 'Owner confirmation recorded · Currentness unknown'),
+    stale_parent: tr('加载祖先版本不再匹配 · 不可视为批准链', 'Loaded ancestor versions no longer match · Not an approval chain'),
+    stale_version: tr('加载中已有更新版本 · 历史记录', 'Newer loaded version exists · Historical record'),
+    withdrawn: tr('已登记此版本撤回', 'Withdrawal of this version recorded'),
+  })[state] || tr('无法核对', 'Unavailable');
+  const goalRecords = () => view.desk.goals || [];
+  const keyText = (key) => key.id + ' · v' + key.revision;
+  const keyOf = (key) => ({ id: key.id, version: key.revision });
+  const sameGoalKey = (a, b) => a?.id === b?.id && a?.revision === b?.revision && a?.scope === b?.scope;
+  const goalRecord = (key) => goalRecords().find((r) => sameGoalKey(r.spec.key, key));
+  function latestGoalRecords() {
+    const latest = new Map();
+    for (const r of goalRecords()) {
+      const old = latest.get(r.spec.key.id);
+      if (!old || old.spec.key.revision < r.spec.key.revision) latest.set(r.spec.key.id, r);
+    }
+    return latest;
+  }
+  function locallyConfirmedAncestor(r, latest, seen = new Set()) {
+    // Only a loaded-snapshot filter for the parent picker. The server
+    // rechecks declaration versions and never treats this filter as authority.
+    if (!r || r.withdrawn_revision != null || r.confirmed_revision == null ||
+        latest.get(r.spec.key.id) !== r || seen.has(r.spec.key.id)) return false;
+    if (r.spec.level === 'g0') return r.spec.parent == null;
+    seen.add(r.spec.key.id);
+    return locallyConfirmedAncestor(goalRecord(r.spec.parent), latest, seen);
+  }
+
+  function goalSummary(r) {
+    const spec = r.spec, bounds = spec.boundary;
+    return [
+      goalLevelName(spec.level) + ' · ' + keyText(spec.key),
+      tr('本人登记目的：', 'Owner-declared purpose: ') + spec.purpose,
+      tr('登记主体：', 'Defined by: ') + r.defined_by,
+      tr('受益人：', 'Beneficiaries: ') + spec.beneficiaries.join(', '),
+      tr('父目标确切版本：', 'Exact parent goal version: ') + (spec.parent ? keyText(spec.parent) : tr('无父目标', 'No parent goal')),
+      ...spec.criteria.map((c) => tr('判据：', 'Criterion: ') + c.statement),
+      ...(bounds ? [
+        tr('声明的有限作用：', 'Declared bounded effects: ') + (bounds.effects.map(goalEffectName).join(' / ') || tr('无作用', 'No effects')),
+        tr('逐目标次数上界：', 'Per-goal start cap: ') + bounds.max_starts,
+        tr('人工分钟计划（软）：', 'Human-minute plan (soft): ') + (bounds.human_plan_minutes ?? tr('未登记', 'Not declared')),
+        tr('成本责任人：', 'Cost owner: ') + bounds.cost_owner,
+        ...bounds.data_refs.map((ref) => tr('数据引用：', 'Data reference: ') + ref.entity.id + ' · r' + ref.revision + ' · ' + ref.scope),
+      ] : [tr('边界未登记', 'Boundary not declared')]),
+      tr('登记事件 r', 'Declaration event r') + r.proposed_revision,
+      r.confirmed_revision == null ? tr('未登记批准', 'No recorded confirmation') : tr('历史批准事件 r', 'Historical confirmation event r') + r.confirmed_revision,
+      r.withdrawn_revision == null ? tr('未观察到撤回事件', 'No withdrawal event observed') : tr('历史撤回事件 r', 'Historical withdrawal event r') + r.withdrawn_revision,
+      ...r.confirmed_ancestors.map((key) => tr('批准时祖先版本：', 'Ancestor version at confirmation: ') + keyText(key)),
+    ];
+  }
+
+  function goalDecision(r, operation) {
+    const withdrawing = operation === 'withdraw';
+    // Include selected declaration and ancestor version statements. Do not
+    // present a missing ancestor as a known fact or represent an L2 as a grant.
+    const lines = goalSummary(r);
+    const seen = new Set([r.spec.key.id]);
+    let parent = r.spec.parent;
+    while (parent && !seen.has(parent.id)) {
+      seen.add(parent.id);
+      const ancestor = goalRecord(parent);
+      lines.push(tr('父链历史声明：', 'Parent-chain historical declaration: ') +
+        (ancestor ? goalSummary(ancestor).join(' / ') : keyText(parent) + tr(' · 无可见记录', ' · No visible record')));
+      parent = ancestor?.spec.parent;
+    }
+    const command = { kind: 'goal', input: { type: operation, ...keyOf(r.spec.key) } };
+    return approve(command,
+      withdrawing ? tr('确认撤回这版声明', 'Confirm withdrawal of this declaration') :
+        tr('核对声明并确认本人决定', 'Review declaration and confirm owner decision'),
+      lines.concat(withdrawing ?
+        tr('撤回只登记指定版本；既往历史仍保留，子声明不取得新许可。', 'Withdrawal records this specified version only; history remains and children obtain no new permission.') :
+        tr('批准只登记这版本人声明与父链版本。独立当前性不可核验，不发执行、付款、外发或联网权限。', 'Confirmation records this owner declaration and its parent versions only. Independent currentness is unavailable; no execution, billing, publication or network authority.')).join(' · '),
+      withdrawing ? tr('登记本人撤回', 'Record owner withdrawal') : tr('登记本人批准', 'Record owner confirmation'));
+  }
+
+  async function goalReview(key = null) {
+    const epoch = generation, owner = actor(), revision = view.desk.revision;
+    const value = await api('/api/personal/goal-review', { method: 'POST', body: key ? keyOf(key) : {} });
+    if (!isActive() || epoch !== generation || owner !== actor()) return;
+    const r = value.record;
+    if (value.read_only !== true || value.execution_authorization_issued !== false ||
+        value.trust_state !== 'independent_head_unavailable' || view.desk.revision !== revision ||
+        !['unmodeled', 'currentness_unknown'].includes(value.report?.status) ||
+        (key ? (!r || !sameGoalKey(r.spec.key, key)) : r != null)) {
+      throw new Error(tr('无法核对声明或独立信任限制。请刷新。', 'Cannot verify the declaration or independent trust limits. Refresh.'));
+    }
+    modal(
+      tr('目标链核对 · 只读', 'Goal chain review · Read-only'),
+      tag(goalStateName(value.observed_state), 'amber'),
+      tag(tr('独立当前性未知 · 未发执行权限', 'Independent currentness unknown · No execution authorization'), 'amber'),
+      info(tr('这里只核对加载工作区的声明及历史决定。缺独立可信日志锚，历史批准不能证明当前链或数据权限。任务和操作层 G4/G5 尚未应用接入。', 'Reviews only loaded declarations and historical decisions. Without an independent trusted log head, past confirmation proves neither current chains nor data permissions. G4/G5 task/action levels are not integrated.')),
+      r ? box('pd-evidence-preview',
+        ...goalSummary(r).map(info),
+        r.spec.level === 'g3' ? info(tr('此候选为本人登记，不宣称是模型真实提议。', 'This candidate was owner-declared, not claimed as a real model proposal.')) : null,
+      ) : info(tr('未登记真实声明；项目、备注、合成示例均不被自动提升为目标。', 'No real declaration recorded. Projects, notes and synthetic examples are not auto-promoted to goals.')),
+      r ? row(
+        value.observed_state === 'pending' ?
+          button(tr('申请本人批准记录', 'Request owner confirmation record'), () => goalDecision(r, 'approve'), 'primary') : null,
+        latestGoalRecords().get(r.spec.key.id)?.spec.key.revision === r.spec.key.revision && r.withdrawn_revision == null ?
+          button(tr('撤回指定版本', 'Withdraw this version'), () => goalDecision(r, 'withdraw')) : null,
+      ) : null,
+      row(button(tr('返回目标声明', 'Back to goal declarations'), goalMenu)),
+    );
+  }
+
+  function goalEditor(prior = null) {
+    const levels = ['g0', 'g1', 'g2', 'g3'];
+    const effects = ['internal_read', 'offline_draft', 'deterministic_check'];
+    const level = choice('goal-level', levels.map((name) => [name, goalLevelName(name)]), prior?.spec.level || 'g0');
+    if (prior) level.disabled = true;
+    const purpose = input('goal-purpose', prior?.spec.purpose || '', 500, true);
+    const criteria = input('goal-criteria', prior?.spec.criteria.map((c) => c.statement).join('\n') || '', 5010, true);
+    const parent = choice('goal-parent', []);
+    const starts = input('goal-starts', String(prior?.spec.boundary?.max_starts ?? 0), 2);
+    starts.type = 'number';
+    starts.min = 0;
+    starts.max = 30;
+    const minutes = input('goal-minutes', prior?.spec.boundary?.human_plan_minutes == null ? '' : String(prior.spec.boundary.human_plan_minutes), 5);
+    minutes.type = 'number';
+    minutes.min = 0;
+    minutes.max = 10080;
+    minutes.required = false;
+    const effectSet = el('fieldset', 'pd-stack pd-source-set',
+      el('legend', '', tr('声明中限定的作用 · 不是执行授权', 'Declared bounded effects · Not execution grants')));
+    const checks = effects.map((effect) => {
+      const [group, check] = checkbox('goal-effect-' + effect, goalEffectName(effect), prior?.spec.boundary?.effects.includes(effect) || false);
+      effectSet.append(group);
+      return [effect, check];
+    });
+    const latest = latestGoalRecords();
+    const parentKey = (r) => r.spec.key.id + '@' + r.spec.key.revision;
+    const choices = new Map([...latest.values()].map((r) => [parentKey(r), r]));
+    const hint = info('');
+    const selectedParent = () => choices.get(parent.value);
+    const [editor, save] = form(tr('本人目标声明候选', 'Owner goal declaration candidate'), tr('保存候选 · 不批准', 'Save candidate · No approval'), async () => {
+      const p = selectedParent();
+      if (level.value !== 'g0' && !p) throw new Error(tr('需要已登记批准、加载版本匹配的直接父目标。', 'Select a direct parent with a recorded confirmation and matching loaded version.'));
+      const statements = criteria.value.split('\n').map((c) => c.trim()).filter(Boolean);
+      if (!statements.length || statements.length > 10 || statements.some((c) => c.length > 500) ||
+          !purpose.value.trim() || /[\u0000-\u001f\u007f]/.test(purpose.value.trim())) {
+        throw new Error(tr('请填写单条目标（最多500字），以及1–10条判据（每行最多500字）。', 'Enter one goal (up to 500 characters) and 1–10 criteria (up to 500 characters per line).'));
+      }
+      await commit({ kind: 'goal', input: {
+        type: 'propose',
+        revises: prior ? keyOf(prior.spec.key) : null,
+        level: level.value,
+        parent: p ? keyOf(p.spec.key) : null,
+        purpose: purpose.value.trim(),
+        criteria: statements,
+        effects: checks.filter(([, c]) => c.checked).map(([effect]) => effect),
+        max_starts: Number(starts.value),
+        planned_minutes: minutes.value === '' ? null : Number(minutes.value),
+      } }, tr('已登记候选。没有批准，也没有执行许可。', 'Candidate recorded. Not approved; no execution authority.'));
+    });
+    const updateBound = () => {
+      const requiresParent = level.value !== 'g0';
+      const p = selectedParent(), bounds = p?.spec.boundary;
+      starts.max = bounds?.max_starts ?? 30;
+      minutes.max = bounds?.human_plan_minutes ?? 10080;
+      for (const [effect, control] of checks) {
+        control.disabled = requiresParent && (!p || !bounds?.effects.includes(effect));
+        if (control.disabled) control.checked = false;
+      }
+      save.disabled = requiresParent && !p;
+      hint.textContent = requiresParent ?
+        p ? tr('上界来自加载中的父声明；不代表现行许可，作用与上界不得超过父。', 'Caps come from the loaded parent declaration, not current permission. Effects and caps must not exceed the parent.') :
+          tr('暂无符合连续层级的加载父版本。先登记并确认父层声明。', 'No matching loaded parent version. Record and confirm the preceding level first.') :
+        tr('G0 不设父目标。边界只声明，不会授权执行。', 'G0 has no parent. Boundaries are declarations, not execution authority.');
+    };
+    const updateParents = (restore = null) => {
+      const parentLevel = levels[levels.indexOf(level.value) - 1];
+      parent.replaceChildren(new Option(tr('选择记录的确切版本', 'Choose an exact recorded version'), ''));
+      for (const r of latest.values()) {
+        if (r.spec.level === parentLevel && locallyConfirmedAncestor(r, latest))
+          parent.add(new Option(r.spec.purpose + ' · ' + keyText(r.spec.key), parentKey(r)));
+      }
+      parent.disabled = !parentLevel;
+      parent.required = !!parentLevel;
+      if (restore) parent.value = restore;
+      updateBound();
+    };
+    level.addEventListener('change', () => updateParents());
+    parent.addEventListener('change', updateBound);
+    updateParents(prior?.spec.parent ? prior.spec.parent.id + '@' + prior.spec.parent.revision : null);
+    editor.append(
+      info(prior ? tr('登记新版本不覆盖旧审批；本版需要重新确认。', 'A new version does not replace the old approval; it needs separate confirmation.') :
+        tr('由当前本人定义候选；G3 也不是模型真实提案。', 'The current owner defines the candidate; G3 is not a real model proposal.')),
+      field(tr('层级', 'Level'), level),
+      field(tr('父目标确切版本', 'Exact parent goal version'), parent),
+      hint,
+      field(tr('目标陈述 · 本人填写', 'Goal statement · Your input'), purpose),
+      field(tr('验收判据 · 每行一条', 'Criteria · One per line'), criteria),
+      effectSet,
+      box('pd-switch', field(tr('逐目标次数上界 · 硬上限描述', 'Per-goal start cap · Bound declaration'), starts),
+        field(tr('人工计划分钟 · 可留空', 'Planned human minutes · Optional'), minutes)),
+      info(tr('受益人和成本责任人都是当前账户；数据范围限私有 OPC 项目。次数不是可消费余额；兄弟目标上界不得相加为授权。批准不会替代任何执行审批。', 'The current owner is beneficiary and cost owner; data is limited to the private OPC project. Caps are not spendable balances; sibling caps cannot be combined into authority. Confirmation never replaces execution approval.')),
+      row(save),
+    );
+    modal(prior ? tr('登记目标新版', 'Record new goal version') : tr('登记目标候选', 'Record goal candidate'), editor);
+  }
+
+  function goalMenu() {
+    const own = view.desk.projects.find((p) => p.id === view.desk.inbox.opc);
+    const records = goalRecords();
+    const latest = latestGoalRecords();
+    modal(
+      tr('本人目标声明', 'Owner goal declarations'),
+      tag(tr('独立当前性未知 · 不授执行权限', 'Independent currentness unknown · No execution grants'), 'amber'),
+      info(tr('G0 价值、G1 使命、G2 战略、G3 阶段候选。只登记本人明确声明；G4/G5 与任务执行未应用接入。', 'G0 value, G1 mission, G2 strategy, G3 stage candidate. Owner declarations only; G4/G5 and execution are not integrated.')),
+      own ? button(tr('登记目标候选', 'Record goal candidate'), () => goalEditor(), 'primary') :
+        info(tr('请先通过独立入口建立私有 OPC 项目，不在这里自动创建。', 'Create a private OPC project through its separate entry first; none is created automatically here.')),
+      !records.length ? box('pd-evidence-preview',
+        tag(tr('尚未登记目标 · 未建模', 'No goal declarations · Unmodeled'), 'amber'),
+        info(tr('项目 ID 不是目标声明。此处不自动生成上级目标。', 'A project ID is not a goal declaration. No higher goals are generated automatically.')),
+        button(tr('核对未建模状态', 'Review unmodeled state'), () => goalReview()),
+      ) : null,
+      ...[...records].reverse().map((r) => box('pd-evidence-preview pd-goal-record',
+        split(el('strong', '', goalLevelName(r.spec.level) + ' · v' + r.spec.key.revision),
+          tag(latest.get(r.spec.key.id) === r ? tr('加载中的最新版本', 'Latest loaded version') : tr('历史版本', 'Historical version'))),
+        el('p', '', r.spec.purpose),
+        info(tr('ID：', 'ID: ') + keyText(r.spec.key)),
+        r.confirmed_revision == null ? info(tr('未登记批准', 'No recorded confirmation')) :
+          info(tr('历史批准事件 r', 'Historical confirmation event r') + r.confirmed_revision),
+        r.withdrawn_revision != null ? info(tr('历史撤回事件 r', 'Historical withdrawal event r') + r.withdrawn_revision) : null,
+        row(button(tr('核对声明版本', 'Review declaration version'), () => goalReview(r.spec.key)),
+          latest.get(r.spec.key.id) === r ? button(tr('登记新版', 'Record new version'), () => goalEditor(r)) : null),
+      )),
+    );
+  }
+
+  const datedStateName = (state) => ({
+    not_due: tr('尚未到期', 'Not yet due'),
+    pending_verification: tr('记录待核验', 'Pending verification'),
+    due_missing_evidence: tr('到期缺内部签收证据 · 不等于外部未完成', 'Due without internal attestation · Not proof of external non-completion'),
+    on_time: tr('登记内部签收事件在截止内', 'Recorded internal attestation within deadline'),
+    late_completion: tr('登记内部签收事件晚于截止', 'Recorded internal attestation after deadline'),
+    conflict: tr('证据冲突或不可用', 'Conflicting or unusable evidence'),
+    completion_time_unknown: tr('签收发生时间未知', 'Attestation time unknown'),
+    unresolved_deadline: tr('截止日期待明确', 'Deadline unresolved'),
+    no_deadline: tr('未登记日期截止', 'No date deadline declared'),
+    unknown: tr('无法判定', 'Unknown'),
+  })[state] || tr('无法判定', 'Unknown');
+
+  async function datedPreview(r, instant, back = null) {
+    const epoch = generation, owner = actor(), revision = view.desk.revision;
+    const value = await api('/api/personal/dated-preview', { method: 'POST', body: { round_id: r.id, as_of: instant } });
+    if (!isActive() || epoch !== generation || owner !== actor()) return;
+    if (value.read_only !== true || value.action_taken !== false || value.round_id !== r.id ||
+        value.trust_state !== 'loaded_workspace_records_only' || view.desk.revision !== revision) {
+      throw new Error(tr('无法核对观察结果与只读边界。请刷新。', 'Cannot verify observation and read-only boundaries. Refresh.'));
+    }
+    modal(
+      tr('日期观察 · 只读', 'Dated observation · Read-only'),
+      tag(tr('仅加载记录 · 非独立当前证据', 'Loaded records only · Not independent current evidence'), 'amber'),
+      info(tr('只观察所选内部治理签收事件；不判断现实任务是否完成、不判断外部承诺、也不调度提醒。', 'Observes only selected internal governed attestations. No claim of real-world completion, external obligations or scheduling.')),
+      box('pd-evidence-preview',
+        info(tr('回合：', 'Round: ') + value.round_id),
+        info(tr('批准记录时刻：', 'Approval record time: ') + value.opened_at),
+        info(tr('明确观察截至（UTC）：', 'Explicit as-of (UTC): ') + (value.as_of_utc ?? tr('未知', 'Unknown'))),
+        info(tr('登记截止（UTC）：', 'Declared deadline (UTC): ') + (value.deadline_utc ?? tr('未登记', 'Not declared'))),
+        info(tr('加载中最后记录时刻：', 'Last loaded record time: ') + value.last_recorded_at),
+        value.as_of_before_approval ? tag(tr('观察早于批准，不能追认当时存在本清单。', 'Observation predates approval; does not imply the list existed then.'), 'amber') : null,
+        value.as_of_after_last_record ? tag(tr('观察晚于加载中的最后记录；不推断后续现实事实。', 'Observation extends beyond the last loaded record; no later real-world facts inferred.'), 'amber') : null,
+      ),
+      ...value.items.map(({ title, report }) => box('pd-evidence-preview pd-dated-item',
+        el('strong', '', title),
+        tag(datedStateName(report.state), 'blue'),
+        report.phase ? info(tr('观察相对截止：', 'Observation relative to deadline: ') +
+          (({ before_deadline: tr('之前', 'Before'), at_deadline: tr('正好截止', 'At deadline'),
+            after_deadline: tr('之后', 'After') })[report.phase] || tr('未知', 'Unknown'))) : null,
+        info(tr('内部签收时刻（UTC）：', 'Internal attestation time (UTC): ') +
+          (report.completion_utc ?
+            (report.completion_utc.earliest === report.completion_utc.latest ? report.completion_utc.earliest :
+              report.completion_utc.earliest + ' / ' + report.completion_utc.latest) : tr('无已核记录', 'No verified record'))),
+        info(tr('签收证据数：', 'Attestation records: ') + report.completion_records.length),
+        info(tr('截止后登记证据数（不证明实际迟交）：', 'Evidence recorded after deadline (not proof of late delivery): ') + report.completion_records_received_after_deadline.length),
+        report.issues.length ? details(tr('观察问题代码', 'Observation issue codes'), ...report.issues.map(info)) : null,
+      )),
+      info(tr('改变观察时刻会产生新的只读结果，不改变过去的签收、冻结期望清单或结算修订。没有创建通知、期限任务或执行许可。', 'Changing as-of produces another read-only observation. It does not rewrite prior attestations, frozen expectations or settlement revisions. No notification, scheduled task or execution authority.')),
+      row(button(tr('更改观察时刻', 'Choose another as-of'), () => datedEditor(r, back, instant))),
+      back ? row(button(tr('返回回合历史', 'Back to round history'), back)) : null,
+    );
+  }
+
+  function datedEditor(r, back = null, initial = '') {
+    const asOf = instantField('dated-as-of');
+    asOf.value = initial;
+    const label = tr('核对日期观察', 'Inspect dated observation');
+    const [editor, save] = form(label, tr('只读观察', 'Observe read-only'), () => datedPreview(r, explicitInstant(asOf.value), back));
+    editor.action = '/api/personal/dated-preview';
+    editor.append(
+      info(deadlineLine(r.contract.expectation)),
+      field(tr('明确观察截至时刻', 'Explicit as-of instant'), asOf,
+        tr('RFC3339 如 Z 或 +08:00。本人指定观察时刻，不自动填当前时间，不安排通知。', 'RFC3339 with Z or +08:00. You specify as-of; no automatic current time or notifications.')),
+      row(save),
+    );
+    modal(label, editor);
+  }
+
   function evidenceMenu() {
     const rounds = view.desk.rounds.filter((r) => r.closed && r.contract);
     const options = rounds.map((r) => [r.id, r.goal + ' · r' + r.closed.revision]);
@@ -2852,10 +3211,14 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         const frozenSource = round.contract?.expectation?.source_note;
         return box('pd-history-record',
           el('pre', 'pd-inbox-body', text),
-          sourceImpactAvailable() && frozenSource ? row(button(
-            tr('查看来源当前观察', 'Inspect observed source impact'),
-            () => sourceImpact('actual', frozenSource.entity.id, () => roundLog(own)),
-          )) : null,
+          row(
+            sourceImpactAvailable() && frozenSource ? button(
+              tr('查看来源当前观察', 'Inspect observed source impact'),
+              () => sourceImpact('actual', frozenSource.entity.id, () => roundLog(own)),
+            ) : null,
+            datedAvailable() && round.contract?.expectation ? button(
+              tr('核对日期观察', 'Inspect dated observation'), () => datedEditor(round, () => roundLog(own))) : null,
+          ),
         );
       }),
     );
@@ -3044,6 +3407,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     const panel = card(split(heading(tr('Workdeck 自营', 'Workdeck operations')), tag('OPC-001', 'blue')));
     if (evidenceAvailable())
       panel.append(button(tr('治理证据预览', 'Evidence previews'), evidenceMenu));
+    if (goalsAvailable())
+      panel.append(button(tr('本人目标声明', 'Owner goal declarations'), goalMenu));
     const own = view.desk.projects.find((p) => p.id === data.opc);
     if (!own) {
       panel.append(
@@ -3265,6 +3630,9 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         'review.accept': tr('验收通过', 'Draft accepted'),
         'round.govern': tr('批准冻结治理契约', 'Governed contract approved'),
         'round.verify': tr('本人按契约签收草稿', 'Owner attested to the artifact'),
+        'goal.propose': tr('登记本人目标候选', 'Owner goal candidate recorded'),
+        'goal.approve': tr('登记本人批准', 'Owner confirmation recorded'),
+        'goal.withdraw': tr('登记目标撤回', 'Goal withdrawal recorded'),
         'rsi.observe': tr('开启自动复盘', 'Automatic replays on'),
         'rsi.pause': tr('暂停自动复盘', 'Automatic replays paused'),
         'rsi.replay': tr('完成对照回放', 'Replay finished'),
@@ -3284,7 +3652,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
                   (task) => task.id === event.target || task.runs.some((r) => r.id === event.target),
                 ) ||
                 p.proposals.some((t) => t.id === event.target) ||
-                (p.id === d.inbox.opc && d.rounds.some((r) => r.id === event.target)),
+                (p.id === d.inbox.opc && (d.rounds.some((r) => r.id === event.target) ||
+                  goalRecords().some((g) => g.spec.key.id === event.target))),
             )
             .slice(-12)
             .reverse()
