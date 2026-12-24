@@ -652,3 +652,227 @@ fn round_does_not_unlock_from_unreviewed_or_cancelled_work() -> Result {
     assert!(d.capabilities()?.iter().all(|x| x.observed == 0));
     Ok(())
 }
+
+fn govern(s: &WorkdeckState, tasks: Vec<Uuid>, attempts: u32) -> Result<Uuid> {
+    submit(
+        s,
+        Command::Round {
+            input: RoundCommand::OpenGoverned {
+                goal: "Verify the internal summary".into(),
+                tasks,
+                attempts,
+                minutes: 30,
+            },
+        },
+    )
+}
+fn attest(s: &WorkdeckState, id: Uuid, run: &Run) -> Result<Uuid> {
+    submit(
+        s,
+        Command::Round {
+            input: RoundCommand::Verify {
+                id,
+                run_id: run.id,
+                artifact_id: run.artifact_id,
+                note: "Compared source rows and pending section.".into(),
+            },
+        },
+    )
+}
+fn return_plain(s: &WorkdeckState, run: &Run) -> Result<Uuid> {
+    submit(
+        s,
+        Command::Return {
+            run_id: run.id,
+            artifact_id: run.artifact_id,
+            feedback: Feedback {
+                reason: "Needs revision".into(),
+                change: None,
+                replay_after_acceptance: false,
+            },
+        },
+    )
+}
+
+#[test]
+fn governed_contract_freezes_scope_and_preserves_unmet_work() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let a = plan(&s, p)?;
+    let b = plan(&s, p)?;
+    let extra = plan(&s, p)?;
+    let r = govern(&s, vec![a, b], 1)?;
+    let before = s.personal_desk(OWNER)?;
+    let reports = before.governance()?;
+    assert!(reports[&r][0].run_id.is_none());
+    assert!(reports[&r][0]
+        .checks
+        .obligations
+        .values()
+        .all(|f| *f == waybook_eval::obligations::Finding::Missing));
+    assert!(submit(
+        &s,
+        Command::Edit {
+            task_id: a,
+            brief: Brief::sample(Language::En)
+        }
+    )
+    .is_err());
+    assert!(submit(
+        &s,
+        Command::Start {
+            task_id: a,
+            mode: ExecutionMode::Cli,
+            model: None
+        }
+    )
+    .is_err());
+    assert!(start(&s, extra).is_err());
+    assert_eq!(s.personal_desk(OWNER)?, before);
+    let run = start(&s, a)?;
+    assert!(start(&s, b).is_err());
+    assert!(accept(&s, &run).is_err());
+    assert!(attest(&s, Uuid::new_v4(), &run).is_err());
+    let mut wrong = run.clone();
+    wrong.artifact_id = Uuid::new_v4();
+    assert!(attest(&s, r, &wrong).is_err());
+    let d = s.personal_desk(OWNER)?;
+    let rows = d.governance()?;
+    assert!(rows[&r][0].ready && rows[&r][0].checks.satisfied());
+    assert!(!rows[&r][1].ready);
+    assert_eq!(
+        run.draft
+            .as_ref()
+            .ok_or("draft")?
+            .entries
+            .iter()
+            .filter(|e| e.group == Group::Pending)
+            .count(),
+        2
+    );
+    let cmd = Mutation {
+        request_id: Uuid::new_v4(),
+        expected_revision: d.revision,
+        command: Command::Round {
+            input: RoundCommand::Verify {
+                id: r,
+                run_id: run.id,
+                artifact_id: run.artifact_id,
+                note: "Read all selected sources.".into(),
+            },
+        },
+    };
+    assert!(s
+        .submit_personal(OWNER, cmd.clone(), |_| Err(WorkdeckError::Internal(
+            "disk".into()
+        )))
+        .is_err());
+    assert_eq!(s.personal_desk(OWNER)?, d);
+    let (rec, _) = s.submit_personal(OWNER, cmd.clone(), |_| Ok(()))?;
+    assert_eq!(s.submit_personal(OWNER, cmd, |_| Ok(()))?, (rec, true));
+    assert!(attest(&s, r, &run).is_err());
+    close_round(&s, r)?;
+    let d = s.personal_desk(OWNER)?;
+    let c = d.rounds[0].contract.as_ref().ok_or("contract")?;
+    assert_eq!(c.owner, OWNER);
+    assert_eq!(c.attestations.len(), 1);
+    assert_eq!(c.attestations[0].reviewer, OWNER);
+    let outcome = d.rounds[0].closed.as_ref().ok_or("review")?;
+    assert_eq!(outcome.accepted, [a]);
+    assert_eq!(outcome.carry, [b]);
+    assert!(outcome.actual_minutes.is_none());
+    assert!(start(&s, b).is_err());
+    assert!(open_round(&s, vec![b]).is_err());
+    let next = govern(&s, vec![b], 1)?;
+    assert!(d.governance()?[&r][1].run_id.is_none());
+    let run = start(&s, b)?;
+    attest(&s, next, &run)?;
+    close_round(&s, next)?;
+    let fresh = WorkdeckState::new(WorkdeckConfig::default())?;
+    fresh.restore_snapshot(s.export_snapshot()?)?;
+    assert_eq!(
+        fresh.personal_desk(OWNER)?.governance()?,
+        s.personal_desk(OWNER)?.governance()?
+    );
+    assert!(fresh.personal_desk("user-bob")?.governance()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn carry_requires_new_approval_and_never_counts_an_old_draft() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let task = plan(&s, p)?;
+    let old = start(&s, task)?;
+    assert!(govern(&s, vec![task], 1).is_err());
+    return_plain(&s, &old)?;
+    let one = govern(&s, vec![task], 1)?;
+    assert!(attest(&s, one, &old).is_err());
+    let first = start(&s, task)?;
+    close_round(&s, one)?;
+    assert!(accept(&s, &first).is_err());
+    assert!(attest(&s, one, &first).is_err());
+    assert!(submit(
+        &s,
+        Command::Return {
+            run_id: first.id,
+            artifact_id: first.artifact_id,
+            feedback: Feedback {
+                reason: "Use a new rule".into(),
+                change: Some(Rule::InlineEvidence),
+                replay_after_acceptance: true
+            }
+        }
+    )
+    .is_err());
+    return_plain(&s, &first)?;
+    submit(
+        &s,
+        Command::Edit {
+            task_id: task,
+            brief: Brief::sample(Language::En),
+        },
+    )?;
+    assert!(start(&s, task).is_err());
+    let two = govern(&s, vec![task], 1)?;
+    assert!(attest(&s, two, &first).is_err());
+    let second = start(&s, task)?;
+    attest(&s, two, &second)?;
+    close_round(&s, two)?;
+    let report = s.personal_desk(OWNER)?.governance()?;
+    assert_eq!(report[&one][0].run_id, Some(first.id));
+    assert_eq!(report[&two][0].run_id, Some(second.id));
+    let snap = s.export_snapshot()?;
+    let fresh = WorkdeckState::new(WorkdeckConfig::default())?;
+    fresh.restore_snapshot(snap.clone())?;
+    let saved = serde_json::to_value(&snap)?;
+    for field in ["binding", "owner", "goal", "note", "contract", "attempts"] {
+        let mut bad = saved.clone();
+        let r = &mut bad["personal"]["owners"][OWNER]["rounds"][1];
+        match field {
+            "binding" | "owner" => r["contract"][field] = serde_json::json!("changed"),
+            "goal" => r["goal"] = serde_json::json!("different goal"),
+            "attempts" => r["attempts"]["limit"] = serde_json::json!(2),
+            "note" => r["contract"]["attestations"][0]["note"] = serde_json::json!(""),
+            _ => r["contract"] = serde_json::Value::Null,
+        }
+        assert!(
+            fresh
+                .restore_snapshot(serde_json::from_value(bad)?)
+                .is_err(),
+            "{field}"
+        );
+    }
+    assert_eq!(fresh.export_snapshot()?, snap);
+    Ok(())
+}

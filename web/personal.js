@@ -486,6 +486,24 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
 
   function sendBack(task, run) {
     const reason = input('pd-reason', '', 500, true);
+    if (governedRound(task.id)) {
+      const title = tr('退回受治理草稿', 'Return governed draft');
+      const [f, save] = form(title, tr('退回待执行', 'Return to backlog'), () =>
+        commit({
+          kind: 'return',
+          run_id: run.id,
+          artifact_id: run.artifact_id,
+          feedback: { reason: reason.value.trim(), change: null, replay_after_acceptance: false },
+        }),
+      );
+      f.append(
+        field(tr('退回原因（必填）', 'Reason (required)'), reason),
+        info(tr('退回不签收、不改规则。重做需要有效契约和剩余次数。', 'Returning does not attest or change rules. Another run needs an active contract and an available attempt.')),
+        row(save),
+      );
+      modal(title, f);
+      return;
+    }
     const available = ['inline_evidence', 'risks_first', 'followup_checklist'].filter(
       (rule) => !run.rules.includes(rule),
     );
@@ -666,6 +684,18 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       ),
     );
     const round = currentRound();
+    const contractRound = governedRound(task.id);
+    const bound = Boolean(contractRound && !contractRound.closed);
+    if (contractRound && !bound) {
+      sheet.append(
+        info(tr('上次治理契约已结算。此委派只能在新批准的治理回合中执行。', 'The previous contract is closed. This assignment needs a newly approved governed round.')),
+        row(
+          button(tr('修改下轮委派单', 'Edit next brief'), () => composer(task)),
+          button(tr('取消委派', 'Cancel task'), () => cancelTask(task), 'ghost'),
+        ),
+      );
+      return sheet;
+    }
     if (
       round &&
       project()?.id === view.desk.inbox.opc &&
@@ -687,11 +717,12 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         () => commit({ kind: 'start', task_id: task.id, mode: 'rules' }),
         'primary',
       ),
-      button(tr('修改委派单', 'Edit brief'), () => composer(task)),
+      bound ? null : button(tr('修改委派单', 'Edit brief'), () => composer(task)),
       button(tr('取消委派', 'Cancel task'), () => cancelTask(task), 'ghost'),
     );
     sheet.append(controls);
-    if (view.connections.magpie || view.connections.cli) {
+    if (bound) sheet.append(info(tr('执行范围已冻结：仅本地规则，无外部调用。', 'Frozen scope: offline rules only. No external calls.')));
+    if (!bound && (view.connections.magpie || view.connections.cli)) {
       const tools = row();
       if (view.connections.magpie)
         tools.append(
@@ -827,7 +858,10 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       if (previous !== e.group)
         content.append(el('h3', e.group === 'pending' ? 'pd-pending' : '', groupName(e.group)));
       const c = run.input.changes.find((s) => s.id === e.source);
-      const d = details(e.source + '   ' + e.text, sourceRow(c));
+      const d = details(
+        e.source + '   ' + e.text,
+        c ? sourceRow(c) : info(tr('此来源不在委派单内。', 'This source is not in the brief.')),
+      );
       d.classList.add('pd-evidence');
       content.append(d);
       if (e.proof) content.append(el('p', 'pd-extra', e.proof));
@@ -835,10 +869,12 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       previous = e.group;
     }
     sheet.append(content, info(tr('验收标准 · ', 'Acceptance · ') + run.input.acceptance));
+    const governed = governedRound(task.id);
+    if (governed) sheet.append(governedEvidence(governed, task, run));
     if (!done)
       sheet.append(
         row(
-          button(tr('验收草稿', 'Review draft'), () => approveDraft(run), 'primary'),
+          governed ? null : button(tr('验收草稿', 'Review draft'), () => approveDraft(run), 'primary'),
           button(tr('退回修改', 'Return for changes'), () => sendBack(task, run)),
           button(tr('停止', 'Stop'), () => cancelTask(task), 'ghost'),
         ),
@@ -1906,9 +1942,128 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     return recent && !recent.closed ? recent : null;
   };
 
-  function roundEditor(own) {
+  // A carried task keeps its governance history. Never offer legacy acceptance
+  // just because a newer ordinary round is active or the old contract closed.
+  function governedRound(taskId) {
+    return [...view.desk.rounds].reverse().find((r) => r.contract && r.tasks.includes(taskId));
+  }
+
+  function checksFor(r, taskId) {
+    return view.governance?.[r.id]?.find((item) => item.task_id === taskId);
+  }
+
+  function canJoinRound(task, governed) {
+    if (task.cancelled) return false;
+    if (governed) return task.status === 'backlog';
+    return !governedRound(task.id) && !['done', 'in_progress'].includes(task.status);
+  }
+
+  function frozenBrief(frozen) {
+    const b = frozen.brief;
+    return details(
+      b.title,
+      info(tr('委派目标：', 'Assignment goal: ') + b.goal),
+      info(tr('边界：', 'Constraints: ') + b.constraints),
+      info(tr('验收标准：', 'Acceptance criteria: ') + b.acceptance),
+      ...b.changes.map(sourceRow),
+    );
+  }
+
+  function contractMeta(r) {
+    return box(
+      'pd-contract-meta',
+      tag(tr('已批准治理契约 · r', 'Approved contract · r') + r.opened, 'blue'),
+      el('strong', '', tr('目标谁定义？', 'Who sets the goal?')),
+      info(tr('签入账户定义并批准本轮目标：', 'Goal set and approved by account: ') + r.contract.owner),
+      el('strong', '', tr('错了谁发现？', 'Who checks the result?')),
+      info(tr('程序逐项核对冻结清单；同一责任人审阅具体草稿并签收。不是双人复核。', 'Rules check the frozen sources; the same accountable person inspects and attests the draft. Not a two-person review.')),
+      el('strong', '', tr('代价谁承担？', 'Who bears the cost?')),
+      info(tr('由目标责任人承担。次数为硬上限，人工分钟为计划值；费用未计量。', 'The goal owner. Attempts are capped; minutes are a plan. Monetary cost is unmetered.')),
+      details(
+        tr('查看批准时冻结的委派与来源', 'Inspect approved briefs and sources'),
+        ...r.contract.frozen.map(frozenBrief),
+      ),
+    );
+  }
+
+  function verifyDialog(r, frozen, run, reviewer) {
+    const note = input('round-verify-note', '', 500, true);
+    const title = tr('复核这份草稿', 'Review this artifact');
+    const [f, save] = form(title, tr('核对签收', 'Review attestation'), async () => {
+      if (!note.value.trim()) throw new Error(tr('请说明你核对了哪些内容。', 'Describe what you checked.'));
+      const command = {
+        kind: 'round',
+        input: { type: 'verify', id: r.id, run_id: run.id, artifact_id: run.artifact_id, note: note.value.trim() },
+      };
+      await approve(
+        command,
+        tr('确认治理签收', 'Confirm attestation'),
+        tr('契约 r', 'Contract r') + r.opened + ' · ' + frozen.brief.title +
+          ' · D' + run.number + ' · ' + run.artifact_id + ' · ' + reviewer + ' · ' + note.value.trim(),
+        tr('签收此草稿', 'Attest this draft'),
+      );
+    });
+    f.append(
+      el('strong', '', frozen.brief.title),
+      info(tr('冻结验收标准：', 'Frozen criteria: ') + frozen.brief.acceptance),
+      info(tr('签收只确认草稿符合冻结要求，不代表每项来源已经实测，也不批准发布。', 'Attestation accepts the draft against its contract. It does not verify every source in the real world or authorize release.')),
+      field(tr('本人复核说明（必填，最多 500 字）', 'Your review note (required, up to 500 characters)'), note),
+      row(save),
+    );
+    modal(title, f);
+  }
+
+  function governedEvidence(r, task, run) {
+    const signed = r.contract.attestations.find((a) => a.task_id === task.id && a.run_id === run.id && a.artifact_id === run.artifact_id);
+    const frozen = r.contract.frozen.find((entry) => entry.task_id === task.id);
+    const report = checksFor(r, task.id);
+    const current = report?.run_id === run.id && report.artifact_id === run.artifact_id;
+    const ready = !r.closed && !signed && current && report.ready === true && r.contract.owner === actor();
+    const title = tr('契约核验 · r', 'Contract review · r') + r.opened;
+    const content = box('pd-contract-evidence', el('h3', '', title));
+    if (!frozen) {
+      content.append(info(tr('缺少冻结清单，不可签收。', 'No frozen checklist. Attestation is unavailable.')));
+      return content;
+    }
+    const labels = {
+      matched: tr('与冻结来源一致', 'Matches frozen source'),
+      failed: tr('与冻结来源不符', 'Does not match frozen source'),
+      missing: tr('草稿遗漏', 'Absent from draft'),
+      duplicate: tr('草稿重复', 'Duplicated in draft'),
+    };
+    const list = el('ul', 'pd-obligation-list');
+    for (const c of frozen.brief.changes) {
+      const check = current && report.checks?.obligations?.[c.id];
+      const observed = labels[check] || tr('无核对记录', 'No check recorded');
+      const unresolved = c.verification !== 'passed' || !c.evidence.trim();
+      list.append(el('li', '',
+        el('strong', '', c.id), el('span', '', observed),
+        unresolved ? tag(tr('来源仍待核', 'Source still open'), 'amber') : null,
+      ));
+    }
+    for (const key of (current && report.checks?.unexpected) || [])
+      list.append(el('li', '', el('strong', '', key), tag(tr('清单外来源', 'Unexpected source'), 'amber')));
+    const checks = details(tr('逐项对照冻结来源', 'Compare frozen sources'), list);
+    content.append(
+      tag(signed ? tr('本人已签收', 'Owner attested') :
+        r.closed ? tr('已结算 · 不可补签', 'Closed · no retroactive attestation') :
+        ready ? tr('可由本人复核 · 尚未签收', 'Ready for owner review · not attested') :
+        tr('尚不可签收', 'Not ready for attestation'), signed ? 'green' : 'amber'),
+      info(tr('对照结果只说明草稿是否准确反映冻结材料，不证明来源本身的真实性。', 'Checks reflect how the draft represents frozen material, not the truth of the underlying source.')),
+      checks,
+    );
+    if (signed)
+      content.append(info(tr('签收人：', 'Attested by: ') + signed.reviewer + ' · r' + signed.revision), el('p', 'pd-pre', signed.note));
+    else if (ready)
+      content.append(row(button(tr('按契约复核', 'Review against contract'), () => verifyDialog(r, frozen, run, r.contract.owner), 'primary')));
+    else if (r.closed)
+      content.append(info(tr('本轮草稿保留作记录；可退回待执行，在新治理回合中重做。', 'This draft remains on record. Return it to the backlog to run again under a new contract.')));
+    return content;
+  }
+
+  function roundEditor(own, governed = false) {
     const previous = last(view.desk.rounds)?.closed;
-    const eligible = own.tasks.filter((t) => !t.cancelled && !['done', 'in_progress'].includes(t.status));
+    const eligible = own.tasks.filter((t) => canJoinRound(t, governed));
     const carry = new Set(previous?.carry || []);
     const goal = input('round-goal', previous?.next?.slice(0, 160) || eligible[0]?.brief.title, 160);
     const runs = input('round-runs', '3', 2),
@@ -1925,6 +2080,13 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         carry.size ? carry.has(t.id) : i === 0,
       );
       choices.append(label);
+      if (governed)
+        choices.append(details(
+          tr('将冻结：', 'To be frozen: ') + t.brief.title,
+          info(t.brief.goal), info(t.brief.constraints),
+          info(tr('验收标准：', 'Acceptance criteria: ') + t.brief.acceptance),
+          ...t.brief.changes.map(sourceRow),
+        ));
       return [t.id, check];
     });
     for (const [control, max] of [
@@ -1935,24 +2097,35 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       control.min = 1;
       control.max = max;
     }
-    const name = tr('规划经营回合', 'Plan round');
-    const [editor, save] = form(name, tr('开始本轮', 'Start round'), async () => {
+    const name = governed ? tr('规划受治理回合', 'Plan governed round') : tr('规划经营回合', 'Plan round');
+    const [editor, save] = form(name, governed ? tr('核对治理契约', 'Review contract') : tr('开始本轮', 'Start round'), async () => {
       const tasks = controls.filter(([, c]) => c.checked).map(([id]) => id);
       if (!tasks.length || tasks.length > 5)
         throw new Error(tr('请选 1 至 5 项任务。', 'Pick 1–5 assignments.'));
-      await commit({
+      if (!goal.value.trim()) throw new Error(tr('请输入本轮目标。', 'Enter a goal for this round.'));
+      const command = {
         kind: 'round',
         input: {
-          type: 'open',
-          goal: goal.value,
+          type: governed ? 'open_governed' : 'open',
+          goal: goal.value.trim(),
           tasks,
           attempts: Number(runs.value),
           minutes: Number(minutes.value),
         },
-      });
+      };
+      if (governed) {
+        const names = eligible.filter((t) => tasks.includes(t.id)).map((t) => t.brief.title).join(' / ');
+        await approve(command, tr('确认冻结治理契约', 'Approve frozen contract'),
+          [goal.value.trim(), names,
+            tr('执行硬上限 ', 'Hard attempt limit: ') + runs.value,
+            tr('计划分钟 ', 'Planned minutes: ') + minutes.value,
+            tr('你承担本轮成本。仅限离线规则；费用未计量；不授权对外操作。', 'You bear the cost. Offline rules only; money is unmetered. No external actions.'),
+          ].join(' · '), tr('批准并开始', 'Approve and start'));
+      } else await commit(command);
     });
     editor.append(
       field(tr('这轮要交付什么', 'Goal'), goal),
+      ...(governed ? [info(tr('当前签入账户负责目标、资源和最终签收。批准后，所选委派的目标、验收标准和来源将被冻结。', 'The signed-in account owns the goal, resources and final review. Approval freezes selected briefs, criteria and sources.'))] : []),
       choices,
       box(
         'pd-switch',
@@ -2027,14 +2200,33 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     const closed = view.desk.rounds.filter((r) => r.closed);
     const parts = closed.map((r, index) => {
       const c = r.closed;
-      const outcome = (key, title) => [
-        title,
-        ...c[key].map((id) => '• ' + own.tasks.find((t) => t.id === id).brief.title),
+      const frozenTitle = (id) =>
+        r.contract?.frozen.find((f) => f.task_id === id)?.brief.title ||
+        own.tasks.find((t) => t.id === id)?.brief.title || id;
+      const outcome = (key, title) => [title, ...c[key].map((id) => '• ' + frozenTitle(id))];
+      const contractLines = !r.contract ? [] : [
+        tr('已批准治理契约 · r', 'Approved contract · r') + r.opened,
+        tr('目标及成本责任人：', 'Goal and cost owner: ') + r.contract.owner,
+        tr('允许执行：仅离线规则。费用未计量。', 'Executor: offline rules only. Monetary cost unmetered.'),
+        ...r.contract.frozen.map((f) => {
+          const record = r.contract.attestations.find((a) => a.task_id === f.task_id);
+          return [
+            tr('冻结委派：', 'Frozen brief: ') + f.brief.title,
+            tr('验收标准：', 'Criteria: ') + f.brief.acceptance,
+            tr('来源：', 'Sources: ') + f.brief.changes.map((source) => source.id).join(', '),
+            record ? [
+              tr('本人已签收：', 'Owner attested: ') + record.reviewer + ' · r' + record.revision,
+              tr('执行 / 草稿：', 'Run / artifact: ') + record.run_id + ' / ' + record.artifact_id,
+              record.note,
+            ].join('\n') : tr('无本人签收；未替代任何现实验证。', 'No owner attestation. No real-world verification implied.'),
+          ].join('\n');
+        }),
       ];
       return [
         tr('第 ' + (index + 1) + ' 轮', 'Round ' + (index + 1)) + ' · ' + r.goal,
         tr('执行 ', 'Runs ') + r.attempts.used + ' / ' + r.attempts.limit,
         tr('人工分钟 ', 'Minutes ') + (c.actual_minutes ?? tr('未记录', 'Unknown')) + ' / ' + r.minutes,
+        ...contractLines,
         ...outcome('accepted', tr('验收', 'Accepted')),
         ...outcome('carry', tr('结转', 'Carry')),
         ...outcome('cancelled', tr('取消', 'Cancelled')),
@@ -2159,6 +2351,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         ),
         meter,
       );
+      if (active.contract) work.append(contractMeta(active));
       for (const task of tasks) {
         const link = button(task.brief.title, () => {
           selectedProject = own.id;
@@ -2179,7 +2372,9 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         work.append(info(tr('请等待运行结束或取消执行。', 'Wait for the active run or cancel it.')));
       work.append(row(settle));
     } else {
-      const available = own.tasks.filter((t) => !t.cancelled && !['done', 'in_progress'].includes(t.status));
+      const canGovern = view.governance != null && own.tasks.some((t) => canJoinRound(t, true));
+      const canPlan = own.tasks.some((t) => canJoinRound(t, false));
+      const awaitingReturn = own.tasks.some((t) => !t.cancelled && t.status === 'in_review' && governedRound(t.id));
       work.append(heading(prior?.closed.next || tr('为这轮选一个交付目标', 'Choose a delivery goal')));
       if (prior)
         work.append(
@@ -2190,9 +2385,14 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
               prior.closed.carry.length,
           ),
         );
-      if (available.length)
-        work.append(row(button(tr('规划回合', 'Plan round'), () => roundEditor(own), 'primary')));
-      else
+      if (canGovern || canPlan) {
+        work.append(row(
+          canGovern ? button(tr('规划受治理回合', 'Plan governed round'), () => roundEditor(own, true), 'primary') : null,
+          canPlan ? button(tr('规划回合', 'Plan round'), () => roundEditor(own)) : null,
+        ));
+        if (canGovern)
+          work.append(info(tr('受治理回合会冻结目标与来源、限制执行，并要求本人复核后签收。', 'A governed round freezes scope and sources, caps runs and requires your review before acceptance.')));
+      } else
         work.append(
           info(
             tr(
@@ -2209,6 +2409,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
             }),
           ),
         );
+      if (awaitingReturn)
+        work.append(info(tr('已结算回合的待审草稿不能补签。打开草稿，退回待执行后可加入新的治理回合。', 'A carried draft cannot be attested after closing. Open it and return it to backlog before starting a new governed round.')));
     }
     return box('pd-round-board', work, boxTree);
   }
@@ -2435,6 +2637,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         'run.failed': tr('等待接手', 'Needs attention'),
         'review.return': tr('退回修改', 'Draft returned'),
         'review.accept': tr('验收通过', 'Draft accepted'),
+        'round.govern': tr('批准冻结治理契约', 'Governed contract approved'),
+        'round.verify': tr('本人按契约签收草稿', 'Owner attested to the artifact'),
         'rsi.observe': tr('开启自动复盘', 'Automatic replays on'),
         'rsi.pause': tr('暂停自动复盘', 'Automatic replays paused'),
         'rsi.replay': tr('完成对照回放', 'Replay finished'),
@@ -2453,7 +2657,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
                 p.tasks.some(
                   (task) => task.id === event.target || task.runs.some((r) => r.id === event.target),
                 ) ||
-                p.proposals.some((t) => t.id === event.target),
+                p.proposals.some((t) => t.id === event.target) ||
+                (p.id === d.inbox.opc && d.rounds.some((r) => r.id === event.target)),
             )
             .slice(-12)
             .reverse()

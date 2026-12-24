@@ -1,5 +1,7 @@
 //! Private project work, separate from organization-wide tasks and search.
 //! Commands are applied to a disposable candidate, saved and only then published.
+mod governed;
+pub use governed::{Assessment, Attestation, Contract, FrozenTask};
 mod improvement;
 mod inbox;
 pub use inbox::{Capture, Inbox, InboxCommand, Intent, Pattern, Replay};
@@ -482,7 +484,7 @@ impl Desk {
     fn apply(&mut self, owner: &str, command: Command) -> Result<Uuid> {
         let action = command.action();
         let target = match command {
-            Command::Round { input } => self.round(input)?,
+            Command::Round { input } => self.round(owner, input)?,
             Command::Inbox { input } => self.intake(owner, input)?,
             Command::Prefer { personal } => {
                 self.preferred = personal;
@@ -515,6 +517,9 @@ impl Desk {
                 id
             }
             Command::Edit { task_id, brief } => {
+                if self.in_governed_round(task_id) {
+                    return Err(conflict("brief frozen; settle and approve a new contract"));
+                }
                 brief.validate()?;
                 let t = self.for_task_mut(task_id)?.task_mut(task_id)?;
                 t.editable()?;
@@ -526,7 +531,7 @@ impl Desk {
                 mode,
                 model,
             } => {
-                self.reserve_attempt(task_id)?;
+                self.reserve_attempt(task_id, mode)?;
                 let project = self.for_task_mut(task_id)?;
                 let version = project.current()?.clone();
                 project.task_mut(task_id)?.start(version, mode, model)?
@@ -552,7 +557,18 @@ impl Desk {
                 artifact_id,
                 feedback,
             } => {
-                let project = self.project_for_run(run_id)?.id;
+                let project = self.project_for_run(run_id)?;
+                if (feedback.change.is_some() || feedback.replay_after_acceptance)
+                    && project
+                        .tasks
+                        .iter()
+                        .any(|t| self.was_governed(t.id) && t.runs.iter().any(|r| r.id == run_id))
+                {
+                    return Err(conflict(
+                        "return the governed draft without changing its rules",
+                    ));
+                }
+                let project = project.id;
                 self.project_mut(project)?
                     .review(run_id, artifact_id, Some(feedback))?
             }
@@ -564,7 +580,15 @@ impl Desk {
                 if !confirmed {
                     return Err(invalid("explicit confirmation required"));
                 }
-                let project = self.project_for_run(run_id)?.id;
+                let project = self.project_for_run(run_id)?;
+                if project
+                    .tasks
+                    .iter()
+                    .any(|t| self.was_governed(t.id) && t.runs.iter().any(|r| r.id == run_id))
+                {
+                    return Err(conflict("governed delivery needs its contract review"));
+                }
+                let project = project.id;
                 self.project_mut(project)?
                     .review(run_id, artifact_id, None)?
             }
@@ -682,7 +706,7 @@ impl Desk {
                 }
             }
         }
-        self.validate_rounds(&mut ids)
+        self.validate_rounds(owner, &mut ids)
     }
 }
 

@@ -8,6 +8,8 @@ Designed so **teams of any size — from a 5-person startup to a 500-person orga
 
 ## Local assistant pilot
 
+[Try the governed OPC-001 round (V4 pilot)](docs/AGENT-NATIVE-V4-GOVERNED-ROUND.md): approve a frozen internal goal and its budget, compare every expected source with the actual draft, and record human acceptance separately from execution.
+
 [Run an OPC-001 operating round (V3.2)](docs/AGENT-NATIVE-V32.md). Choose up to five internal assignments, cap execution attempts, review evidence and carry unfinished work into the next round. Milestone status never grants authority.
 
 [Try the V3.1 local inbox and self-operation workflow](docs/AGENT-NATIVE-V31.md).

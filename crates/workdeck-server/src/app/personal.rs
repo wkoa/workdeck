@@ -32,6 +32,16 @@ const ACTIONS: &[(&str, &str, RiskTier)] = &[
         RiskTier::L1ReversibleDraft,
     ),
     (
+        "personal.round.govern",
+        "Approve a frozen internal target, offline executor, evidence and resource limit",
+        RiskTier::L2HumanConsent,
+    ),
+    (
+        "personal.round.verify",
+        "Attest a concrete internal artifact after comparing its frozen obligations",
+        RiskTier::L2HumanConsent,
+    ),
+    (
         "personal.round.close",
         "Confirm an internal review and freeze outcomes",
         RiskTier::L2HumanConsent,
@@ -263,7 +273,7 @@ impl ActionHandler for PrivateAction {
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
             return Ok(
-                json!({"desk":desk,"outcomes":outcomes,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
+                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),

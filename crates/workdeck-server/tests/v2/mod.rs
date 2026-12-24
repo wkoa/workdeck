@@ -613,3 +613,138 @@ async fn round_settlement_needs_fresh_consent_and_survives_restart() -> TestResu
     assert_eq!(r["closed"]["accepted"], json!([]));
     Ok(())
 }
+
+async fn consent_result(
+    s: &RunningServer,
+    c: &str,
+    key: Value,
+    allow: bool,
+) -> TestResult<RawHttpResponse> {
+    request(
+        s,
+        c,
+        "POST",
+        "/api/personal/confirm",
+        Some(json!({"requestId":key,"approved":allow})),
+    )
+    .await
+}
+async fn prompt_key(s: &RunningServer, c: &str, rev: u64, cmd: Value) -> TestResult<Value> {
+    let res = send(s, c, rev, cmd).await?;
+    assert_eq!(
+        res.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&res.body_bytes)
+    );
+    Ok(res.json()?["consent"]["requestId"].clone())
+}
+
+#[tokio::test]
+async fn governed_round_binds_session_consent_artifact_and_missing_work() -> TestResult {
+    let dir = TempDataDir::new("governed-contract")?;
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&s, true).await?;
+    let opc = ok(
+        &s,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"open_opc"}}),
+    )
+    .await?;
+    let brief = personal(&s, &c).await?["sample"]["en"].clone();
+    let plan = json!({"kind":"plan","project_id":opc,"brief":brief});
+    let task = ok(&s, &c, 2, plan.clone()).await?;
+    let extra = ok(&s, &c, 3, plan).await?;
+    let govern = json!({"kind":"round","input":{"type":"open_governed","goal":"Check the summary","tasks":[task,extra],"attempts":1,"minutes":20}});
+    let mut with_owner = govern.clone();
+    with_owner["input"]["owner"] = json!("someone-else");
+    assert_eq!(send(&s, &c, 4, with_owner).await?.status, 422);
+    let decline = prompt_key(&s, &c, 4, govern.clone()).await?;
+    assert_eq!(
+        consent_result(&s, &c, decline, false).await?.json()?["declined"],
+        true
+    );
+    let stale = prompt_key(&s, &c, 4, govern.clone()).await?;
+    ok(
+        &s,
+        &c,
+        4,
+        json!({"kind":"edit","task_id":task,"brief":brief}),
+    )
+    .await?;
+    assert_ne!(consent_result(&s, &c, stale, true).await?.status, 200);
+    assert!(personal(&s, &c).await?["desk"]["rounds"]
+        .as_array()
+        .ok_or("rounds")?
+        .is_empty());
+    let key = prompt_key(&s, &c, 5, govern).await?;
+    let approved = consent_result(&s, &c, key, true).await?;
+    assert_eq!(approved.status, 200);
+    let round = approved.json()?["target"].clone();
+    let round_key = round.as_str().ok_or("uuid")?;
+    let initial = personal(&s, &c).await?;
+    assert_eq!(initial["governance"][round_key][0]["ready"], false);
+    assert_eq!(
+        initial["governance"][round_key][0]["checks"]["obligations"]["C01"],
+        "missing"
+    );
+    let run = ok(
+        &s,
+        &c,
+        6,
+        json!({"kind":"start","task_id":task,"mode":"rules"}),
+    )
+    .await?;
+    let result = personal(&s, &c).await?;
+    assert_eq!(result["governance"][round_key][0]["ready"], true);
+    let artifact = result["governance"][round_key][0]["artifact_id"].clone();
+    let accept = json!({"kind":"accept","run_id":run,"artifact_id":artifact,"confirmed":true});
+    assert_eq!(send(&s, &c, 7, accept).await?.status, 409);
+    let verify = json!({"kind":"round","input":{"type":"verify","id":round,"run_id":run,"artifact_id":artifact,"note":"Pending sources listed separately."}});
+    let key = prompt_key(&s, &c, 7, verify.clone()).await?;
+    assert_eq!(
+        consent_result(&s, &c, key, false).await?.json()?["declined"],
+        true
+    );
+    assert_eq!(
+        personal(&s, &c).await?["desk"]["rounds"][0]["contract"]["attestations"],
+        json!([])
+    );
+    let key = prompt_key(&s, &c, 7, verify).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let close = json!({"kind":"round","input":{"type":"close","id":round,"actual_minutes":null,"lesson":"Second item not delivered","next":"Carry unresolved item"}});
+    let key = prompt_key(&s, &c, 8, close).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let final_view = personal(&s, &c).await?;
+    let r = &final_view["desk"]["rounds"][0];
+    assert_eq!(
+        r["contract"]["owner"],
+        r["contract"]["attestations"][0]["reviewer"]
+    );
+    assert_eq!(r["closed"]["accepted"], json!([task]));
+    assert_eq!(r["closed"]["carry"], json!([extra]));
+    assert_eq!(r["attempts"]["used"], 1);
+    assert!(r["closed"]["actual_minutes"].is_null());
+    assert_eq!(
+        final_view["governance"][round_key][1]["checks"]["obligations"]["C01"],
+        "missing"
+    );
+    drop(s);
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let recovered = personal(&s, &c).await?;
+    assert_eq!(recovered["desk"], final_view["desk"]);
+    assert_eq!(recovered["governance"], final_view["governance"]);
+    assert_eq!(
+        send(
+            &s,
+            &c,
+            9,
+            json!({"kind":"start","task_id":extra,"mode":"rules"})
+        )
+        .await?
+        .status,
+        409
+    );
+    Ok(())
+}

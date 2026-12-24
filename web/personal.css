@@ -701,3 +701,33 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
     padding: 0.45rem 0.5rem;
   }
 }
+
+/* Governance receipts remain readable with translated labels and long IDs. */
+.pd-contract-meta,
+.pd-contract-evidence {
+  display: grid;
+  gap: 0.52rem;
+  min-inline-size: 0;
+  padding: 1rem;
+  border: var(--pd-line);
+  border-inline-start: 0.2rem solid var(--accent);
+  border-radius: 0.65rem;
+  overflow-wrap: anywhere;
+}
+.pd-contract-meta > .pd-tag,
+.pd-contract-evidence > .pd-tag {
+  justify-self: start;
+}
+.pd-contract-meta p,
+.pd-contract-evidence p,
+.pd-contract-evidence h3 {
+  margin: 0;
+}
+.pd-obligation-list {
+  display: grid;
+  gap: 0.4rem;
+  padding-inline-start: 1.15rem;
+}
+.pd-obligation-list li > :not(:first-child) {
+  margin-inline-start: 0.5em;
+}

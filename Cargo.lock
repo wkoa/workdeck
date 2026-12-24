@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "agent-runtime-cli"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "agent-runtime-core",
  "async-trait",
@@ -16,7 +16,7 @@ dependencies = [
 [[package]]
 name = "agent-runtime-core"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "async-trait",
  "serde",
@@ -280,7 +280,7 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 [[package]]
 name = "cordon-core"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "async-trait",
  "base64",
@@ -299,7 +299,7 @@ dependencies = [
 [[package]]
 name = "cordon-mcp"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "cordon-core",
  "serde",
@@ -310,7 +310,7 @@ dependencies = [
 [[package]]
 name = "cordon-tauri-bridge"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "chrono",
  "cordon-core",
@@ -452,7 +452,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 [[package]]
 name = "ferry-lan"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "chrono",
  "ferry-proto",
@@ -468,7 +468,7 @@ dependencies = [
 [[package]]
 name = "ferry-proto"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "chrono",
  "hex",
@@ -1269,7 +1269,7 @@ checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 [[package]]
 name = "tallier-bom"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "chrono",
  "hex",
@@ -1284,7 +1284,7 @@ dependencies = [
 [[package]]
 name = "tallier-core"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "chrono",
  "hex",
@@ -1298,7 +1298,7 @@ dependencies = [
 [[package]]
 name = "telepane-input"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "telepane-proto",
  "thiserror",
@@ -1307,7 +1307,7 @@ dependencies = [
 [[package]]
 name = "telepane-proto"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "serde",
  "serde_json",
@@ -1317,7 +1317,7 @@ dependencies = [
 [[package]]
 name = "telepane-session"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -1608,7 +1608,7 @@ dependencies = [
 [[package]]
 name = "waybook-cordon"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "async-trait",
  "cordon-core",
@@ -1622,7 +1622,7 @@ dependencies = [
 [[package]]
 name = "waybook-eval"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "serde",
  "thiserror",
@@ -1633,7 +1633,7 @@ dependencies = [
 [[package]]
 name = "waybook-runtime"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1648,7 +1648,7 @@ dependencies = [
 [[package]]
 name = "waybook-spec"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "hex",
  "serde",
@@ -1659,7 +1659,7 @@ dependencies = [
 [[package]]
 name = "waybook-store"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "serde",
  "serde_json",
@@ -1671,7 +1671,7 @@ dependencies = [
 [[package]]
 name = "weir-manifest"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "base64",
  "chrono",
@@ -1690,7 +1690,7 @@ dependencies = [
 [[package]]
 name = "weir-policy"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "ipnet",
  "serde",
@@ -1897,7 +1897,7 @@ dependencies = [
 [[package]]
 name = "workgraph-schema"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=e060ab85d2daff79b0e69b892135d2bbc4175c6e#e060ab85d2daff79b0e69b892135d2bbc4175c6e"
+source = "git+https://github.com/wkoa/trestle.git?rev=e2fe2016eae9aac9904b03b50cd1180654204f56#e2fe2016eae9aac9904b03b50cd1180654204f56"
 dependencies = [
  "chrono",
  "serde",

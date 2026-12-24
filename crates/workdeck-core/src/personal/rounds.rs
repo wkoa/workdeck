@@ -11,6 +11,8 @@ pub struct Round {
     pub attempts: Allowance,
     pub minutes: u32,
     pub opened: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Contract>,
     pub closed: Option<Review>,
 }
 
@@ -34,6 +36,18 @@ pub enum RoundCommand {
         attempts: u32,
         minutes: u32,
     },
+    OpenGoverned {
+        goal: String,
+        tasks: Vec<Uuid>,
+        attempts: u32,
+        minutes: u32,
+    },
+    Verify {
+        id: Uuid,
+        run_id: Uuid,
+        artifact_id: Uuid,
+        note: String,
+    },
     Close {
         id: Uuid,
         actual_minutes: Option<u32>,
@@ -45,13 +59,15 @@ impl RoundCommand {
     pub(super) fn action(&self) -> &'static str {
         match self {
             Self::Open { .. } => "personal.round.open",
+            Self::OpenGoverned { .. } => "personal.round.govern",
+            Self::Verify { .. } => "personal.round.verify",
             Self::Close { .. } => "personal.round.close",
         }
     }
 }
 
 impl Desk {
-    fn business(&self) -> Option<&Project> {
+    pub(super) fn business(&self) -> Option<&Project> {
         let id = self.inbox.opc?;
         self.projects.iter().find(|p| p.id == id)
     }
@@ -120,7 +136,10 @@ impl Desk {
         .map_err(|_| invalid("invalid capability graph"))
     }
 
-    pub(super) fn reserve_attempt(&mut self, id: Uuid) -> Result<()> {
+    pub(super) fn reserve_attempt(&mut self, id: Uuid, mode: ExecutionMode) -> Result<()> {
+        if self.was_governed(id) && (!self.in_governed_round(id) || mode != ExecutionMode::Rules) {
+            return Err(conflict("governed task requires a scoped offline round"));
+        }
         let Some(round) = self.rounds.last().filter(|r| r.closed.is_none()) else {
             return Ok(());
         };
@@ -141,7 +160,7 @@ impl Desk {
             .map_err(|_| conflict("round attempt budget exhausted"))
     }
 
-    pub(super) fn round(&mut self, command: RoundCommand) -> Result<Uuid> {
+    pub(super) fn round(&mut self, owner: &str, command: RoundCommand) -> Result<Uuid> {
         let project = self.business().ok_or_else(absent)?;
         let get = |id: &Uuid| {
             project
@@ -154,8 +173,21 @@ impl Desk {
             .revision
             .checked_add(1)
             .ok_or_else(|| conflict("revision limit"))?;
+        let governed = matches!(command, RoundCommand::OpenGoverned { .. });
         match command {
+            RoundCommand::Verify {
+                id,
+                run_id,
+                artifact_id,
+                note,
+            } => self.verify_governed(owner, id, run_id, artifact_id, &note, revision),
             RoundCommand::Open {
+                goal,
+                tasks,
+                attempts,
+                minutes,
+            }
+            | RoundCommand::OpenGoverned {
                 goal,
                 tasks,
                 attempts,
@@ -168,8 +200,20 @@ impl Desk {
                 }
                 field(&goal, 160)?;
                 validate_limits(&tasks, attempts, minutes)?;
+                let mut frozen = Vec::new();
                 for task in &tasks {
                     let t = get(task)?;
+                    if governed {
+                        if t.status != TaskStatus::Backlog || t.cancelled {
+                            return Err(conflict("governed round requires a pending assignment"));
+                        }
+                        frozen.push(FrozenTask {
+                            task_id: *task,
+                            brief: t.brief.clone(),
+                        });
+                    } else if self.was_governed(*task) {
+                        return Err(conflict("assignment requires a governed round"));
+                    }
                     if t.cancelled || matches!(t.status, TaskStatus::Done | TaskStatus::InProgress)
                     {
                         return Err(conflict(
@@ -178,7 +222,7 @@ impl Desk {
                     }
                 }
                 let id = Uuid::new_v4();
-                self.rounds.push(Round {
+                let mut round = Round {
                     id,
                     goal: goal.trim().into(),
                     tasks,
@@ -189,7 +233,12 @@ impl Desk {
                     minutes,
                     opened: revision,
                     closed: None,
-                });
+                    contract: None,
+                };
+                if governed {
+                    round.contract = Some(Contract::new(&round, owner, frozen)?);
+                }
+                self.rounds.push(round);
                 Ok(id)
             }
             RoundCommand::Close {
@@ -236,9 +285,17 @@ impl Desk {
         }
     }
 
-    pub(super) fn validate_rounds(&self, ids: &mut BTreeSet<Uuid>) -> Result<()> {
+    pub(super) fn validate_rounds(&self, owner: &str, ids: &mut BTreeSet<Uuid>) -> Result<()> {
         if self.rounds.is_empty() {
-            return Ok(());
+            return if self
+                .events
+                .iter()
+                .any(|e| e.action.starts_with("personal.round."))
+            {
+                Err(invalid("missing operating round"))
+            } else {
+                Ok(())
+            };
         }
         if self.rounds.len() > 500 {
             return Err(invalid("too many rounds"));
@@ -262,7 +319,12 @@ impl Desk {
                 return Err(invalid("invalid round membership"));
             }
             let open = &self.events[r.opened as usize - 1];
-            if open.action != "personal.round.open" || open.target != r.id {
+            let start_action = if r.contract.is_some() {
+                "personal.round.govern"
+            } else {
+                "personal.round.open"
+            };
+            if open.action != start_action || open.target != r.id {
                 return Err(invalid("missing round start"));
             }
             last = if let Some(c) = &r.closed {
@@ -300,7 +362,10 @@ impl Desk {
                     cancelled.insert(e.target);
                 }
                 if let Some(task) = runs.get(&e.target) {
-                    if e.action == "personal.review.accept" {
+                    if matches!(
+                        e.action.as_str(),
+                        "personal.review.accept" | "personal.round.verify"
+                    ) {
                         accepted.insert(*task);
                     }
                     if matches!(
@@ -313,6 +378,9 @@ impl Desk {
                         used += 1;
                     }
                 }
+            }
+            if let Some(contract) = &r.contract {
+                self.validate_contract(owner, r, contract, last)?;
             }
             if r.attempts.used != used || used > r.attempts.limit {
                 return Err(invalid("round usage mismatch"));
@@ -327,7 +395,7 @@ impl Desk {
                 }
             }
         }
-        Ok(())
+        self.validate_governance_events()
     }
 }
 fn validate_limits(tasks: &[Uuid], attempts: u32, minutes: u32) -> Result<()> {
