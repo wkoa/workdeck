@@ -3019,8 +3019,374 @@ textarea {
   margin-block-start: 0.75rem;
 }
 
-#provision-dialog {
+#provision-dialog,
+#mail-compose-dialog {
   max-inline-size: min(680px, calc(100vw - 2rem));
+}
+
+/* =========================================================================
+   READ RECEIPTS (MESSENGER)
+   ========================================================================= */
+.read-receipt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+/* =========================================================================
+   VIEW 2: ENTERPRISE MAIL
+   ========================================================================= */
+.mail-layout {
+  display: grid;
+  grid-template-columns: 210px minmax(280px, 360px) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.mail-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.mail-search-box {
+  display: block;
+}
+
+.mail-folder-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.mail-message-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-block-size: 68vh;
+  overflow-y: auto;
+}
+
+.mail-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.mail-item:hover {
+  border-color: var(--accent);
+}
+
+.mail-item.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mail-item.is-unread .mail-item-subject {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.mail-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.mail-item-sender-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-inline-size: 0;
+}
+
+.mail-unread-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.mail-item-sender {
+  font-size: 0.81rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-item-subject {
+  font-size: 0.85rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-item-preview {
+  font-size: 0.77rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.mail-item-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.mail-star-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  font-size: 0.92rem;
+  line-height: 1;
+}
+
+.mail-star-btn:hover {
+  background: var(--bg-subtle);
+}
+
+.mail-star-btn.is-starred {
+  color: var(--l2-fg);
+}
+
+.mail-reader-card {
+  min-block-size: 460px;
+}
+
+.mail-reader-empty {
+  padding: 2.5rem 1rem;
+  text-align: center;
+}
+
+.mail-action-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-block: 0.55rem;
+  border-block: 1px solid var(--border-subtle);
+}
+
+.mail-bridge-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.mail-body-box {
+  white-space: pre-wrap;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  min-block-size: 140px;
+  overflow-wrap: anywhere;
+}
+
+/* =========================================================================
+   VIEW 4: SHARED TEAM DRIVE
+   ========================================================================= */
+.drive-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.drive-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.drive-folder-row .channel-btn {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.drive-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-block-end: 0.85rem;
+}
+
+.drive-table {
+  --label-1: "File";
+  --label-2: "Size";
+  --label-3: "Uploader";
+  --label-4: "SHA-256";
+  --label-5: "Move Folder";
+  --label-6: "Actions";
+}
+
+:root[data-lang="zh"] .drive-table {
+  --label-1: "文件";
+  --label-2: "大小";
+  --label-3: "上传者";
+  --label-4: "SHA-256";
+  --label-5: "移动目录";
+  --label-6: "操作";
+}
+
+.drive-file-highlight {
+  background: var(--accent-soft);
+}
+
+.drive-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  white-space: normal;
+  min-inline-size: 180px;
+}
+
+/* =========================================================================
+   VIEW 10: SERVERS, DOMAINS & MAIL INFRASTRUCTURE OPS
+   ========================================================================= */
+.infra-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+  margin-block-end: 1rem;
+}
+
+.infra-admin-grid[hidden] {
+  display: none;
+}
+
+.infra-section-card {
+  margin-block-end: 1rem;
+}
+
+.infra-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.infra-domain-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.infra-domain-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.infra-dns-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.infra-rec-list {
+  margin: 0;
+  padding-inline-start: 1.15rem;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.dns-table {
+  --label-1: "Type";
+  --label-2: "Name";
+  --label-3: "Value";
+  --label-4: "TTL";
+  --label-5: "Agent Managed";
+}
+
+:root[data-lang="zh"] .dns-table {
+  --label-1: "记录类型";
+  --label-2: "主机记录";
+  --label-3: "记录值";
+  --label-4: "TTL";
+  --label-5: "Agent 托管";
+}
+
+.dns-value-cell {
+  max-inline-size: 420px;
+  white-space: normal;
+  word-break: break-all;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.infra-sop-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.infra-servers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 0.85rem;
+  margin-block-start: 0.75rem;
+}
+
+.infra-server-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.infra-server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  padding-block-start: 0.45rem;
+  border-block-start: 1px solid var(--border-subtle);
 }
 
 /* =========================================================================
@@ -3237,6 +3603,14 @@ dialog::backdrop {
    RESPONSIVE BREAKPOINTS (Desktop >= 960px, Mobile/Tablet Drawer < 960px)
    ========================================================================= */
 @media (max-width: 1180px) {
+  .mail-layout {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+
+  .mail-reader-card {
+    grid-column: 1 / -1;
+  }
+
   .kanban-board {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -3310,7 +3684,9 @@ dialog::backdrop {
   }
 
   .messenger-layout,
+  .mail-layout,
   .docs-layout,
+  .drive-layout,
   .docs-secondary-grid,
   .approvals-grid,
   .calendar-grid,
@@ -3318,6 +3694,7 @@ dialog::backdrop {
   .panels-bottom-grid,
   .copilot-top-grid,
   .sops-grid,
+  .infra-admin-grid,
   .directory-grid,
   .enterprise-grid,
   .meeting-room-body {
@@ -3372,6 +3749,9 @@ dialog::backdrop {
   .secret-reveal-box,
   .webhook-item-card,
   .recovery-code-pill,
+  .mail-item,
+  .infra-domain-card,
+  .infra-server-card,
   dialog,
   .toast-item {
     border: 1px solid CanvasText;

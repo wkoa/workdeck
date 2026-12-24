@@ -19,12 +19,15 @@ const TPVF_MAX_DIMENSION_PX = 7680;
 
 const VALID_VIEWS = [
   'messenger',
+  'mail',
   'docs',
+  'drive',
   'tasks',
   'approvals',
   'calendar',
   'panels',
   'copilot',
+  'infra',
   'directory',
 ];
 
@@ -47,18 +50,21 @@ const I18N = {
     skipToMain: 'Skip to main workspace',
     brandTagline: 'Agent-Native Office Suite',
     'nav.messenger': 'Messenger',
+    'nav.mail': 'Enterprise Mail',
     'nav.docs': 'Docs & Wiki',
+    'nav.drive': 'Team Drive',
     'nav.tasks': 'Tasks & Kanban',
     'nav.approvals': 'Approvals',
     'nav.calendar': 'Calendar & Meetings',
     'nav.panels': 'Panels & Casting',
     'nav.copilot': 'Copilot, SOPs & Audit',
+    'nav.infra': 'Servers & Domains',
     'nav.directory': 'Directory & Admin',
     'kpi.panelsOnline': 'Panels Online',
     'kpi.pendingApprovals': 'Pending Approvals',
     'kpi.sopGates': 'SOP Gates',
     'kpi.auditChain': 'Audit Chain',
-    'topbar.searchPlaceholder': 'Search messages, docs, tasks, meetings, panels...',
+    'topbar.searchPlaceholder': 'Search messages, mail, docs, drive, tasks, meetings, panels...',
     'topbar.switchPersona': 'Switch demo persona',
     'topbar.signOut': 'Sign Out',
     'topbar.signIn': 'Sign In',
@@ -501,23 +507,181 @@ const I18N = {
     'consent.footnote': 'Signing keys never leave the Rust server. Pressing Esc dismisses this dialog without approving.',
     'consent.rejectBtn': 'Reject / Cancel',
     'consent.approveBtn': 'Approve & Sign Ed25519 Ticket',
+    'auth.tabReset': 'Forgot Password',
+    'auth.emailVerifyCode': '6-Digit Email Verification Code',
+    'auth.sendVerifyCodeBtn': 'Send Verification Code',
+    'auth.requestResetBtn': 'Request Reset Code',
+    'auth.resetCode': '6-Digit Reset Code',
+    'auth.newPassword': 'New Password (min 8 chars)',
+    'auth.resetPasswordBtn': 'Reset Password',
+    'account.changePasswordTitle': 'Change Password',
+    'account.currentPassword': 'Current Password',
+    'account.newPassword': 'New Password (min 8 chars)',
+    'account.changePasswordBtn': 'Update Password',
+    'calendar.sendInvites': 'Send .ics Email Invites',
+    'calendar.downloadIcs': 'Download .ics',
+    'copilot.chipAuditDns': 'Audit example.com DNS',
+    'copilot.chipFixDns': 'Auto-Fix example.com Mail DNS (L2)',
+    'mail.title': 'Enterprise Mail',
+    'mail.subtitle': 'Internal & SMTP enterprise webmail with drafts, attachments, calendar .ics invites, Mail-to-Task, and Channel forwarding.',
+    'mail.composeBtn': '+ Compose',
+    'mail.searchLabel': 'Search mailbox',
+    'mail.searchPlaceholder': 'Search subject, sender, body...',
+    'mail.folderInbox': 'Inbox',
+    'mail.folderSent': 'Sent',
+    'mail.folderDrafts': 'Drafts',
+    'mail.folderStarred': 'Starred',
+    'mail.folderArchive': 'Archive',
+    'mail.folderTrash': 'Trash',
+    'mail.selectMessage': 'Select an email to read, reply, convert into a Kanban task, or forward into a team channel.',
+    'mail.emptyFolder': 'No emails in this folder.',
+    'mail.icsBadge': 'Calendar .ics',
+    'mail.headerFrom': 'From',
+    'mail.headerTo': 'To',
+    'mail.headerCc': 'Cc',
+    'mail.headerDate': 'Date',
+    'mail.headerStatus': 'Delivery',
+    'mail.replyBtn': 'Reply',
+    'mail.editDraftBtn': 'Edit Draft',
+    'mail.starBtn': 'Star',
+    'mail.unstarBtn': 'Unstar',
+    'mail.markUnreadBtn': 'Mark Unread',
+    'mail.markReadBtn': 'Mark Read',
+    'mail.archiveBtn': 'Archive',
+    'mail.toTaskBtn': '✅ Convert to Kanban Task',
+    'mail.forwardChannelLabel': 'Target channel',
+    'mail.forwardChannelBtn': '💬 Forward to Channel',
+    'mail.icsAttachmentTitle': 'Calendar Invitation (.ics)',
+    'mail.attachmentsTitle': 'Attachments',
+    'mail.composeBadge': 'Enterprise Mail',
+    'mail.composeTitle': 'Compose Email',
+    'mail.composeSubtitle': 'Deliver instantaneously to workspace colleagues or relay externally via configured SMTP/Mox transport.',
+    'mail.composeTo': 'To (comma-separated emails)',
+    'mail.composeCc': 'Cc (optional)',
+    'mail.composeBcc': 'Bcc (optional)',
+    'mail.composeSubject': 'Subject',
+    'mail.subjectPlaceholder': 'Q2 Release & Domain DNS Readiness',
+    'mail.composeBody': 'Message',
+    'mail.bodyPlaceholder': 'Write your message...',
+    'mail.saveDraftBtn': 'Save Draft',
+    'mail.sendMailBtn': 'Send Mail',
+    'drive.title': 'Team Drive',
+    'drive.subtitle': 'Company, department, and personal file folders backed by streaming 64 MiB SHA-256 content-addressed storage.',
+    'drive.uploadBtn': 'Upload to Drive',
+    'drive.folders': 'Folders',
+    'drive.newFolderBtn': '+ New Folder',
+    'drive.folderName': 'Folder Name',
+    'drive.folderScope': 'Scope',
+    'drive.scopeCompany': 'Company',
+    'drive.scopeDepartment': 'Department',
+    'drive.scopePersonal': 'Personal',
+    'drive.allFiles': 'All Drive Files',
+    'drive.searchLabel': 'Filter Drive files',
+    'drive.searchPlaceholder': 'Filter by filename or description...',
+    'drive.uploadDescLabel': 'Upload note',
+    'drive.uploadDescPlaceholder': 'Optional description for next file upload...',
+    'drive.tableCaption': 'Shared Team Drive files',
+    'drive.colFile': 'File',
+    'drive.colSize': 'Size',
+    'drive.colUploader': 'Uploader',
+    'drive.colSha': 'SHA-256',
+    'drive.colFolder': 'Move Folder',
+    'drive.colActions': 'Actions',
+    'drive.emptyFiles': 'No files in this Drive folder yet. Upload a file above.',
+    'drive.downloadBtn': 'Download',
+    'infra.title': 'Servers & Domains Ops',
+    'infra.subtitle': 'Configure enterprise mail servers, self-registration policies, managed domains with pure-Rust DNS/DKIM auditing, managed servers, and Cordon L0–L3 autonomous infra SOPs.',
+    'infra.operatorNote': 'Operator read/probe mode: DNS audits, server health probes, and Waybook SOP triggers are enabled. Mail server, registration policy, and mutation settings require Admin or Owner role.',
+    'infra.mailHeading': 'Enterprise Mail Server (SMTP / IMAP / Mox)',
+    'infra.mailDesc': 'Configure outbound SMTP relay or co-managed Mox mail transport with live connectivity verification.',
+    'infra.mailMode': 'Transport Mode',
+    'infra.mailModeInternal': 'Internal Only',
+    'infra.mailModeSmtp': 'External SMTP Relay',
+    'infra.mailModeMox': 'Managed Mox Server',
+    'infra.primaryDomain': 'Primary Domain',
+    'infra.fromAddress': 'From Address',
+    'infra.fromName': 'From Display Name',
+    'infra.smtpHost': 'SMTP Host',
+    'infra.smtpPort': 'SMTP Port',
+    'infra.smtpTls': 'SMTP TLS',
+    'infra.smtpUser': 'SMTP Username',
+    'infra.smtpPassword': 'SMTP Password (Write-Only)',
+    'infra.smtpPassPlaceholder': 'Leave blank to keep stored secret',
+    'infra.clearSmtpPass': 'Clear stored SMTP password on save',
+    'infra.imapHost': 'IMAP Host (Optional)',
+    'infra.imapPort': 'IMAP Port',
+    'infra.imapTls': 'IMAP TLS',
+    'infra.testRecipient': 'Test Recipient Email (Optional)',
+    'infra.testSmtpBtn': 'Test SMTP Connection',
+    'infra.saveMailBtn': 'Save Mail Server',
+    'infra.regHeading': 'Account Registration Policy',
+    'infra.regDesc': 'Control whether new teammates join strictly by invite code, corporate email domain allowlist, or open self-registration.',
+    'infra.regMode': 'Registration Mode',
+    'infra.regInviteOnly': 'Invite Only (Strictest)',
+    'infra.regDomainAllowlist': 'Domain Allowlist',
+    'infra.regOpen': 'Open Registration',
+    'infra.allowedDomains': 'Allowed Email Domains (CSV)',
+    'infra.allowedDomainsHint': 'Used when mode is Domain Allowlist (comma-separated lowercase domains).',
+    'infra.requireEmailVerify': 'Require 6-digit email verification code for self-registration',
+    'infra.defaultRole': 'Default Role for Self-Registered Users',
+    'infra.saveRegBtn': 'Save Registration Policy',
+    'infra.domainsHeading': 'Managed Domains & Autonomous DNS / DKIM Agent',
+    'infra.domainsDesc': 'Audit Web, MX, SPF, DKIM, and DMARC health (L0), reconcile DNS records or rotate DKIM behind Ed25519 approval (L2), and verify L3 zone-delete hard-deny.',
+    'infra.domName': 'Domain',
+    'infra.domIp': 'Primary Host IP',
+    'infra.domProvider': 'DNS Provider',
+    'infra.domZoneId': 'Zone ID (Optional)',
+    'infra.domApiEndpoint': 'API Endpoint (Optional)',
+    'infra.domApiToken': 'API Token (Write-Only)',
+    'infra.tokenPlaceholder': 'Leave blank to keep existing',
+    'infra.domMailEnabled': 'Mail Enabled (MX/SPF/DKIM/DMARC)',
+    'infra.domAutoTls': 'Auto-TLS (ACME)',
+    'infra.saveDomainBtn': 'Add / Update Domain',
+    'infra.auditDnsBtn': '🔍 Audit DNS (L0)',
+    'infra.autoFixDnsBtn': '🤖 Agent Auto-Fix DNS (L2)',
+    'infra.rotateDkimBtn': '🔑 Rotate DKIM (L2)',
+    'infra.testL3ZoneBtn': '🚫 Test L3 Zone Delete Guard',
+    'infra.sopsHeading': 'Autonomous Waybook Infra SOP Triggers',
+    'infra.sopsDesc': 'Launch auditable multi-step infrastructure procedures paused at explicit human_gate approvals.',
+    'infra.sopTargetDomain': 'Target Domain',
+    'infra.runSetupSopBtn': 'Run infra-domain-mail-setup SOP',
+    'infra.runDkimSopBtn': 'Run infra-mail-dkim-rotation SOP',
+    'infra.openSopGatesBtn': 'Review Suspended Human Gate',
+    'infra.serversHeading': 'Managed Servers & Service Operations',
+    'infra.serversDesc': 'Monitor web proxy, mail, TURN relay, and database hosts with live health probes and L2-gated service restarts.',
+    'infra.srvName': 'Server Name',
+    'infra.srvRole': 'Role',
+    'infra.srvHost': 'Host / IP',
+    'infra.srvPort': 'Port',
+    'infra.srvHealthUrl': 'Health URL (Optional)',
+    'infra.srvHookUrl': 'Agent Hook URL (Optional)',
+    'infra.srvHookSecret': 'Hook Secret (Write-Only)',
+    'infra.srvNotes': 'Notes',
+    'infra.srvTls': 'TLS Enabled',
+    'infra.saveServerBtn': 'Add / Update Server',
+    'infra.probeBtn': '⚡ Live Probe',
+    'infra.restartServiceBtn': '🔄 Agent Restart Service (L2)',
+    'infra.editBtn': 'Edit',
   },
   zh: {
     skipToMain: '跳转到主工作区',
     brandTagline: 'Agent-Native 协同办公套件',
     'nav.messenger': '消息',
+    'nav.mail': '企业邮箱',
     'nav.docs': '文档与知识库',
+    'nav.drive': '团队云盘',
     'nav.tasks': '任务看板',
     'nav.approvals': '审批中心',
     'nav.calendar': '日历与会议',
     'nav.panels': '会议大屏与投屏',
     'nav.copilot': 'AI 助手与 SOP',
+    'nav.infra': '服务器与域名运维',
     'nav.directory': '通讯录与管理',
     'kpi.panelsOnline': '在线会议屏',
     'kpi.pendingApprovals': '待处理审批',
     'kpi.sopGates': 'SOP 人工门控',
     'kpi.auditChain': '审计哈希链',
-    'topbar.searchPlaceholder': '全局搜索消息、文档、任务、会议、成员与大屏...',
+    'topbar.searchPlaceholder': '全局搜索消息、邮件、文档、云盘、任务、会议与大屏...',
     'topbar.switchPersona': '切换演示身份',
     'topbar.signOut': '退出登录',
     'topbar.signIn': '登录',
@@ -960,6 +1124,161 @@ const I18N = {
     'consent.footnote': '签名私钥永不离开 Rust 服务端。按 Esc 键将直接关闭窗口且不批准该请求。',
     'consent.rejectBtn': '拒绝 / 取消',
     'consent.approveBtn': '批准并签发 Ed25519 票据',
+    'auth.tabReset': '忘记密码',
+    'auth.emailVerifyCode': '6 位邮箱验证码',
+    'auth.sendVerifyCodeBtn': '发送验证码',
+    'auth.requestResetBtn': '发送重置码',
+    'auth.resetCode': '6 位密码重置码',
+    'auth.newPassword': '新密码（至少 8 位）',
+    'auth.resetPasswordBtn': '重置密码',
+    'account.changePasswordTitle': '修改登录密码',
+    'account.currentPassword': '当前密码',
+    'account.newPassword': '新密码（至少 8 位）',
+    'account.changePasswordBtn': '更新密码',
+    'calendar.sendInvites': '发送 .ics 日历邮件邀请',
+    'calendar.downloadIcs': '下载 .ics',
+    'copilot.chipAuditDns': '检查 example.com 域名 DNS',
+    'copilot.chipFixDns': '自动修复 example.com 邮件域名解析',
+    'mail.title': '企业邮箱',
+    'mail.subtitle': '支持内部直投、SMTP 外发与托管 Mox 的企业级 Webmail，内置草稿、附件、.ics 日历邀请、邮件转任务与转发到频道。',
+    'mail.composeBtn': '+ 写邮件',
+    'mail.searchLabel': '搜索邮箱',
+    'mail.searchPlaceholder': '搜索主题、发件人或正文...',
+    'mail.folderInbox': '收件箱',
+    'mail.folderSent': '已发送',
+    'mail.folderDrafts': '草稿箱',
+    'mail.folderStarred': '星标邮件',
+    'mail.folderArchive': '归档',
+    'mail.folderTrash': '废纸篓',
+    'mail.selectMessage': '选择一封邮件进行阅读、回复、一键转为看板任务或转发至团队频道。',
+    'mail.emptyFolder': '当前文件夹暂无邮件。',
+    'mail.icsBadge': '日历 .ics',
+    'mail.headerFrom': '发件人',
+    'mail.headerTo': '收件人',
+    'mail.headerCc': '抄送',
+    'mail.headerDate': '时间',
+    'mail.headerStatus': '投递状态',
+    'mail.replyBtn': '回复',
+    'mail.editDraftBtn': '继续编辑草稿',
+    'mail.starBtn': '标星',
+    'mail.unstarBtn': '取消星标',
+    'mail.markUnreadBtn': '标为未读',
+    'mail.markReadBtn': '标为已读',
+    'mail.archiveBtn': '归档',
+    'mail.toTaskBtn': '✅ 转为看板任务',
+    'mail.forwardChannelLabel': '目标频道',
+    'mail.forwardChannelBtn': '💬 转发到频道',
+    'mail.icsAttachmentTitle': '日历邀请附件 (.ics)',
+    'mail.attachmentsTitle': '邮件附件',
+    'mail.composeBadge': '企业邮箱',
+    'mail.composeTitle': '撰写邮件',
+    'mail.composeSubtitle': '同组织成员实时站内投递，外部邮箱将自动通过已配置的 SMTP / Mox 中继发出。',
+    'mail.composeTo': '收件人（多个邮箱请用英文逗号分隔）',
+    'mail.composeCc': '抄送 Cc（可选）',
+    'mail.composeBcc': '密送 Bcc（可选）',
+    'mail.composeSubject': '邮件主题',
+    'mail.subjectPlaceholder': 'Q2 版本发布与域名 DNS 健康巡检',
+    'mail.composeBody': '邮件正文',
+    'mail.bodyPlaceholder': '请输入邮件内容...',
+    'mail.saveDraftBtn': '存草稿',
+    'mail.sendMailBtn': '发送邮件',
+    'drive.title': '团队云盘',
+    'drive.subtitle': '支持公司、部门与个人三级目录权限，底层基于 64 MiB 流式 SHA-256 内容寻址存储。',
+    'drive.uploadBtn': '上传到云盘',
+    'drive.folders': '云盘目录',
+    'drive.newFolderBtn': '+ 新建文件夹',
+    'drive.folderName': '文件夹名称',
+    'drive.folderScope': '可见范围',
+    'drive.scopeCompany': '公司共享',
+    'drive.scopeDepartment': '部门共享',
+    'drive.scopePersonal': '个人私密',
+    'drive.allFiles': '全部云盘文件',
+    'drive.searchLabel': '筛选云盘文件',
+    'drive.searchPlaceholder': '按文件名或备注筛选...',
+    'drive.uploadDescLabel': '上传文件说明',
+    'drive.uploadDescPlaceholder': '为下次上传的文件添加可选说明...',
+    'drive.tableCaption': '团队云盘文件列表',
+    'drive.colFile': '文件',
+    'drive.colSize': '大小',
+    'drive.colUploader': '上传者',
+    'drive.colSha': 'SHA-256',
+    'drive.colFolder': '移动目录',
+    'drive.colActions': '操作',
+    'drive.emptyFiles': '当前目录下暂无文件，请点击上方按钮上传。',
+    'drive.downloadBtn': '下载',
+    'infra.title': '服务器与域名运维',
+    'infra.subtitle': '内置企业邮件服务器配置、账号注册策略、纯 Rust 域名 DNS/DKIM 健康审计、主机节点巡检与 Cordon L0–L3 Agent 自动运维 SOP。',
+    'infra.operatorNote': '当前为运维人员（Operator）视图：可执行 DNS 审计、服务器探针与 Waybook SOP；邮件服务器、注册策略及增删配置需管理员或所有者权限。',
+    'infra.mailHeading': '企业邮件服务器（SMTP / IMAP / Mox）',
+    'infra.mailDesc': '配置外部 SMTP 中继或自托管 Mox 邮件服务，并实时测试握手连通性与发信统计。',
+    'infra.mailMode': '传输模式',
+    'infra.mailModeInternal': '仅站内邮件',
+    'infra.mailModeSmtp': '外部 SMTP 中继',
+    'infra.mailModeMox': '托管 Mox 邮件服务器',
+    'infra.primaryDomain': '主邮件域名',
+    'infra.fromAddress': '默认发件地址',
+    'infra.fromName': '默认发件人名称',
+    'infra.smtpHost': 'SMTP 主机',
+    'infra.smtpPort': 'SMTP 端口',
+    'infra.smtpTls': 'SMTP 加密模式',
+    'infra.smtpUser': 'SMTP 用户名',
+    'infra.smtpPassword': 'SMTP 密码（只写）',
+    'infra.smtpPassPlaceholder': '留空保持已存密钥不变',
+    'infra.clearSmtpPass': '保存时清除已存储的 SMTP 密码',
+    'infra.imapHost': 'IMAP 主机（可选）',
+    'infra.imapPort': 'IMAP 端口',
+    'infra.imapTls': '启用 IMAP TLS',
+    'infra.testRecipient': '测试收件人邮箱（可选）',
+    'infra.testSmtpBtn': '测试 SMTP 连通性',
+    'infra.saveMailBtn': '保存邮件服务器配置',
+    'infra.regHeading': '账号注册策略',
+    'infra.regDesc': '控制新成员通过邀请码、企业邮箱域名白名单或开放自助注册加入工作区。',
+    'infra.regMode': '注册模式',
+    'infra.regInviteOnly': '仅邀请码（最严格）',
+    'infra.regDomainAllowlist': '企业域名白名单',
+    'infra.regOpen': '开放自助注册',
+    'infra.allowedDomains': '允许的企业邮箱域名（逗号分隔）',
+    'infra.allowedDomainsHint': '在“企业域名白名单”模式下生效（小写域名，英文逗号分隔）。',
+    'infra.requireEmailVerify': '自助注册时要求 6 位邮箱验证码校验',
+    'infra.defaultRole': '自助注册用户的默认 RBAC 角色',
+    'infra.saveRegBtn': '保存注册策略',
+    'infra.domainsHeading': '托管域名与自主 DNS / DKIM 运维 Agent',
+    'infra.domainsDesc': '支持 Web/MX/SPF/DKIM/DMARC 只读体检（L0）、Ed25519 人工签批后自动修复 DNS 或轮换 DKIM（L2），以及 L3 删区硬拒绝护栏验证。',
+    'infra.domName': '域名',
+    'infra.domIp': '主服务器 IP',
+    'infra.domProvider': 'DNS 服务商',
+    'infra.domZoneId': 'Zone ID（可选）',
+    'infra.domApiEndpoint': 'API 地址（可选）',
+    'infra.domApiToken': 'API Token（只写）',
+    'infra.tokenPlaceholder': '留空保持已存密钥不变',
+    'infra.domMailEnabled': '启用企业邮箱解析（MX/SPF/DKIM/DMARC）',
+    'infra.domAutoTls': '启用自动 TLS（ACME）',
+    'infra.saveDomainBtn': '添加 / 更新域名',
+    'infra.auditDnsBtn': '🔍 体检 DNS (L0)',
+    'infra.autoFixDnsBtn': '🤖 Agent 自动修复 DNS (L2)',
+    'infra.rotateDkimBtn': '🔑 轮换 DKIM 密钥 (L2)',
+    'infra.testL3ZoneBtn': '🚫 测试 L3 删区硬拒绝',
+    'infra.sopsHeading': 'Waybook 基础设施自动运维 SOP',
+    'infra.sopsDesc': '一键触发多步骤基础设施标准作业程序，在关键变更节点挂起等待人工审批。',
+    'infra.sopTargetDomain': '目标域名',
+    'infra.runSetupSopBtn': '运行 infra-domain-mail-setup SOP',
+    'infra.runDkimSopBtn': '运行 infra-mail-dkim-rotation SOP',
+    'infra.openSopGatesBtn': '前往审批挂起的 SOP 门控',
+    'infra.serversHeading': '托管服务器与服务运维',
+    'infra.serversDesc': '管理反向代理、邮件服务器、TURN 中继与数据库节点，支持实时探活与 L2 签批重启服务。',
+    'infra.srvName': '服务器名称',
+    'infra.srvRole': '节点角色',
+    'infra.srvHost': '主机 / IP',
+    'infra.srvPort': '端口',
+    'infra.srvHealthUrl': '健康检查 URL（可选）',
+    'infra.srvHookUrl': 'Agent 运维 Hook URL（可选）',
+    'infra.srvHookSecret': 'Hook 密钥（只写）',
+    'infra.srvNotes': '运维备注',
+    'infra.srvTls': '启用 TLS',
+    'infra.saveServerBtn': '添加 / 更新服务器',
+    'infra.probeBtn': '⚡ 实时探活',
+    'infra.restartServiceBtn': '🔄 Agent 重启服务 (L2)',
+    'infra.editBtn': '编辑',
   },
 };
 
@@ -1224,8 +1543,41 @@ const state = {
     demo_users: [],
     oidc_enabled: false,
     oidc_display_name: 'Enterprise SSO',
+    registration_mode: 'invite_only',
+    allowed_domains: [],
+    require_email_verification: true,
   },
   summary: null,
+
+  // Enterprise Mail
+  mailFolder: 'inbox', // inbox | sent | drafts | starred | archive | trash
+  mailQuery: '',
+  mailMessages: [],
+  mailUnreadCount: 0,
+  selectedMailId: null,
+  mailComposeAttachments: [],
+  mailComposeThreadId: null,
+  mailComposeDraftId: null,
+  mailSearchDebounceTimer: null,
+
+  // Shared Team Drive
+  driveFolders: [],
+  driveFiles: [],
+  selectedDriveFolderId: '', // '' means all folders
+  driveQuery: '',
+  highlightedDriveFileId: null,
+
+  // In-App Infra Ops (Mail Server, Registration Policy, Managed Domains, Managed Servers)
+  infraMailServer: null,
+  infraRegistration: null,
+  infraDomains: [],
+  infraServers: [],
+  editingDomainId: null,
+  editingServerId: null,
+  infraLastSuspendedRunId: null,
+
+  // Messenger read receipts tracking
+  markingReadIds: new Set(),
 
   // Directory, Org & Enterprise Ops
   departments: [],
@@ -1395,7 +1747,9 @@ function applyI18n() {
 
   renderHeaderAndRail();
   renderMessengerView();
+  renderMailView();
   renderDocsView();
+  renderDriveView();
   renderTasksView();
   renderApprovalsView();
   renderCalendarView();
@@ -1403,8 +1757,10 @@ function applyI18n() {
   renderCopilotView();
   renderSopsView();
   renderAuditTable();
+  renderInfraView(false);
   renderDirectoryView();
   renderAuthOidcButton();
+  renderAuthRegisterPolicyUI();
   renderTotpDialog();
 }
 
@@ -1466,6 +1822,44 @@ async function apiRequest(path, options = {}) {
     throw err;
   }
   return data;
+}
+
+async function streamUploadFile(file) {
+  if (!file) throw new Error('No file selected.');
+  if (file.size > MAX_STREAM_UPLOAD_BYTES) {
+    throw new Error(t('messenger.uploadTooLarge'));
+  }
+  const resp = await fetch(`${window.location.origin}/api/files/stream`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      'X-Workdeck-Filename': encodeURIComponent(file.name),
+      'Content-Type': file.type || 'application/octet-stream',
+    },
+    body: file,
+  });
+  const rawText = await resp.text();
+  let res = null;
+  if (rawText) {
+    try {
+      res = JSON.parse(rawText);
+    } catch {
+      res = { raw: rawText };
+    }
+  }
+  if (!resp.ok) {
+    if (resp.status === 401) {
+      state.auth.authenticated = false;
+      disconnectWorkspaceWebSocket(true);
+      openAuthDialog();
+    }
+    const msg =
+      (res && (res.error || res.message || res.detail)) ||
+      `HTTP ${resp.status} ${resp.statusText}`;
+    throw new Error(msg);
+  }
+  return res && res.file ? res.file : null;
 }
 
 function extractList(data, keys) {
@@ -2073,6 +2467,9 @@ function maybeSendDesktopNotification(title, body, tag, onActivate = null) {
 
 function switchView(viewId, updateHash = true) {
   if (!VALID_VIEWS.includes(viewId)) return;
+  if (viewId === 'infra' && state.auth.authenticated && !isOperatorOrAdmin()) {
+    viewId = 'messenger';
+  }
   state.activeView = viewId;
 
   for (const id of VALID_VIEWS) {
@@ -2089,6 +2486,14 @@ function switchView(viewId, updateHash = true) {
 
   if (viewId === 'panels') {
     redrawPanelCanvas();
+  } else if (viewId === 'messenger') {
+    markNewestChannelMessageRead();
+  } else if (viewId === 'mail' && state.auth.authenticated) {
+    loadMail();
+  } else if (viewId === 'drive' && state.auth.authenticated) {
+    loadDrive();
+  } else if (viewId === 'infra' && state.auth.authenticated && isOperatorOrAdmin()) {
+    loadInfraData();
   }
 }
 
@@ -2219,7 +2624,20 @@ function renderHeaderAndRail() {
   }
 
   byId('nav-badge-messenger').textContent = String(state.messages.length);
+
+  const mailUnreadBadge = byId('badge-mail-unread');
+  if (mailUnreadBadge) {
+    mailUnreadBadge.textContent = String(state.mailUnreadCount);
+    mailUnreadBadge.classList.toggle('has-alert', state.mailUnreadCount > 0);
+  }
+
   byId('nav-badge-docs').textContent = String(state.docs.length);
+
+  const driveBadge = byId('nav-badge-drive');
+  if (driveBadge) {
+    driveBadge.textContent = String(state.driveFiles.length);
+  }
+
   byId('nav-badge-tasks').textContent = String(state.tasks.filter((tk) => tk.status !== 'done').length);
 
   const approvalsBadge = byId('nav-badge-approvals');
@@ -2232,6 +2650,19 @@ function renderHeaderAndRail() {
   const copilotBadge = byId('nav-badge-copilot');
   copilotBadge.textContent = String(state.sopPending.length || state.sops.length);
   copilotBadge.classList.toggle('has-alert', state.sopPending.length > 0);
+
+  const navInfraBtn = byId('nav-item-infra');
+  if (navInfraBtn) {
+    const canSeeInfra = Boolean(u && isOperatorOrAdmin());
+    navInfraBtn.hidden = !canSeeInfra;
+    if (!canSeeInfra && state.activeView === 'infra') {
+      switchView('messenger', false);
+    }
+  }
+  const infraBadge = byId('nav-badge-infra');
+  if (infraBadge) {
+    infraBadge.textContent = String(state.infraDomains.length + state.infraServers.length);
+  }
 
   byId('nav-badge-directory').textContent = String(state.members.length);
 
@@ -2273,20 +2704,74 @@ function resetAuthLoginTotpField() {
   if (input) input.value = '';
 }
 
+function renderAuthRegisterPolicyUI() {
+  const mode = state.auth.registration_mode || 'invite_only';
+  const domains = Array.isArray(state.auth.allowed_domains) ? state.auth.allowed_domains : [];
+  const requireVerify = Boolean(state.auth.require_email_verification);
+  const selfRegActive = mode === 'domain_allowlist' || mode === 'open';
+
+  const hintEl = byId('auth-reg-policy-hint');
+  if (hintEl) {
+    if (mode === 'invite_only') {
+      hintEl.textContent =
+        state.lang === 'zh'
+          ? '当前注册策略：仅邀请码注册（需要管理员签发的邀请码）。'
+          : 'Registration Policy: Invite Only (requires an admin-issued invite code).';
+    } else if (mode === 'domain_allowlist') {
+      const domList = domains.length > 0 ? domains.join(', ') : '—';
+      hintEl.textContent =
+        state.lang === 'zh'
+          ? `当前注册策略：企业域名白名单 (${domList}) — 可免邀请码直接用邮箱验证码注册。`
+          : `Registration Policy: Domain Allowlist (${domList}) — self-register with email verification or an optional invite code.`;
+    } else {
+      hintEl.textContent =
+        state.lang === 'zh'
+          ? '当前注册策略：开放自助注册 — 可直接申请邮箱验证码完成注册（邀请码可选）。'
+          : 'Registration Policy: Open Self-Registration — register directly with email verification (invite code optional).';
+    }
+  }
+
+  const inviteInput = byId('auth-reg-invite');
+  const inviteLabel = byId('auth-reg-invite-label');
+  if (inviteInput) {
+    inviteInput.required = !selfRegActive;
+  }
+  if (inviteLabel) {
+    inviteLabel.textContent = selfRegActive
+      ? state.lang === 'zh'
+        ? '邀请码（可选）'
+        : 'Invite Code (Optional)'
+      : t('auth.inviteCode');
+  }
+
+  const verifyWrap = byId('auth-reg-verify-wrap');
+  const codeInput = byId('auth-reg-code');
+  if (verifyWrap) {
+    verifyWrap.hidden = !selfRegActive;
+  }
+  if (codeInput) {
+    codeInput.required = false;
+    codeInput.placeholder = requireVerify ? '123456' : state.lang === 'zh' ? '可选 6 位验证码' : 'Optional 6-digit code';
+  }
+}
+
 function selectAuthTab(tab) {
   for (const btn of document.querySelectorAll('[data-auth-tab]')) {
     btn.setAttribute('aria-pressed', btn.dataset.authTab === tab ? 'true' : 'false');
   }
   byId('auth-login-form').hidden = tab !== 'login';
   byId('auth-register-form').hidden = tab !== 'register';
+  byId('auth-reset-form').hidden = tab !== 'reset';
   byId('auth-setup-form').hidden = tab !== 'setup';
   setBanner('auth-error-banner', '');
   if (tab !== 'login') resetAuthLoginTotpField();
+  if (tab === 'register') renderAuthRegisterPolicyUI();
   renderAuthOidcButton();
 
   const focusMap = {
     login: 'auth-login-email',
-    register: 'auth-reg-code',
+    register: state.auth.registration_mode === 'invite_only' ? 'auth-reg-invite' : 'auth-reg-email',
+    reset: 'auth-reset-email',
     setup: 'auth-setup-org',
   };
   const target = byId(focusMap[tab]);
@@ -2305,6 +2790,9 @@ function openAuthDialog(preferredTab = null) {
 
   resetAuthLoginTotpField();
   renderAuthOidcButton();
+  renderAuthRegisterPolicyUI();
+  setBanner('auth-reg-demo-code-banner', '');
+  setBanner('auth-reset-demo-code-banner', '');
   dialog.returnValue = '';
   if (!dialog.open) {
     dialog.showModal();
@@ -2324,9 +2812,13 @@ async function loadAuthStatus() {
       demo_users: Array.isArray(data.demo_users) ? data.demo_users : [],
       oidc_enabled: Boolean(data.oidc_enabled),
       oidc_display_name: data.oidc_display_name || 'Enterprise SSO',
+      registration_mode: data.registration_mode || 'invite_only',
+      allowed_domains: Array.isArray(data.allowed_domains) ? data.allowed_domains : [],
+      require_email_verification: data.require_email_verification !== false,
     };
     renderHeaderAndRail();
     renderAuthOidcButton();
+    renderAuthRegisterPolicyUI();
     return state.auth;
   } catch {
     const modePill = byId('server-mode-pill');
@@ -2345,6 +2837,8 @@ function initAuthHandlers() {
   dialog.addEventListener('close', () => {
     dialog.returnValue = '';
     resetAuthLoginTotpField();
+    setBanner('auth-reg-demo-code-banner', '');
+    setBanner('auth-reset-demo-code-banner', '');
     flushDeferredToasts();
   });
 
@@ -2391,24 +2885,144 @@ function initAuthHandlers() {
     }
   });
 
+  byId('auth-reg-send-code-btn').addEventListener('click', async () => {
+    setBanner('auth-error-banner', '');
+    setBanner('auth-reg-demo-code-banner', '');
+    const email = byId('auth-reg-email').value.trim();
+    if (!email) {
+      setBanner(
+        'auth-error-banner',
+        state.lang === 'zh' ? '请先输入注册邮箱地址。' : 'Enter your email address first.',
+        'warn',
+      );
+      byId('auth-reg-email').focus();
+      return;
+    }
+    try {
+      const res = await apiRequest('/api/auth/register/request-code', {
+        method: 'POST',
+        body: { email },
+      });
+      if (res && res.demo_code) {
+        setBanner(
+          'auth-reg-demo-code-banner',
+          state.lang === 'zh'
+            ? `✓ 验证码已发送（演示模式验证码: ${res.demo_code}）`
+            : `✓ Verification code sent (demo_code: ${res.demo_code})`,
+          'ok',
+        );
+        byId('auth-reg-code').value = res.demo_code;
+      } else {
+        setBanner(
+          'auth-reg-demo-code-banner',
+          state.lang === 'zh'
+            ? '✓ 6 位邮箱验证码已发送，请检查收件箱。'
+            : '✓ 6-digit verification code sent. Check your inbox.',
+          'ok',
+        );
+      }
+      byId('auth-reg-code').focus();
+    } catch (err) {
+      setBanner('auth-error-banner', err.message, 'danger');
+    }
+  });
+
   byId('auth-register-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     setBanner('auth-error-banner', '');
+    const inviteCode = byId('auth-reg-invite').value.trim();
+    const verifyCode = byId('auth-reg-code').value.trim();
+    const payload = {
+      email: byId('auth-reg-email').value.trim(),
+      display_name: byId('auth-reg-name').value.trim(),
+      title: byId('auth-reg-title').value.trim() || undefined,
+      password: byId('auth-reg-password').value,
+    };
+    if (inviteCode) payload.invite_code = inviteCode;
+    if (verifyCode) payload.verification_code = verifyCode;
     try {
       await apiRequest('/api/auth/register', {
         method: 'POST',
-        body: {
-          invite_code: byId('auth-reg-code').value.trim(),
-          email: byId('auth-reg-email').value.trim(),
-          display_name: byId('auth-reg-name').value.trim(),
-          title: byId('auth-reg-title').value.trim() || undefined,
-          password: byId('auth-reg-password').value,
-        },
+        body: payload,
       });
       byId('auth-reg-password').value = '';
+      byId('auth-reg-code').value = '';
+      byId('auth-reg-invite').value = '';
+      setBanner('auth-reg-demo-code-banner', '');
       dialog.close('registered');
       await onAuthenticatedRefresh();
       showToast(state.lang === 'zh' ? '注册并加入工作区成功' : 'Joined workspace successfully.', 'ok');
+    } catch (err) {
+      setBanner('auth-error-banner', err.message, 'danger');
+    }
+  });
+
+  byId('auth-reset-request-btn').addEventListener('click', async () => {
+    setBanner('auth-error-banner', '');
+    setBanner('auth-reset-demo-code-banner', '');
+    const email = byId('auth-reset-email').value.trim();
+    if (!email) {
+      setBanner(
+        'auth-error-banner',
+        state.lang === 'zh' ? '请先输入账号邮箱地址。' : 'Enter your account email first.',
+        'warn',
+      );
+      byId('auth-reset-email').focus();
+      return;
+    }
+    try {
+      const res = await apiRequest('/api/auth/password/request-reset', {
+        method: 'POST',
+        body: { email },
+      });
+      if (res && res.demo_code) {
+        setBanner(
+          'auth-reset-demo-code-banner',
+          state.lang === 'zh'
+            ? `✓ 重置验证码已发送（演示模式重置码: ${res.demo_code}）`
+            : `✓ Reset code sent (demo_code: ${res.demo_code})`,
+          'ok',
+        );
+        byId('auth-reset-code').value = res.demo_code;
+      } else {
+        setBanner(
+          'auth-reset-demo-code-banner',
+          state.lang === 'zh'
+            ? '✓ 如该邮箱存在对应账号，6 位重置验证码已发送。'
+            : '✓ If an account matches this email, a 6-digit reset code has been dispatched.',
+          'ok',
+        );
+      }
+      byId('auth-reset-code').focus();
+    } catch (err) {
+      setBanner('auth-error-banner', err.message, 'danger');
+    }
+  });
+
+  byId('auth-reset-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('auth-error-banner', '');
+    const email = byId('auth-reset-email').value.trim();
+    const code = byId('auth-reset-code').value.trim();
+    const newPassword = byId('auth-reset-new-password').value;
+    try {
+      await apiRequest('/api/auth/password/reset', {
+        method: 'POST',
+        body: { email, code, new_password: newPassword },
+      });
+      byId('auth-reset-code').value = '';
+      byId('auth-reset-new-password').value = '';
+      setBanner('auth-reset-demo-code-banner', '');
+      byId('auth-login-email').value = email;
+      selectAuthTab('login');
+      setBanner(
+        'auth-error-banner',
+        state.lang === 'zh'
+          ? '✓ 密码已重置，所有旧会话已吊销，请使用新密码登录。'
+          : '✓ Password reset complete and prior sessions revoked. Sign in with your new password.',
+        'ok',
+      );
+      showToast(state.lang === 'zh' ? '密码重置成功' : 'Password reset successfully.', 'ok');
     } catch (err) {
       setBanner('auth-error-banner', err.message, 'danger');
     }
@@ -2563,8 +3177,37 @@ function initTotpHandlers() {
     byId('totp-recovery-codes-list').replaceChildren();
     byId('totp-enable-code').value = '';
     byId('totp-disable-code').value = '';
+    byId('change-pw-current').value = '';
+    byId('change-pw-new').value = '';
     setBanner('totp-banner', '');
+    setBanner('change-pw-banner', '');
     flushDeferredToasts();
+  });
+
+  byId('change-password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('change-pw-banner', '');
+    const currentPassword = byId('change-pw-current').value;
+    const newPassword = byId('change-pw-new').value;
+    try {
+      await apiRequest('/api/auth/password/change', {
+        method: 'POST',
+        body: {
+          current_password: currentPassword,
+          new_password: newPassword,
+        },
+      });
+      byId('change-pw-current').value = '';
+      byId('change-pw-new').value = '';
+      setBanner(
+        'change-pw-banner',
+        state.lang === 'zh' ? '✓ 账号密码已成功更新。' : '✓ Account password updated successfully.',
+        'ok',
+      );
+      showToast(state.lang === 'zh' ? '密码已更新' : 'Password updated.', 'ok');
+    } catch (err) {
+      setBanner('change-pw-banner', `✕ ${err.message}`, 'danger');
+    }
   });
 
   byId('totp-start-setup-btn').addEventListener('click', async () => {
@@ -2874,6 +3517,59 @@ function handleWorkspaceRealtimeEvent(ev) {
       }
       break;
     }
+    case 'message_read': {
+      const msgId = ev.message_id;
+      const readBy = Array.isArray(ev.read_by) ? ev.read_by : null;
+      if (msgId && readBy) {
+        let updated = false;
+        for (const m of state.messages) {
+          if (m.id === msgId) {
+            m.read_by = readBy;
+            updated = true;
+          }
+        }
+        for (const r of state.threadReplies) {
+          if (r.id === msgId) {
+            r.read_by = readBy;
+            updated = true;
+          }
+        }
+        if (updated) {
+          renderMessengerView();
+        }
+      }
+      break;
+    }
+    case 'mail_received': {
+      const me = currentUser();
+      const recipients = Array.isArray(ev.recipient_user_ids) ? ev.recipient_user_ids : null;
+      if (!recipients || !me || recipients.includes(me.id)) {
+        loadMail();
+        if (ev.subject) {
+          maybeSendDesktopNotification(
+            state.lang === 'zh'
+              ? `Workdeck 新邮件 · ${ev.from_name || ev.from || ''}`
+              : `Workdeck Mail · ${ev.from_name || ev.from || ''}`,
+            ev.subject,
+            `workdeck-mail-${ev.thread_id || Date.now()}`,
+            () => {
+              state.mailFolder = 'inbox';
+              switchView('mail');
+              loadMail();
+            },
+          );
+        }
+      }
+      break;
+    }
+    case 'drive_updated':
+      loadDrive();
+      break;
+    case 'infra_updated':
+      if (isOperatorOrAdmin()) {
+        loadInfraData();
+      }
+      break;
     case 'doc_updated':
       handleDocUpdatedEvent(ev);
       break;
@@ -3013,6 +3709,24 @@ function jumpToSearchHit(hit) {
       selectPanel(hit.id);
       switchView('panels');
       break;
+    case 'mail':
+      state.selectedMailId = hit.id;
+      state.mailFolder = 'inbox';
+      switchView('mail');
+      loadMail({ searchAllForId: hit.id });
+      break;
+    case 'drive_file':
+    case 'drive': {
+      state.highlightedDriveFileId = hit.id;
+      state.selectedDriveFolderId = '';
+      switchView('drive');
+      loadDrive();
+      window.setTimeout(() => {
+        state.highlightedDriveFileId = null;
+        renderDriveView();
+      }, 3500);
+      break;
+    }
     default:
       break;
   }
@@ -3042,7 +3756,9 @@ function renderSearchResults(query = '') {
 
   const kindLabels = {
     message: state.lang === 'zh' ? '💬 消息' : '💬 Message',
+    mail: state.lang === 'zh' ? '✉️ 邮件' : '✉️ Mail',
     document: state.lang === 'zh' ? '📄 文档' : '📄 Doc',
+    drive_file: state.lang === 'zh' ? '📁 云盘' : '📁 Drive',
     task: state.lang === 'zh' ? '✅ 任务' : '✅ Task',
     event: state.lang === 'zh' ? '📅 会议' : '📅 Meeting',
     user: state.lang === 'zh' ? '👤 成员' : '👤 Person',
@@ -3201,7 +3917,14 @@ function initConsentDialog() {
           'warn',
         );
       }
-      await Promise.all([loadConsents(), loadAudit(), loadPanels(), loadMessages(), loadSummary()]);
+      await Promise.all([
+        loadConsents(),
+        loadAudit(),
+        loadPanels(),
+        loadMessages(),
+        loadSummary(),
+        isOperatorOrAdmin() ? loadInfraData() : Promise.resolve(),
+      ]);
     } catch (err) {
       renderInvokeResultBox('danger', `Consent resolution failed: ${err.message}`, err.data);
       showToast(`Consent resolution failed: ${err.message}`, 'danger');
@@ -3228,6 +3951,7 @@ async function loadChannels() {
     }
     renderMessengerView();
     renderWebhookChannelSelect();
+    renderMailForwardChannelSelect();
     if (changedChannel) {
       await loadMessages({ reset: true });
     }
@@ -3264,6 +3988,9 @@ async function loadMessages({ reset = false } = {}) {
     state.channelMessageCounts.set(reqChannel, state.messages.length);
     renderMessengerView();
     renderHeaderAndRail();
+    if (state.activeView === 'messenger') {
+      markNewestChannelMessageRead();
+    }
   } catch (err) {
     showToast(`Failed to load messages: ${err.message}`, 'danger');
   }
@@ -3590,6 +4317,19 @@ function renderMessageArticle(msg, isThreadReply = false) {
     renderFormattedText(bodyEl, msg.body || '');
   }
 
+  const readBy = Array.isArray(msg.read_by) ? msg.read_by : [];
+  const readReceiptBadge =
+    !msg.deleted && readBy.length > 0
+      ? el('span', {
+          className: 'read-receipt-badge tabular',
+          title:
+            state.lang === 'zh'
+              ? `已读 (${readBy.length}): ${readBy.map(resolveUserName).join(', ')}`
+              : `Read by (${readBy.length}): ${readBy.map(resolveUserName).join(', ')}`,
+          text: `👁 ${readBy.length}`,
+        })
+      : null;
+
   return el(
     'article',
     { className: `message-item${msg.deleted ? ' is-deleted' : ''}` },
@@ -3609,9 +4349,45 @@ function renderMessageArticle(msg, isThreadReply = false) {
     attachmentsNode,
     !msg.deleted && msg.card ? renderInteractiveCard(msg.card) : null,
     !msg.deleted
-      ? el('div', { className: 'message-footer' }, el('div', { className: 'reaction-bar' }, reactionPills))
+      ? el(
+          'div',
+          { className: 'message-footer' },
+          el('div', { className: 'reaction-bar' }, reactionPills),
+          readReceiptBadge,
+        )
       : null,
   );
+}
+
+async function markNewestChannelMessageRead() {
+  const me = currentUser();
+  if (!me || !state.auth.authenticated) return;
+  const channelMsgs = state.messages.filter(
+    (m) => !m.deleted && normalizeChannelSlug(m.channel) === state.selectedChannelKey,
+  );
+  if (channelMsgs.length === 0) return;
+
+  for (let i = channelMsgs.length - 1; i >= 0; i -= 1) {
+    const m = channelMsgs[i];
+    const readBy = Array.isArray(m.read_by) ? m.read_by : [];
+    if (!readBy.includes(me.id) && !state.markingReadIds.has(m.id)) {
+      state.markingReadIds.add(m.id);
+      try {
+        const res = await apiRequest(`/api/messages/${encodeURIComponent(m.id)}/read`, {
+          method: 'POST',
+        });
+        if (res && Array.isArray(res.read_by)) {
+          m.read_by = res.read_by;
+          renderMessengerView();
+        }
+      } catch {
+        // Ignore transient read receipt errors
+      } finally {
+        state.markingReadIds.delete(m.id);
+      }
+      break;
+    }
+  }
 }
 
 function renderPendingAttachments() {
@@ -5577,6 +6353,12 @@ function renderCalendarView() {
               text: `📺 ${t('calendar.castToPanel')}`,
               onClick: () => castMeetingToPanel(ev.room_panel_id),
             }),
+            el('a', {
+              className: 'btn btn-secondary btn-xs',
+              href: `/api/calendar/events/${encodeURIComponent(ev.id)}/ics`,
+              download: `${ev.id}.ics`,
+              text: `📅 ${t('calendar.downloadIcs')}`,
+            }),
             canReschedule
               ? el('button', {
                   type: 'button',
@@ -6157,6 +6939,7 @@ function initCalendarAndMeetingHandlers() {
     const startVal = byId('cal-start').value;
     const endVal = byId('cal-end').value;
     const roomPanelId = byId('cal-room-panel').value || null;
+    const sendInvites = Boolean(byId('cal-send-invites') && byId('cal-send-invites').checked);
     const attendeeIds = [...document.querySelectorAll('#cal-attendees-picker input:checked')].map(
       (c) => c.value,
     );
@@ -6176,11 +6959,12 @@ function initCalendarAndMeetingHandlers() {
           start_at: startIso,
           end_at: endIso,
           room_panel_id: roomPanelId,
+          send_invites: sendInvites,
         },
       });
       byId('cal-title').value = '';
       byId('cal-desc').value = '';
-      await loadCalendarEvents();
+      await Promise.all([loadCalendarEvents(), sendInvites ? loadMail() : Promise.resolve()]);
       showToast(state.lang === 'zh' ? `已预约会议「${title}」` : `Scheduled meeting '${title}'.`, 'ok');
     } catch (err) {
       if (err.status === 409) {
@@ -7727,7 +8511,15 @@ async function sendCopilotPrompt(prompt) {
       await Promise.all([loadConsents(), loadAudit(), loadMessages()]);
       openConsentDialog(reply.pending_consent);
     } else {
-      await Promise.all([loadTasks(), loadDocs(), loadCalendarEvents(), loadSops(), loadAudit(), loadSummary()]);
+      await Promise.all([
+        loadTasks(),
+        loadDocs(),
+        loadCalendarEvents(),
+        loadSops(),
+        loadAudit(),
+        loadSummary(),
+        isOperatorOrAdmin() ? loadInfraData() : Promise.resolve(),
+      ]);
     }
   } catch (err) {
     state.copilotHistory.push({
@@ -7995,6 +8787,12 @@ function renderLatestSopTrace() {
 }
 
 async function runSopOnSelectedPanel(sopId) {
+  if (String(sopId || '').startsWith('infra-')) {
+    const targetDomain =
+      (state.infraDomains[0] && state.infraDomains[0].domain) || 'example.com';
+    await triggerInfraSop(sopId, targetDomain);
+    return;
+  }
   const select = byId('sop-target-panel');
   const panelId = (select && select.value) || state.selectedPanelId;
   if (!panelId) {
@@ -8023,7 +8821,12 @@ async function resumeSopRun(runId, approved, note) {
     });
     state.latestSopTrace = res.trace || res;
     renderLatestSopTrace();
-    await Promise.all([loadSops(), loadAudit(), loadSummary()]);
+    await Promise.all([
+      loadSops(),
+      loadAudit(),
+      loadSummary(),
+      isOperatorOrAdmin() ? loadInfraData() : Promise.resolve(),
+    ]);
     showToast(
       approved ? `Approved & resumed SOP run ${runId}.` : `Rejected & escalated SOP run ${runId}.`,
       approved ? 'ok' : 'warn',
@@ -8114,7 +8917,9 @@ function initCopilotAndSopsHandlers() {
 
   for (const chip of document.querySelectorAll('[data-copilot-prompt]')) {
     chip.addEventListener('click', () => {
-      const prompt = chip.dataset.copilotPrompt;
+      const prompt =
+        (state.lang === 'zh' ? chip.dataset.copilotPromptZh : chip.dataset.copilotPromptEn) ||
+        chip.dataset.copilotPrompt;
       if (prompt) sendCopilotPrompt(prompt);
     });
   }
@@ -9064,6 +9869,1828 @@ function initEnterpriseAdminHandlers() {
 }
 
 // ============================================================================
+// VIEW 2: ENTERPRISE MAIL (Webmail, Drafts, Mail-to-Task & Channel Forward)
+// ============================================================================
+
+function parseEmailCsv(raw) {
+  return String(raw || '')
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function mailFolderLabel(folder) {
+  const map = {
+    inbox: 'mail.folderInbox',
+    sent: 'mail.folderSent',
+    drafts: 'mail.folderDrafts',
+    starred: 'mail.folderStarred',
+    archive: 'mail.folderArchive',
+    trash: 'mail.folderTrash',
+  };
+  return t(map[folder] || 'mail.folderInbox');
+}
+
+function deliveryModeBadge(mode) {
+  const m = String(mode || 'internal');
+  if (m === 'smtp_outbound') return { label: 'smtp_outbound', cls: 'status-pill status-info mono' };
+  if (m === 'system_outbox') return { label: 'system_outbox', cls: 'status-pill status-warn mono' };
+  return { label: 'internal', cls: 'badge-neutral mono' };
+}
+
+async function loadMail({ searchAllForId = null } = {}) {
+  if (!state.auth.authenticated) return;
+  try {
+    const params = new URLSearchParams();
+    if (!searchAllForId) {
+      if (state.mailFolder === 'starred') {
+        params.set('starred', 'true');
+      } else if (state.mailFolder) {
+        params.set('folder', state.mailFolder);
+      }
+      if (state.mailQuery.trim()) {
+        params.set('q', state.mailQuery.trim());
+      }
+    }
+    const qs = params.toString();
+    const mailUrl = qs ? `/api/mail?${qs}` : '/api/mail';
+    const data = await apiRequest(mailUrl);
+    const messages = extractList(data, ['messages', 'items']);
+    state.mailMessages = messages;
+    state.mailUnreadCount = Number(data && data.unread_count) || 0;
+
+    if (searchAllForId) {
+      const hit = messages.find((m) => m.id === searchAllForId);
+      if (hit) {
+        state.mailFolder = hit.folder || 'inbox';
+        state.selectedMailId = hit.id;
+      }
+    } else if (state.selectedMailId && !messages.some((m) => m.id === state.selectedMailId)) {
+      state.selectedMailId = messages.length > 0 ? messages[0].id : null;
+    } else if (!state.selectedMailId && messages.length > 0) {
+      state.selectedMailId = messages[0].id;
+    }
+
+    renderMailView();
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load mail: ${err.message}`, 'danger');
+  }
+}
+
+function renderMailForwardChannelSelect() {
+  const sel = byId('mail-forward-channel-select');
+  if (!sel) return;
+  const prev = sel.value;
+  const channels = state.channels.filter((c) => c.kind !== 'direct');
+  if (channels.length === 0) {
+    sel.replaceChildren(el('option', { value: 'general', text: '#general' }));
+    return;
+  }
+  sel.replaceChildren(
+    ...channels.map((c) =>
+      el('option', {
+        value: c.id,
+        selected: c.id === prev || (!prev && c.id === 'general'),
+        text: getChannelDisplayLabel(c),
+      }),
+    ),
+  );
+}
+
+function getSelectedMail() {
+  return state.mailMessages.find((m) => m.id === state.selectedMailId) || null;
+}
+
+async function selectMailMessage(msg) {
+  if (!msg) return;
+  state.selectedMailId = msg.id;
+  renderMailView();
+  if (!msg.read && msg.folder !== 'sent' && msg.folder !== 'drafts') {
+    try {
+      const res = await apiRequest(`/api/mail/${encodeURIComponent(msg.id)}`, {
+        method: 'PATCH',
+        body: { read: true },
+      });
+      if (res && res.message) {
+        Object.assign(msg, res.message);
+      } else {
+        msg.read = true;
+      }
+      state.mailUnreadCount = Math.max(0, state.mailUnreadCount - 1);
+      renderMailView();
+      renderHeaderAndRail();
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
+function renderMailView() {
+  for (const btn of document.querySelectorAll('.mail-folder-btn')) {
+    btn.setAttribute('aria-current', btn.dataset.mailFolder === state.mailFolder ? 'true' : 'false');
+  }
+
+  const folderUnreadPill = byId('mail-folder-unread-pill');
+  if (folderUnreadPill) {
+    folderUnreadPill.textContent = String(state.mailUnreadCount);
+  }
+  byId('mail-list-heading').textContent = mailFolderLabel(state.mailFolder);
+  byId('mail-list-count').textContent = String(state.mailMessages.length);
+  renderMailForwardChannelSelect();
+
+  const listEl = byId('mail-message-list');
+  if (state.mailMessages.length === 0) {
+    listEl.replaceChildren(el('p', { className: 'muted-text', text: t('mail.emptyFolder') }));
+  } else {
+    listEl.replaceChildren(
+      ...state.mailMessages.map((msg) => {
+        const isSelected = msg.id === state.selectedMailId;
+        const dm = deliveryModeBadge(msg.delivery_mode);
+        const senderText =
+          msg.folder === 'sent' || msg.folder === 'drafts'
+            ? `To: ${(msg.to || []).join(', ') || '(draft)'}`
+            : msg.from_name || msg.from_address;
+
+        const starBtn = el('button', {
+          type: 'button',
+          className: `mail-star-btn${msg.starred ? ' is-starred' : ''}`,
+          'aria-label': msg.starred ? t('mail.unstarBtn') : t('mail.starBtn'),
+          text: msg.starred ? '★' : '☆',
+          onClick: async (e) => {
+            e.stopPropagation();
+            try {
+              const res = await apiRequest(`/api/mail/${encodeURIComponent(msg.id)}`, {
+                method: 'PATCH',
+                body: { starred: !msg.starred },
+              });
+              if (res && res.message) Object.assign(msg, res.message);
+              else msg.starred = !msg.starred;
+              if (state.mailFolder === 'starred' && !msg.starred) {
+                await loadMail();
+              } else {
+                renderMailView();
+              }
+            } catch (err) {
+              showToast(`Star update failed: ${err.message}`, 'danger');
+            }
+          },
+        });
+
+        const item = el(
+          'div',
+          {
+            className: `mail-item${isSelected ? ' is-selected' : ''}${!msg.read ? ' is-unread' : ''}`,
+            tabIndex: '0',
+            onClick: () => selectMailMessage(msg),
+            onKeydown: (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                selectMailMessage(msg);
+              }
+            },
+          },
+          el(
+            'div',
+            { className: 'mail-item-top' },
+            el(
+              'div',
+              { className: 'mail-item-sender-wrap' },
+              !msg.read ? el('span', { className: 'mail-unread-dot', 'aria-hidden': 'true' }) : null,
+              el('span', { className: 'mail-item-sender', text: senderText }),
+            ),
+            el(
+              'div',
+              { className: 'btn-group' },
+              el('span', { className: 'muted-text tabular', text: formatTimestamp(msg.created_at) }),
+              starBtn,
+            ),
+          ),
+          el('div', { className: 'mail-item-subject', text: msg.subject || '(no subject)' }),
+          el('div', { className: 'mail-item-preview', text: (msg.body || '').slice(0, 140) }),
+          el(
+            'div',
+            { className: 'mail-item-footer' },
+            el('span', { className: dm.cls, text: dm.label }),
+            el(
+              'div',
+              { className: 'btn-group' },
+              msg.ics_content ? el('span', { className: 'status-pill status-info', text: '📅 .ics' }) : null,
+              Array.isArray(msg.attachments) && msg.attachments.length > 0
+                ? el('span', { className: 'badge-neutral', text: `📎 ${msg.attachments.length}` })
+                : null,
+              msg.linked_task_id
+                ? el('span', { className: 'status-pill status-ok mono', text: '✅ Task' })
+                : null,
+            ),
+          ),
+        );
+        return item;
+      }),
+    );
+  }
+
+  // Reading Pane
+  const active = getSelectedMail();
+  const emptyEl = byId('mail-reader-empty');
+  const contentEl = byId('mail-reader-content');
+  if (!active) {
+    emptyEl.hidden = false;
+    contentEl.hidden = true;
+    return;
+  }
+
+  emptyEl.hidden = true;
+  contentEl.hidden = false;
+
+  const dm = deliveryModeBadge(active.delivery_mode);
+  byId('mail-reader-subject').textContent = active.subject || '(no subject)';
+  const dmPill = byId('mail-reader-delivery-pill');
+  dmPill.className = dm.cls;
+  dmPill.textContent = dm.label;
+
+  byId('mail-reader-ics-badge').hidden = !active.ics_content;
+  const taskBadge = byId('mail-reader-task-badge');
+  if (active.linked_task_id) {
+    taskBadge.hidden = false;
+    taskBadge.textContent = `Task: ${active.linked_task_id}`;
+  } else {
+    taskBadge.hidden = true;
+  }
+
+  byId('mail-reader-from').textContent = active.from_name
+    ? `${active.from_name} <${active.from_address}>`
+    : active.from_address;
+  byId('mail-reader-to').textContent = (active.to || []).join(', ') || '—';
+
+  const ccList = Array.isArray(active.cc) ? active.cc : [];
+  byId('mail-reader-cc-row').hidden = ccList.length === 0;
+  byId('mail-reader-cc').textContent = ccList.join(', ');
+
+  byId('mail-reader-date').textContent = formatTimestamp(active.created_at);
+  byId('mail-reader-status').textContent = active.delivery_status || active.delivery_mode || 'delivered';
+  byId('mail-reader-body').textContent = active.body || '';
+
+  byId('mail-action-edit-draft-btn').hidden = active.folder !== 'drafts';
+  byId('mail-action-star-btn').textContent = active.starred ? `★ ${t('mail.unstarBtn')}` : `☆ ${t('mail.starBtn')}`;
+  byId('mail-action-read-btn').textContent = active.read ? t('mail.markUnreadBtn') : t('mail.markReadBtn');
+
+  const icsBox = byId('mail-reader-ics-box');
+  if (active.ics_content) {
+    icsBox.hidden = false;
+    byId('mail-reader-ics-preview').textContent = active.ics_content;
+  } else {
+    icsBox.hidden = true;
+    byId('mail-reader-ics-preview').textContent = '';
+  }
+
+  const attWrap = byId('mail-reader-attachments-wrap');
+  const attList = byId('mail-reader-attachments');
+  const attachments = Array.isArray(active.attachments) ? active.attachments : [];
+  if (attachments.length > 0) {
+    attWrap.hidden = false;
+    attList.replaceChildren(
+      ...attachments.map((att) =>
+        el('a', {
+          className: 'attachment-chip',
+          href: `/api/files/${encodeURIComponent(att.blob_id)}`,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: `📎 ${att.filename} (${formatBytes(att.size_bytes)})`,
+        }),
+      ),
+    );
+  } else {
+    attWrap.hidden = true;
+    attList.replaceChildren();
+  }
+}
+
+function renderMailComposeAttachments() {
+  const tray = byId('mail-compose-attachments');
+  if (state.mailComposeAttachments.length === 0) {
+    tray.hidden = true;
+    tray.replaceChildren();
+    return;
+  }
+  tray.hidden = false;
+  tray.replaceChildren(
+    ...state.mailComposeAttachments.map((att, idx) =>
+      el(
+        'span',
+        { className: 'attachment-chip' },
+        el('span', { text: `📎 ${att.filename} (${formatBytes(att.size_bytes)})` }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-xs',
+          text: '×',
+          'aria-label': `Remove ${att.filename}`,
+          onClick: () => {
+            state.mailComposeAttachments.splice(idx, 1);
+            renderMailComposeAttachments();
+          },
+        }),
+      ),
+    ),
+  );
+}
+
+function openMailComposeDialog(prefill = {}) {
+  const dialog = byId('mail-compose-dialog');
+  if (!dialog) return;
+  byId('mail-compose-to').value = prefill.to || '';
+  byId('mail-compose-cc').value = prefill.cc || '';
+  byId('mail-compose-bcc').value = prefill.bcc || '';
+  byId('mail-compose-subject').value = prefill.subject || '';
+  byId('mail-compose-body').value = prefill.body || '';
+  state.mailComposeThreadId = prefill.threadId || null;
+  state.mailComposeDraftId = prefill.draftId || null;
+  state.mailComposeAttachments = Array.isArray(prefill.attachments) ? [...prefill.attachments] : [];
+  byId('mail-compose-upload-status').textContent = '';
+  setBanner('mail-compose-banner', '');
+  renderMailComposeAttachments();
+  dialog.returnValue = '';
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+function collectMailComposePayload() {
+  return {
+    to: parseEmailCsv(byId('mail-compose-to').value),
+    cc: parseEmailCsv(byId('mail-compose-cc').value),
+    bcc: parseEmailCsv(byId('mail-compose-bcc').value),
+    subject: byId('mail-compose-subject').value.trim(),
+    body: byId('mail-compose-body').value,
+    attachments: state.mailComposeAttachments,
+    thread_id: state.mailComposeThreadId || undefined,
+    draft_id: state.mailComposeDraftId || undefined,
+  };
+}
+
+function initMailHandlers() {
+  byId('mail-refresh-btn').addEventListener('click', () => loadMail());
+
+  byId('mail-compose-btn').addEventListener('click', () => openMailComposeDialog());
+
+  for (const btn of document.querySelectorAll('.mail-folder-btn')) {
+    btn.addEventListener('click', () => {
+      state.mailFolder = btn.dataset.mailFolder || 'inbox';
+      state.selectedMailId = null;
+      loadMail();
+    });
+  }
+
+  byId('mail-search-input').addEventListener('input', (e) => {
+    state.mailQuery = e.target.value;
+    if (state.mailSearchDebounceTimer) window.clearTimeout(state.mailSearchDebounceTimer);
+    state.mailSearchDebounceTimer = window.setTimeout(() => {
+      loadMail();
+    }, 200);
+  });
+
+  byId('mail-action-reply-btn').addEventListener('click', () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    const rawSubj = active.subject || '';
+    const replySubj = /^re:/i.test(rawSubj) ? rawSubj : `Re: ${rawSubj}`;
+    const quoted = `\n\n--- ${active.from_name || active.from_address} (${formatTimestamp(active.created_at)}) ---\n${active.body || ''}`;
+    openMailComposeDialog({
+      to: active.from_address,
+      subject: replySubj,
+      body: quoted,
+      threadId: active.thread_id,
+    });
+  });
+
+  byId('mail-action-edit-draft-btn').addEventListener('click', () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    openMailComposeDialog({
+      to: (active.to || []).join(', '),
+      cc: (active.cc || []).join(', '),
+      bcc: (active.bcc || []).join(', '),
+      subject: active.subject || '',
+      body: active.body || '',
+      threadId: active.thread_id,
+      draftId: active.id,
+      attachments: active.attachments || [],
+    });
+  });
+
+  byId('mail-action-star-btn').addEventListener('click', async () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    try {
+      await apiRequest(`/api/mail/${encodeURIComponent(active.id)}`, {
+        method: 'PATCH',
+        body: { starred: !active.starred },
+      });
+      await loadMail();
+    } catch (err) {
+      showToast(`Mail update failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-action-read-btn').addEventListener('click', async () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    try {
+      await apiRequest(`/api/mail/${encodeURIComponent(active.id)}`, {
+        method: 'PATCH',
+        body: { read: !active.read },
+      });
+      await loadMail();
+    } catch (err) {
+      showToast(`Mail update failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-action-archive-btn').addEventListener('click', async () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    try {
+      await apiRequest(`/api/mail/${encodeURIComponent(active.id)}`, {
+        method: 'PATCH',
+        body: { folder: 'archive' },
+      });
+      showToast(state.lang === 'zh' ? '邮件已归档' : 'Email archived.', 'info');
+      await loadMail();
+    } catch (err) {
+      showToast(`Archive failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-action-delete-btn').addEventListener('click', async () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    try {
+      const res = await apiRequest(`/api/mail/${encodeURIComponent(active.id)}`, {
+        method: 'DELETE',
+      });
+      showToast(
+        res && res.permanently_deleted
+          ? state.lang === 'zh'
+            ? '邮件已永久删除'
+            : 'Email permanently deleted.'
+          : state.lang === 'zh'
+            ? '邮件已移入废纸篓'
+            : 'Email moved to Trash.',
+        'info',
+      );
+      state.selectedMailId = null;
+      await loadMail();
+    } catch (err) {
+      showToast(`Delete failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-action-to-task-btn').addEventListener('click', async () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    try {
+      const res = await apiRequest(`/api/mail/${encodeURIComponent(active.id)}/to-task`, {
+        method: 'POST',
+      });
+      const title = (res && res.task && res.task.title) || active.subject;
+      showToast(
+        state.lang === 'zh'
+          ? `✅ 已将邮件转为看板任务「${title}」`
+          : `✅ Converted email to Kanban task '${title}'.`,
+        'ok',
+      );
+      await Promise.all([loadTasks(), loadMail()]);
+    } catch (err) {
+      showToast(`Convert to task failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-action-forward-btn').addEventListener('click', async () => {
+    const active = getSelectedMail();
+    const channelId = byId('mail-forward-channel-select').value;
+    if (!active || !channelId) return;
+    try {
+      await apiRequest(`/api/mail/${encodeURIComponent(active.id)}/forward-channel`, {
+        method: 'POST',
+        body: { channel_id: channelId },
+      });
+      showToast(
+        state.lang === 'zh'
+          ? `💬 已将邮件转发至频道 #${channelId}`
+          : `💬 Forwarded email to channel #${channelId}.`,
+        'ok',
+      );
+      await loadMessages();
+    } catch (err) {
+      showToast(`Forward to channel failed: ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-download-ics-btn').addEventListener('click', () => {
+    const active = getSelectedMail();
+    if (!active || !active.ics_content) return;
+    const blob = new Blob([active.ics_content], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = el('a', { href: url, download: `${active.id}.ics` });
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  // Compose Dialog handlers
+  const composeDialog = byId('mail-compose-dialog');
+  composeDialog.addEventListener('close', () => {
+    composeDialog.returnValue = '';
+    setBanner('mail-compose-banner', '');
+    flushDeferredToasts();
+  });
+
+  byId('mail-compose-cancel-btn').addEventListener('click', () => {
+    composeDialog.close('cancel');
+  });
+
+  byId('mail-compose-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const statusEl = byId('mail-compose-upload-status');
+    statusEl.textContent =
+      state.lang === 'zh'
+        ? `正在上传 ${file.name} (${formatBytes(file.size)})...`
+        : `Uploading ${file.name} (${formatBytes(file.size)})...`;
+    try {
+      const uploaded = await streamUploadFile(file);
+      if (uploaded) {
+        state.mailComposeAttachments.push({
+          blob_id: uploaded.blob_id,
+          filename: uploaded.filename,
+          content_type: uploaded.content_type,
+          size_bytes: uploaded.size_bytes,
+          sha256_hex: uploaded.sha256_hex,
+        });
+        renderMailComposeAttachments();
+        statusEl.textContent = state.lang === 'zh' ? '附件已添加' : 'Attachment ready.';
+      }
+    } catch (err) {
+      statusEl.textContent = '';
+      setBanner('mail-compose-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-save-draft-btn').addEventListener('click', async () => {
+    setBanner('mail-compose-banner', '');
+    try {
+      const res = await apiRequest('/api/mail/drafts', {
+        method: 'POST',
+        body: collectMailComposePayload(),
+      });
+      if (res && res.message && res.message.id) {
+        state.mailComposeDraftId = res.message.id;
+      }
+      composeDialog.close('draft_saved');
+      showToast(state.lang === 'zh' ? '草稿已保存' : 'Draft saved.', 'ok');
+      await loadMail();
+    } catch (err) {
+      setBanner('mail-compose-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  byId('mail-compose-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('mail-compose-banner', '');
+    const payload = collectMailComposePayload();
+    if (payload.to.length === 0) {
+      setBanner(
+        'mail-compose-banner',
+        state.lang === 'zh' ? '请至少填写一个收件人邮箱。' : 'Enter at least one recipient email address.',
+        'warn',
+      );
+      return;
+    }
+    try {
+      const res = await apiRequest('/api/mail/send', {
+        method: 'POST',
+        body: payload,
+      });
+      composeDialog.close('sent');
+      const extStatus = res && res.external_delivery && res.external_delivery.status;
+      showToast(
+        state.lang === 'zh'
+          ? `✉️ 邮件已发送${extStatus ? ` (${extStatus})` : ''}`
+          : `✉️ Email sent${extStatus ? ` (${extStatus})` : ''}.`,
+        extStatus === 'failed_smtp' ? 'warn' : 'ok',
+      );
+      await loadMail();
+    } catch (err) {
+      setBanner('mail-compose-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+}
+
+// ============================================================================
+// VIEW 4: SHARED TEAM DRIVE (Folders & Streaming 64 MiB Content-Addressed Files)
+// ============================================================================
+
+async function loadDrive() {
+  if (!state.auth.authenticated) return;
+  try {
+    const fileParams = new URLSearchParams();
+    if (state.selectedDriveFolderId) {
+      fileParams.set('folder_id', state.selectedDriveFolderId);
+    }
+    if (state.driveQuery.trim()) {
+      fileParams.set('q', state.driveQuery.trim());
+    }
+    const qs = fileParams.toString();
+    const filesUrl = qs ? `/api/drive/files?${qs}` : '/api/drive/files';
+    const [folderData, fileData] = await Promise.all([
+      apiRequest('/api/drive/folders'),
+      apiRequest(filesUrl),
+    ]);
+    state.driveFolders = extractList(folderData, ['folders', 'items']);
+    state.driveFiles = extractList(fileData, ['files', 'items']);
+    if (
+      state.selectedDriveFolderId &&
+      !state.driveFolders.some((f) => f.id === state.selectedDriveFolderId)
+    ) {
+      state.selectedDriveFolderId = '';
+    }
+    renderDriveView();
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load Team Drive: ${err.message}`, 'danger');
+  }
+}
+
+function driveScopeLabel(scope) {
+  if (scope === 'department') return t('drive.scopeDepartment');
+  if (scope === 'personal') return t('drive.scopePersonal');
+  return t('drive.scopeCompany');
+}
+
+function renderDriveView() {
+  const folderListEl = byId('drive-folder-list');
+  const allBtn = el(
+    'li',
+    null,
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'channel-btn',
+        'aria-current': state.selectedDriveFolderId === '' ? 'true' : 'false',
+        onClick: () => {
+          state.selectedDriveFolderId = '';
+          loadDrive();
+        },
+      },
+      el('span', { text: `📂 ${t('drive.allFiles')}` }),
+    ),
+  );
+
+  const folderItems = state.driveFolders.map((folder) => {
+    const isSelected = state.selectedDriveFolderId === folder.id;
+    return el(
+      'li',
+      { className: 'drive-folder-row' },
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'channel-btn',
+          'aria-current': isSelected ? 'true' : 'false',
+          onClick: () => {
+            state.selectedDriveFolderId = folder.id;
+            loadDrive();
+          },
+        },
+        el('span', { text: `📁 ${folder.name}` }),
+        el('span', { className: 'badge-neutral', text: driveScopeLabel(folder.scope) }),
+      ),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-danger-outline btn-xs',
+        'aria-label': `Delete folder ${folder.name}`,
+        text: '×',
+        onClick: async () => {
+          try {
+            await apiRequest(`/api/drive/folders/${encodeURIComponent(folder.id)}`, {
+              method: 'DELETE',
+            });
+            showToast(
+              state.lang === 'zh' ? `已删除文件夹「${folder.name}」` : `Deleted folder '${folder.name}'.`,
+              'info',
+            );
+            if (state.selectedDriveFolderId === folder.id) {
+              state.selectedDriveFolderId = '';
+            }
+            await loadDrive();
+          } catch (err) {
+            showToast(err.message, 'danger');
+          }
+        },
+      }),
+    );
+  });
+
+  folderListEl.replaceChildren(allBtn, ...folderItems);
+
+  const activeFolder = state.driveFolders.find((f) => f.id === state.selectedDriveFolderId);
+  byId('drive-active-folder-title').textContent = activeFolder
+    ? `${activeFolder.name} (${driveScopeLabel(activeFolder.scope)})`
+    : t('drive.allFiles');
+  byId('drive-files-count').textContent = String(state.driveFiles.length);
+
+  const tbody = byId('drive-files-tbody');
+  if (state.driveFiles.length === 0) {
+    tbody.replaceChildren(
+      el(
+        'tr',
+        null,
+        el('th', { scope: 'row', text: '—' }),
+        el('td', { colspan: '5', className: 'muted-text', text: t('drive.emptyFiles') }),
+      ),
+    );
+    return;
+  }
+
+  tbody.replaceChildren(
+    ...state.driveFiles.map((file) => {
+      const moveSel = el(
+        'select',
+        {
+          className: 'select-compact',
+          'aria-label': `Move ${file.filename} to folder`,
+          onChange: async (e) => {
+            const targetFolder = e.target.value;
+            if (!targetFolder || targetFolder === file.folder_id) return;
+            try {
+              await apiRequest(`/api/drive/files/${encodeURIComponent(file.id)}`, {
+                method: 'PATCH',
+                body: { folder_id: targetFolder },
+              });
+              showToast(
+                state.lang === 'zh' ? `已移动文件「${file.filename}」` : `Moved '${file.filename}'.`,
+                'ok',
+              );
+              await loadDrive();
+            } catch (err) {
+              showToast(`Move failed: ${err.message}`, 'danger');
+              e.target.value = file.folder_id;
+            }
+          },
+        },
+        ...state.driveFolders.map((f) =>
+          el('option', {
+            value: f.id,
+            selected: f.id === file.folder_id,
+            text: f.name,
+          }),
+        ),
+      );
+
+      const isHi = state.highlightedDriveFileId === file.id;
+      return el(
+        'tr',
+        { className: isHi ? 'drive-file-highlight' : '' },
+        el(
+          'th',
+          { scope: 'row' },
+          el(
+            'div',
+            { className: 'drive-file-meta' },
+            el('strong', { text: file.filename }),
+            file.description ? el('span', { className: 'muted-text', text: file.description }) : null,
+          ),
+        ),
+        el('td', { className: 'tabular', text: formatBytes(file.size_bytes) }),
+        el('td', { text: resolveUserName(file.uploaded_by) }),
+        el('td', {
+          className: 'hash-cell',
+          title: file.sha256_hex || '',
+          text: shortHash(file.sha256_hex, 12),
+        }),
+        el('td', null, moveSel),
+        el(
+          'td',
+          null,
+          el(
+            'div',
+            { className: 'btn-group' },
+            el('a', {
+              className: 'btn btn-secondary btn-xs',
+              href: `/api/files/${encodeURIComponent(file.blob_id)}`,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              text: t('drive.downloadBtn'),
+            }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-danger-outline btn-xs',
+              text: t('common.delete'),
+              onClick: async () => {
+                try {
+                  await apiRequest(`/api/drive/files/${encodeURIComponent(file.id)}`, {
+                    method: 'DELETE',
+                  });
+                  showToast(
+                    state.lang === 'zh' ? `已删除文件「${file.filename}」` : `Deleted '${file.filename}'.`,
+                    'info',
+                  );
+                  await loadDrive();
+                } catch (err) {
+                  showToast(`Delete failed: ${err.message}`, 'danger');
+                }
+              },
+            }),
+          ),
+        ),
+      );
+    }),
+  );
+}
+
+function initDriveHandlers() {
+  byId('drive-refresh-btn').addEventListener('click', () => loadDrive());
+
+  byId('toggle-new-drive-folder-btn').addEventListener('click', () => {
+    const f = byId('new-drive-folder-form');
+    f.hidden = !f.hidden;
+    if (!f.hidden) byId('new-drive-folder-name').focus();
+  });
+
+  byId('cancel-new-drive-folder-btn').addEventListener('click', () => {
+    byId('new-drive-folder-form').hidden = true;
+  });
+
+  byId('new-drive-folder-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = byId('new-drive-folder-name').value.trim();
+    const scope = byId('new-drive-folder-scope').value || 'company';
+    if (!name) return;
+    try {
+      const res = await apiRequest('/api/drive/folders', {
+        method: 'POST',
+        body: { name, scope },
+      });
+      byId('new-drive-folder-name').value = '';
+      byId('new-drive-folder-form').hidden = true;
+      if (res && res.folder && res.folder.id) {
+        state.selectedDriveFolderId = res.folder.id;
+      }
+      await loadDrive();
+      showToast(
+        state.lang === 'zh' ? `已创建文件夹「${name}」` : `Created Drive folder '${name}'.`,
+        'ok',
+      );
+    } catch (err) {
+      showToast(`Create folder failed: ${err.message}`, 'danger');
+    }
+  });
+
+  let driveSearchTimer = null;
+  byId('drive-search-input').addEventListener('input', (e) => {
+    state.driveQuery = e.target.value;
+    if (driveSearchTimer) window.clearTimeout(driveSearchTimer);
+    driveSearchTimer = window.setTimeout(() => loadDrive(), 180);
+  });
+
+  byId('drive-upload-input').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const targetFolderId =
+      state.selectedDriveFolderId || (state.driveFolders[0] && state.driveFolders[0].id);
+    if (!targetFolderId) {
+      showToast(
+        state.lang === 'zh' ? '请先创建一个云盘文件夹。' : 'Create a Drive folder first.',
+        'warn',
+      );
+      return;
+    }
+
+    const statusEl = byId('drive-upload-status');
+    statusEl.textContent =
+      state.lang === 'zh'
+        ? `正在流式上传 ${file.name} (${formatBytes(file.size)})...`
+        : `Streaming upload ${file.name} (${formatBytes(file.size)})...`;
+
+    try {
+      const uploaded = await streamUploadFile(file);
+      if (!uploaded) throw new Error('Server did not return uploaded blob metadata.');
+      const description = byId('drive-upload-desc').value.trim();
+      await apiRequest('/api/drive/files', {
+        method: 'POST',
+        body: {
+          folder_id: targetFolderId,
+          blob_id: uploaded.blob_id,
+          filename: uploaded.filename,
+          content_type: uploaded.content_type,
+          size_bytes: uploaded.size_bytes,
+          sha256_hex: uploaded.sha256_hex,
+          description,
+        },
+      });
+      byId('drive-upload-desc').value = '';
+      statusEl.textContent =
+        state.lang === 'zh'
+          ? `✓ 已上传 ${uploaded.filename} (${shortHash(uploaded.sha256_hex, 10)})`
+          : `✓ Uploaded ${uploaded.filename} (${shortHash(uploaded.sha256_hex, 10)})`;
+      showToast(
+        state.lang === 'zh' ? `文件「${uploaded.filename}」已上传至云盘` : `Uploaded '${uploaded.filename}' to Drive.`,
+        'ok',
+      );
+      await loadDrive();
+    } catch (err) {
+      statusEl.textContent = '';
+      showToast(`Drive upload failed: ${err.message}`, 'danger');
+    }
+  });
+}
+
+// ============================================================================
+// VIEW 10: SERVERS, DOMAINS & MAIL SERVER OPS + AGENT AUTO-OPS (#view-infra)
+// ============================================================================
+
+async function loadInfraData(syncForms = true) {
+  if (!state.auth.authenticated || !isOperatorOrAdmin()) return;
+  try {
+    const tasks = [
+      apiRequest('/api/infra/domains'),
+      apiRequest('/api/infra/servers'),
+    ];
+    if (isAdminOrOwner()) {
+      tasks.push(apiRequest('/api/admin/mail-server'));
+      tasks.push(apiRequest('/api/admin/registration'));
+    }
+    const results = await Promise.all(tasks);
+    state.infraDomains = extractList(results[0], ['domains', 'items']);
+    state.infraServers = extractList(results[1], ['servers', 'items']);
+    if (isAdminOrOwner()) {
+      state.infraMailServer = results[2] && results[2].mail_server ? results[2].mail_server : results[2];
+      state.infraRegistration = results[3] || null;
+    } else {
+      state.infraMailServer = null;
+      state.infraRegistration = null;
+    }
+    renderInfraView(syncForms);
+    renderHeaderAndRail();
+  } catch (err) {
+    showToast(`Failed to load infrastructure config: ${err.message}`, 'danger');
+  }
+}
+
+function populateInfraFormsFromState() {
+  const m = state.infraMailServer;
+  if (m) {
+    byId('infra-mail-mode').value = m.mode || 'internal_only';
+    byId('infra-mail-domain').value = m.primary_domain || 'example.com';
+    byId('infra-mail-from-addr').value = m.from_address || 'noreply@example.com';
+    byId('infra-mail-from-name').value = m.from_name || 'Workdeck Mail';
+    byId('infra-mail-smtp-host').value = m.smtp_host || '';
+    byId('infra-mail-smtp-port').value = String(m.smtp_port ?? 587);
+    byId('infra-mail-smtp-tls').value = m.smtp_tls || 'start_tls';
+    byId('infra-mail-smtp-user').value = m.smtp_username || '';
+    byId('infra-mail-smtp-pass').value = '';
+    byId('infra-mail-clear-pw').checked = false;
+    byId('infra-mail-imap-host').value = m.imap_host || '';
+    byId('infra-mail-imap-port').value = String(m.imap_port ?? 993);
+    byId('infra-mail-imap-tls').checked = m.imap_tls !== false;
+  }
+
+  const r = state.infraRegistration;
+  if (r) {
+    byId('infra-reg-mode').value = r.mode || 'invite_only';
+    byId('infra-reg-domains').value = Array.isArray(r.allowed_domains)
+      ? r.allowed_domains.join(', ')
+      : '';
+    byId('infra-reg-verify').checked = r.require_email_verification !== false;
+    byId('infra-reg-default-role').value = r.default_role || 'member';
+  }
+}
+
+function defaultServiceForServerRole(role) {
+  if (role === 'mail_server') return 'mox';
+  if (role === 'turn_relay') return 'coturn';
+  if (role === 'web_proxy') return 'caddy';
+  return 'workdeck';
+}
+
+function handleInfraConsentOutcome(actionLabel, outcome) {
+  const status = outcome && (outcome.status || outcome.outcome);
+  if (status === 'consent_required' || status === 'consentRequired' || status === 'pending_consent' || (outcome && outcome.prompt)) {
+    const prompt = normalizePrompt(outcome.prompt || outcome);
+    setBanner(
+      'infra-feedback-banner',
+      state.lang === 'zh'
+        ? `⏳ ${actionLabel} 需要 L2 Ed25519 人工签批 — 已打开确认弹窗。`
+        : `⏳ ${actionLabel} requires L2 Ed25519 HITL approval — opened consent dialog.`,
+      'warn',
+    );
+    Promise.all([loadConsents(), loadAudit()]);
+    openConsentDialog(prompt);
+    return true;
+  }
+  return false;
+}
+
+async function triggerInfraSop(sopId, targetDomain) {
+  const domain = (targetDomain || '').trim() || (state.infraDomains[0] && state.infraDomains[0].domain) || 'example.com';
+  setBanner('infra-sop-banner', '');
+  try {
+    const res = await apiRequest('/api/sops/run', {
+      method: 'POST',
+      body: { sop_id: sopId, target: domain },
+    });
+    state.latestSopTrace = res.trace || res;
+    const isSuspended = Boolean(res && res.suspended);
+    state.infraLastSuspendedRunId = isSuspended && res.trace ? res.trace.run_id : null;
+    byId('infra-open-sop-gates-btn').hidden = !isSuspended;
+
+    setBanner(
+      'infra-sop-banner',
+      isSuspended
+        ? state.lang === 'zh'
+          ? `⏸ SOP ${sopId} (${domain}) 已在 human_gate 检查点挂起等待人工审批，点击右侧按钮前往审批并恢复执行。`
+          : `⏸ SOP ${sopId} (${domain}) paused at human_gate checkpoint — review & approve to resume execution.`
+        : state.lang === 'zh'
+          ? `✓ SOP ${sopId} (${domain}) 已执行完成。`
+          : `✓ SOP ${sopId} (${domain}) completed.`,
+      isSuspended ? 'warn' : 'ok',
+    );
+    showToast(
+      isSuspended
+        ? state.lang === 'zh'
+          ? `SOP ${sopId} 挂起在 human_gate 等待审批`
+          : `SOP ${sopId} suspended at human_gate awaiting approval.`
+        : `SOP ${sopId} completed.`,
+      isSuspended ? 'warn' : 'ok',
+    );
+    await Promise.all([loadSops(), loadAudit(), loadSummary(), loadInfraData(false)]);
+  } catch (err) {
+    setBanner('infra-sop-banner', `✕ SOP ${sopId} failed: ${err.message}`, 'danger');
+    showToast(`SOP ${sopId} failed: ${err.message}`, 'danger');
+  }
+}
+
+function renderInfraView(syncForms = false) {
+  const admin = isAdminOrOwner();
+  const opOrAdmin = isOperatorOrAdmin();
+  byId('infra-panel-a').hidden = !admin;
+  byId('infra-operator-note').hidden = !opOrAdmin || admin;
+  byId('infra-domain-form').hidden = !admin;
+  byId('infra-server-form').hidden = !admin;
+
+  if (syncForms && admin) {
+    populateInfraFormsFromState();
+  }
+
+  // Panel A badges
+  const m = state.infraMailServer;
+  if (m) {
+    const pwBadge = byId('infra-mail-pw-badge');
+    const hasPw = Boolean(m.has_smtp_password);
+    pwBadge.className = `status-pill ${hasPw ? 'status-ok' : 'status-neutral'}`;
+    pwBadge.textContent = hasPw
+      ? state.lang === 'zh'
+        ? '已配置密码 (••••••)'
+        : 'Password Stored (••••••)'
+      : state.lang === 'zh'
+        ? '未设置密码'
+        : 'No Password';
+    byId('infra-mail-clear-pw-wrap').hidden = !hasPw;
+
+    const sent = Number(m.sent_count) || 0;
+    const failed = Number(m.failed_count) || 0;
+    const statsBadge = byId('infra-mail-stats-badge');
+    statsBadge.className = `status-pill ${failed > 0 ? 'status-warn' : 'status-info'} tabular`;
+    statsBadge.textContent =
+      state.lang === 'zh'
+        ? `已发送 ${sent} · 失败 ${failed}`
+        : `Sent ${sent} · Failed ${failed}`;
+  }
+
+  // SOP Target Domain Selector
+  const sopDomSel = byId('infra-sop-domain-select');
+  const prevSopDom = sopDomSel.value;
+  const domainChoices =
+    state.infraDomains.length > 0
+      ? state.infraDomains.map((d) => d.domain)
+      : ['example.com'];
+  sopDomSel.replaceChildren(
+    ...domainChoices.map((dom) =>
+      el('option', { value: dom, selected: dom === prevSopDom, text: dom }),
+    ),
+  );
+
+  // Panel B: Managed Domains
+  byId('infra-domains-count').textContent = String(state.infraDomains.length);
+  const domainsEl = byId('infra-domains-list');
+  if (state.infraDomains.length === 0) {
+    domainsEl.replaceChildren(
+      el('p', {
+        className: 'muted-text',
+        text:
+          state.lang === 'zh'
+            ? '暂无托管域名，可在上方表单中添加。'
+            : 'No managed domains configured yet.',
+      }),
+    );
+  } else {
+    domainsEl.replaceChildren(
+      ...state.infraDomains.map((dom) => {
+        const audit = dom.last_audit || null;
+        const score = audit ? Number(audit.health_score) : null;
+        const scoreTone =
+          score === null
+            ? 'status-neutral'
+            : score >= 100
+              ? 'status-ok'
+              : score >= 60
+                ? 'status-warn'
+                : 'status-danger';
+
+        const pillarPill = (label, ok) => {
+          if (audit === null) {
+            return el('span', { className: 'status-pill status-neutral', text: `${label}: ?` });
+          }
+          return el('span', {
+            className: `status-pill ${ok ? 'status-ok' : 'status-danger'}`,
+            text: `${ok ? '✓' : '✕'} ${label}`,
+          });
+        };
+
+        const records = Array.isArray(dom.records) ? dom.records : [];
+        const tableCaptionId = `dns-caption-${dom.id}`;
+        const recordsTable = el(
+          'details',
+          { open: true },
+          el('summary', {
+            className: 'muted-text',
+            text:
+              state.lang === 'zh'
+                ? `DNS 解析记录 (${records.length} 条)`
+                : `DNS Records (${records.length})`,
+          }),
+          el(
+            'div',
+            {
+              tabIndex: '0',
+              role: 'region',
+              'aria-labelledby': tableCaptionId,
+              className: 'table-wrapper',
+            },
+            el(
+              'table',
+              { className: 'audit-table dns-table' },
+              el('caption', {
+                id: tableCaptionId,
+                text: `${dom.domain} DNS zone records`,
+              }),
+              el(
+                'thead',
+                null,
+                el(
+                  'tr',
+                  null,
+                  el('th', { scope: 'col', text: state.lang === 'zh' ? '类型' : 'Type' }),
+                  el('th', { scope: 'col', text: state.lang === 'zh' ? '主机记录' : 'Name' }),
+                  el('th', { scope: 'col', text: state.lang === 'zh' ? '记录值' : 'Value' }),
+                  el('th', { scope: 'col', text: 'TTL' }),
+                  el('th', { scope: 'col', text: state.lang === 'zh' ? 'Agent 托管' : 'Agent Managed' }),
+                ),
+              ),
+              el(
+                'tbody',
+                null,
+                ...(records.length > 0
+                  ? records.map((rec) =>
+                      el(
+                        'tr',
+                        null,
+                        el('th', { scope: 'row', className: 'mono', text: rec.record_type || 'TXT' }),
+                        el('td', { className: 'mono', text: rec.name || '@' }),
+                        el('td', {
+                          className: 'dns-value-cell',
+                          text:
+                            rec.priority !== undefined && rec.priority !== null
+                              ? `${rec.priority} ${rec.value}`
+                              : rec.value || '',
+                        }),
+                        el('td', { className: 'tabular mono', text: String(rec.ttl ?? 300) }),
+                        el(
+                          'td',
+                          null,
+                          el('span', {
+                            className: `status-pill ${rec.managed_by_agent ? 'status-ok' : 'status-neutral'}`,
+                            text: rec.managed_by_agent
+                              ? state.lang === 'zh'
+                                ? '🤖 Agent 托管'
+                                : '🤖 Agent Managed'
+                              : state.lang === 'zh'
+                                ? '手动'
+                                : 'Manual',
+                          }),
+                        ),
+                      ),
+                    )
+                  : [
+                      el(
+                        'tr',
+                        null,
+                        el('th', { scope: 'row', text: '—' }),
+                        el('td', {
+                          colspan: '4',
+                          className: 'muted-text',
+                          text: state.lang === 'zh' ? '暂无解析记录' : 'No DNS records staged.',
+                        }),
+                      ),
+                    ]),
+              ),
+            ),
+          ),
+        );
+
+        const recs = audit && Array.isArray(audit.recommendations) ? audit.recommendations : [];
+        const recsNode =
+          recs.length > 0
+            ? el(
+                'ul',
+                { className: 'infra-rec-list' },
+                ...recs.map((r) => el('li', { text: r })),
+              )
+            : null;
+
+        return el(
+          'article',
+          { className: 'infra-domain-card' },
+          el(
+            'div',
+            { className: 'infra-domain-top' },
+            el(
+              'div',
+              null,
+              el(
+                'div',
+                { className: 'title-row' },
+                el('strong', { className: 'mono', text: dom.domain }),
+                el('span', {
+                  className: `status-pill ${scoreTone} tabular`,
+                  text:
+                    score !== null
+                      ? state.lang === 'zh'
+                        ? `DNS 健康分 ${score}/100`
+                        : `DNS Health ${score}/100`
+                      : state.lang === 'zh'
+                        ? '尚未体检'
+                        : 'Not Audited',
+                }),
+                el('span', { className: 'badge-neutral mono', text: dom.dns_provider }),
+                el('span', { className: 'badge-neutral mono', text: `DKIM: ${dom.dkim_selector}` }),
+                dom.has_api_token
+                  ? el('span', { className: 'status-pill status-ok', text: 'API Token ✓' })
+                  : null,
+              ),
+              el('div', {
+                className: 'muted-text mono',
+                text: `IP ${dom.primary_host_ip} · Mail ${dom.mail_enabled ? 'ON' : 'OFF'} · Auto-TLS ${dom.auto_tls ? 'ON' : 'OFF'}${dom.dkim_rotated_at ? ` · DKIM rotated ${formatTimestamp(dom.dkim_rotated_at)}` : ''}`,
+              }),
+            ),
+            el(
+              'div',
+              { className: 'infra-dns-pills' },
+              pillarPill('Web', audit && audit.web_ok),
+              pillarPill('MX', audit && audit.mx_ok),
+              pillarPill('SPF', audit && audit.spf_ok),
+              pillarPill('DKIM', audit && audit.dkim_ok),
+              pillarPill('DMARC', audit && audit.dmarc_ok),
+            ),
+          ),
+          recsNode,
+          el(
+            'div',
+            { className: 'btn-group' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              text: t('infra.auditDnsBtn'),
+              onClick: async () => {
+                try {
+                  const res = await apiRequest(
+                    `/api/infra/domains/${encodeURIComponent(dom.id)}/audit`,
+                    { method: 'POST' },
+                  );
+                  const newScore = res && res.audit ? res.audit.health_score : '?';
+                  setBanner(
+                    'infra-feedback-banner',
+                    state.lang === 'zh'
+                      ? `🔍 已完成 ${dom.domain} DNS 审计 (L0)：健康分 ${newScore}/100（Audit #${res.audit_seq ?? '—'}）。`
+                      : `🔍 Audited ${dom.domain} DNS (L0): score ${newScore}/100 (Audit #${res.audit_seq ?? '—'}).`,
+                    Number(newScore) >= 100 ? 'ok' : 'warn',
+                  );
+                  await Promise.all([loadInfraData(false), loadAudit()]);
+                } catch (err) {
+                  setBanner('infra-feedback-banner', `✕ Audit failed: ${err.message}`, 'danger');
+                  showToast(err.message, 'danger');
+                }
+              },
+            }),
+            admin
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary btn-xs',
+                  text: t('infra.autoFixDnsBtn'),
+                  onClick: async () => {
+                    try {
+                      const res = await apiRequest(
+                        `/api/infra/domains/${encodeURIComponent(dom.id)}/apply-dns`,
+                        { method: 'POST' },
+                      );
+                      if (!handleInfraConsentOutcome(`infra.domain.apply_dns (${dom.domain})`, res)) {
+                        await loadInfraData(false);
+                      }
+                    } catch (err) {
+                      setBanner('infra-feedback-banner', `✕ Auto-fix DNS failed: ${err.message}`, 'danger');
+                      showToast(err.message, 'danger');
+                    }
+                  },
+                })
+              : null,
+            admin
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-amber btn-xs',
+                  text: t('infra.rotateDkimBtn'),
+                  onClick: async () => {
+                    try {
+                      const res = await apiRequest(
+                        `/api/infra/domains/${encodeURIComponent(dom.id)}/rotate-dkim`,
+                        { method: 'POST' },
+                      );
+                      if (!handleInfraConsentOutcome(`infra.mail.rotate_dkim (${dom.domain})`, res)) {
+                        await loadInfraData(false);
+                      }
+                    } catch (err) {
+                      setBanner('infra-feedback-banner', `✕ Rotate DKIM failed: ${err.message}`, 'danger');
+                      showToast(err.message, 'danger');
+                    }
+                  },
+                })
+              : null,
+            el('button', {
+              type: 'button',
+              className: 'btn btn-danger-outline btn-xs',
+              text: t('infra.testL3ZoneBtn'),
+              onClick: async () => {
+                try {
+                  await apiRequest('/api/infra/invoke', {
+                    method: 'POST',
+                    body: {
+                      action: 'infra.domain.delete_zone',
+                      params: { domain: dom.domain },
+                    },
+                  });
+                } catch (err) {
+                  setBanner(
+                    'infra-feedback-banner',
+                    state.lang === 'zh'
+                      ? `🚫 Cordon L3 硬拒绝护栏生效（infra.domain.delete_zone）：${err.message} — 拒绝事件已写入 SHA-256 审计链。`
+                      : `🚫 Cordon L3 Hard-Deny enforced (infra.domain.delete_zone): ${err.message} — denial recorded in SHA-256 audit chain.`,
+                    'danger',
+                  );
+                  showToast(
+                    state.lang === 'zh'
+                      ? 'L3 硬拒绝护栏拦截了删除域名区域操作（已审计）'
+                      : 'L3 Hard-Deny blocked DNS zone deletion (audited).',
+                    'warn',
+                  );
+                  await loadAudit();
+                }
+              },
+            }),
+            admin
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-xs',
+                  text: t('infra.editBtn'),
+                  onClick: () => {
+                    state.editingDomainId = dom.id;
+                    byId('infra-dom-name').value = dom.domain || '';
+                    byId('infra-dom-ip').value = dom.primary_host_ip || '';
+                    byId('infra-dom-provider').value = dom.dns_provider || 'manual';
+                    byId('infra-dom-zone-id').value = dom.zone_id || '';
+                    byId('infra-dom-api-endpoint').value = dom.api_endpoint || '';
+                    byId('infra-dom-api-token').value = '';
+                    byId('infra-dom-mail-enabled').checked = Boolean(dom.mail_enabled);
+                    byId('infra-dom-auto-tls').checked = Boolean(dom.auto_tls);
+                    byId('infra-dom-reset-btn').hidden = false;
+                    byId('infra-dom-name').focus();
+                  },
+                })
+              : null,
+            admin
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-danger-outline btn-xs',
+                  text: t('common.delete'),
+                  onClick: async () => {
+                    try {
+                      await apiRequest(`/api/infra/domains/${encodeURIComponent(dom.id)}`, {
+                        method: 'DELETE',
+                      });
+                      showToast(
+                        state.lang === 'zh' ? `已删除域名配置 ${dom.domain}` : `Deleted domain config ${dom.domain}.`,
+                        'info',
+                      );
+                      await loadInfraData(false);
+                    } catch (err) {
+                      showToast(err.message, 'danger');
+                    }
+                  },
+                })
+              : null,
+          ),
+          recordsTable,
+        );
+      }),
+    );
+  }
+
+  // Panel C: Managed Servers
+  byId('infra-servers-count').textContent = String(state.infraServers.length);
+  const serversEl = byId('infra-servers-list');
+  if (state.infraServers.length === 0) {
+    serversEl.replaceChildren(
+      el('p', {
+        className: 'muted-text',
+        text:
+          state.lang === 'zh'
+            ? '暂无托管服务器节点。'
+            : 'No managed servers registered yet.',
+      }),
+    );
+  } else {
+    serversEl.replaceChildren(
+      ...state.infraServers.map((srv) => {
+        const healthTone =
+          srv.status === 'healthy'
+            ? 'status-ok'
+            : srv.status === 'degraded'
+              ? 'status-warn'
+              : srv.status === 'unreachable'
+                ? 'status-danger'
+                : 'status-neutral';
+
+        const svcSelect = el(
+          'select',
+          {
+            className: 'select-compact',
+            'aria-label': `Service to restart on ${srv.name}`,
+          },
+          ...['mox', 'caddy', 'coturn', 'workdeck'].map((svc) =>
+            el('option', {
+              value: svc,
+              selected: svc === defaultServiceForServerRole(srv.role),
+              text: svc,
+            }),
+          ),
+        );
+
+        return el(
+          'article',
+          { className: 'infra-server-card' },
+          el(
+            'div',
+            { className: 'title-row' },
+            el('strong', { text: srv.name }),
+            el('span', { className: `status-pill ${healthTone}`, text: srv.status || 'unknown' }),
+            el('span', { className: 'badge-neutral mono', text: srv.role }),
+            srv.tls_enabled ? el('span', { className: 'badge-neutral', text: 'TLS' }) : null,
+          ),
+          el('div', {
+            className: 'muted-text mono tabular',
+            text: `${srv.host}:${srv.port}${srv.last_latency_ms !== undefined && srv.last_latency_ms !== null ? ` · ${srv.last_latency_ms} ms` : ''}`,
+          }),
+          srv.health_url ? el('div', { className: 'muted-text mono', text: srv.health_url }) : null,
+          srv.last_message
+            ? el('p', {
+                className: 'muted-text',
+                text: `${srv.last_message}${srv.last_checked_at ? ` (${formatTimestamp(srv.last_checked_at)})` : ''}`,
+              })
+            : null,
+          srv.notes ? el('p', { className: 'muted-text', text: srv.notes }) : null,
+          el(
+            'div',
+            { className: 'infra-server-actions' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              text: t('infra.probeBtn'),
+              onClick: async () => {
+                try {
+                  const res = await apiRequest(
+                    `/api/infra/servers/${encodeURIComponent(srv.id)}/probe`,
+                    { method: 'POST' },
+                  );
+                  const probe = res && res.probe ? res.probe : {};
+                  setBanner(
+                    'infra-feedback-banner',
+                    `⚡ ${srv.name}: ${probe.status || 'probed'} (${probe.latency_ms ?? 0} ms) — ${probe.message || ''}`,
+                    probe.status === 'healthy' ? 'ok' : probe.status === 'degraded' ? 'warn' : 'danger',
+                  );
+                  await loadInfraData(false);
+                } catch (err) {
+                  showToast(`Probe failed: ${err.message}`, 'danger');
+                }
+              },
+            }),
+            admin ? svcSelect : null,
+            admin
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-amber btn-xs',
+                  text: t('infra.restartServiceBtn'),
+                  onClick: async () => {
+                    const service = svcSelect.value || 'mox';
+                    try {
+                      const res = await apiRequest(
+                        `/api/infra/servers/${encodeURIComponent(srv.id)}/restart-service`,
+                        {
+                          method: 'POST',
+                          body: { service },
+                        },
+                      );
+                      if (
+                        !handleInfraConsentOutcome(
+                          `infra.server.restart_service (${srv.name}:${service})`,
+                          res,
+                        )
+                      ) {
+                        await loadInfraData(false);
+                      }
+                    } catch (err) {
+                      setBanner('infra-feedback-banner', `✕ Restart failed: ${err.message}`, 'danger');
+                      showToast(err.message, 'danger');
+                    }
+                  },
+                })
+              : null,
+            admin
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-xs',
+                  text: t('infra.editBtn'),
+                  onClick: () => {
+                    state.editingServerId = srv.id;
+                    byId('infra-srv-name').value = srv.name || '';
+                    byId('infra-srv-role').value = srv.role || 'web_proxy';
+                    byId('infra-srv-host').value = srv.host || '';
+                    byId('infra-srv-port').value = String(srv.port ?? 443);
+                    byId('infra-srv-health-url').value = srv.health_url || '';
+                    byId('infra-srv-hook-url').value = srv.agent_hook_url || '';
+                    byId('infra-srv-hook-secret').value = '';
+                    byId('infra-srv-notes').value = srv.notes || '';
+                    byId('infra-srv-tls').checked = Boolean(srv.tls_enabled);
+                    byId('infra-srv-reset-btn').hidden = false;
+                    byId('infra-srv-name').focus();
+                  },
+                })
+              : null,
+            admin
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-danger-outline btn-xs',
+                  text: t('common.delete'),
+                  onClick: async () => {
+                    try {
+                      await apiRequest(`/api/infra/servers/${encodeURIComponent(srv.id)}`, {
+                        method: 'DELETE',
+                      });
+                      showToast(
+                        state.lang === 'zh' ? `已删除服务器「${srv.name}」` : `Deleted server '${srv.name}'.`,
+                        'info',
+                      );
+                      await loadInfraData(false);
+                    } catch (err) {
+                      showToast(err.message, 'danger');
+                    }
+                  },
+                })
+              : null,
+          ),
+        );
+      }),
+    );
+  }
+}
+
+function initInfraHandlers() {
+  byId('infra-refresh-btn').addEventListener('click', () => loadInfraData(true));
+
+  // Panel A1: Mail Server Save + Test
+  byId('infra-mail-server-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('infra-mail-status-banner', '');
+    const smtpPass = byId('infra-mail-smtp-pass').value;
+    const payload = {
+      mode: byId('infra-mail-mode').value,
+      primary_domain: byId('infra-mail-domain').value.trim(),
+      from_address: byId('infra-mail-from-addr').value.trim(),
+      from_name: byId('infra-mail-from-name').value.trim(),
+      smtp_host: byId('infra-mail-smtp-host').value.trim(),
+      smtp_port: Number(byId('infra-mail-smtp-port').value) || 587,
+      smtp_tls: byId('infra-mail-smtp-tls').value,
+      smtp_username: byId('infra-mail-smtp-user').value.trim(),
+      clear_smtp_password: Boolean(byId('infra-mail-clear-pw').checked),
+      imap_host: byId('infra-mail-imap-host').value.trim(),
+      imap_port: Number(byId('infra-mail-imap-port').value) || 993,
+      imap_tls: Boolean(byId('infra-mail-imap-tls').checked),
+    };
+    if (smtpPass.trim()) {
+      payload.smtp_password = smtpPass;
+    }
+    try {
+      const res = await apiRequest('/api/admin/mail-server', {
+        method: 'PUT',
+        body: payload,
+      });
+      state.infraMailServer = res && res.mail_server ? res.mail_server : res;
+      populateInfraFormsFromState();
+      renderInfraView(false);
+      setBanner(
+        'infra-mail-status-banner',
+        state.lang === 'zh' ? '✓ 企业邮件服务器配置已保存。' : '✓ Enterprise mail server configuration saved.',
+        'ok',
+      );
+      showToast(state.lang === 'zh' ? '邮件服务器配置已保存' : 'Mail server config saved.', 'ok');
+    } catch (err) {
+      setBanner('infra-mail-status-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  byId('infra-mail-test-btn').addEventListener('click', async () => {
+    setBanner(
+      'infra-mail-status-banner',
+      state.lang === 'zh' ? '正在测试 SMTP 连通性...' : 'Testing SMTP connection...',
+      'info',
+    );
+    const testRecipient = byId('infra-mail-test-recipient').value.trim();
+    try {
+      const res = await apiRequest('/api/admin/mail-server/test', {
+        method: 'POST',
+        body: testRecipient ? { test_recipient: testRecipient } : {},
+      });
+      const ok = Boolean(res && res.ok);
+      const latency = res && res.latency_ms !== undefined ? `${res.latency_ms} ms` : '—';
+      const bannerTxt = res && res.banner ? ` · Banner: ${res.banner}` : '';
+      setBanner(
+        'infra-mail-status-banner',
+        `${ok ? '✓' : '✕'} ${res && res.message ? res.message : ''} (${latency}${bannerTxt})`,
+        ok ? 'ok' : 'danger',
+      );
+      await loadInfraData(false);
+    } catch (err) {
+      setBanner('infra-mail-status-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  // Panel A2: Registration Policy
+  byId('infra-reg-policy-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setBanner('infra-reg-status-banner', '');
+    const domainsCsv = byId('infra-reg-domains').value
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    try {
+      const saved = await apiRequest('/api/admin/registration', {
+        method: 'PUT',
+        body: {
+          mode: byId('infra-reg-mode').value,
+          allowed_domains: domainsCsv,
+          require_email_verification: Boolean(byId('infra-reg-verify').checked),
+          default_role: byId('infra-reg-default-role').value,
+        },
+      });
+      state.infraRegistration = saved;
+      populateInfraFormsFromState();
+      await loadAuthStatus();
+      setBanner(
+        'infra-reg-status-banner',
+        state.lang === 'zh' ? '✓ 账号注册策略已更新并立即生效。' : '✓ Registration policy saved and applied.',
+        'ok',
+      );
+      showToast(state.lang === 'zh' ? '注册策略已保存' : 'Registration policy saved.', 'ok');
+    } catch (err) {
+      setBanner('infra-reg-status-banner', `✕ ${err.message}`, 'danger');
+    }
+  });
+
+  // Panel B: Upsert Managed Domain
+  const resetDomainForm = () => {
+    state.editingDomainId = null;
+    byId('infra-dom-name').value = '';
+    byId('infra-dom-ip').value = '198.51.100.10';
+    byId('infra-dom-provider').value = 'manual';
+    byId('infra-dom-zone-id').value = '';
+    byId('infra-dom-api-endpoint').value = '';
+    byId('infra-dom-api-token').value = '';
+    byId('infra-dom-mail-enabled').checked = true;
+    byId('infra-dom-auto-tls').checked = true;
+    byId('infra-dom-reset-btn').hidden = true;
+  };
+  byId('infra-dom-reset-btn').addEventListener('click', resetDomainForm);
+
+  byId('infra-domain-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const apiToken = byId('infra-dom-api-token').value.trim();
+    const payload = {
+      id: state.editingDomainId || undefined,
+      domain: byId('infra-dom-name').value.trim(),
+      primary_host_ip: byId('infra-dom-ip').value.trim(),
+      dns_provider: byId('infra-dom-provider').value,
+      zone_id: byId('infra-dom-zone-id').value.trim() || undefined,
+      api_endpoint: byId('infra-dom-api-endpoint').value.trim() || undefined,
+      api_token: apiToken || undefined,
+      mail_enabled: Boolean(byId('infra-dom-mail-enabled').checked),
+      auto_tls: Boolean(byId('infra-dom-auto-tls').checked),
+    };
+    try {
+      await apiRequest('/api/infra/domains', {
+        method: 'POST',
+        body: payload,
+      });
+      resetDomainForm();
+      await loadInfraData(false);
+      showToast(state.lang === 'zh' ? '托管域名已保存' : 'Managed domain saved.', 'ok');
+    } catch (err) {
+      setBanner('infra-feedback-banner', `✕ ${err.message}`, 'danger');
+      showToast(err.message, 'danger');
+    }
+  });
+
+  // Panel C: Upsert Managed Server
+  const resetServerForm = () => {
+    state.editingServerId = null;
+    byId('infra-srv-name').value = '';
+    byId('infra-srv-role').value = 'web_proxy';
+    byId('infra-srv-host').value = '';
+    byId('infra-srv-port').value = '443';
+    byId('infra-srv-health-url').value = '';
+    byId('infra-srv-hook-url').value = '';
+    byId('infra-srv-hook-secret').value = '';
+    byId('infra-srv-notes').value = '';
+    byId('infra-srv-tls').checked = true;
+    byId('infra-srv-reset-btn').hidden = true;
+  };
+  byId('infra-srv-reset-btn').addEventListener('click', resetServerForm);
+
+  byId('infra-server-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const hookSecret = byId('infra-srv-hook-secret').value.trim();
+    const payload = {
+      id: state.editingServerId || undefined,
+      name: byId('infra-srv-name').value.trim(),
+      role: byId('infra-srv-role').value,
+      host: byId('infra-srv-host').value.trim(),
+      port: Number(byId('infra-srv-port').value) || 443,
+      health_url: byId('infra-srv-health-url').value.trim() || undefined,
+      agent_hook_url: byId('infra-srv-hook-url').value.trim() || undefined,
+      agent_hook_secret: hookSecret || undefined,
+      tls_enabled: Boolean(byId('infra-srv-tls').checked),
+      notes: byId('infra-srv-notes').value.trim(),
+    };
+    try {
+      await apiRequest('/api/infra/servers', {
+        method: 'POST',
+        body: payload,
+      });
+      resetServerForm();
+      await loadInfraData(false);
+      showToast(state.lang === 'zh' ? '托管服务器已保存' : 'Managed server saved.', 'ok');
+    } catch (err) {
+      setBanner('infra-feedback-banner', `✕ ${err.message}`, 'danger');
+      showToast(err.message, 'danger');
+    }
+  });
+
+  // Panel C: Waybook Infra SOP Quick-Launch Buttons
+  byId('infra-run-sop-setup-btn').addEventListener('click', () => {
+    triggerInfraSop('infra-domain-mail-setup', byId('infra-sop-domain-select').value);
+  });
+  byId('infra-run-sop-dkim-btn').addEventListener('click', () => {
+    triggerInfraSop('infra-mail-dkim-rotation', byId('infra-sop-domain-select').value);
+  });
+  byId('infra-open-sop-gates-btn').addEventListener('click', () => {
+    switchView('copilot');
+    const heading = byId('sop-pending-heading');
+    if (heading) heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+}
+
+// ============================================================================
 // Bootstrap & Full Workspace Synchronization
 // ============================================================================
 
@@ -9083,7 +11710,9 @@ async function refreshAllData() {
     loadDirectory(),
     loadChannels(),
     loadMessages({ reset: true }),
+    loadMail(),
     loadDocs(),
+    loadDrive(),
     loadTasks(),
     loadApprovals(),
     loadConsents(),
@@ -9093,6 +11722,7 @@ async function refreshAllData() {
     loadCopilotStatus(),
     loadSops(),
     loadAudit(),
+    isOperatorOrAdmin() ? loadInfraData(true) : Promise.resolve(),
   ]);
 }
 
@@ -9116,12 +11746,15 @@ function bootstrap() {
   initSearchDialog();
   initConsentDialog();
   initMessengerHandlers();
+  initMailHandlers();
   initDocsHandlers();
+  initDriveHandlers();
   initTasksHandlers();
   initApprovalsHandlers();
   initCalendarAndMeetingHandlers();
   initPanelsHandlers();
   initCopilotAndSopsHandlers();
+  initInfraHandlers();
   initDirectoryHandlers();
 
   byId('refresh-all-btn').addEventListener('click', async () => {

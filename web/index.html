@@ -39,10 +39,20 @@
           <span class="nav-label" data-i18n="nav.messenger">Messenger</span>
           <span id="nav-badge-messenger" class="nav-badge">0</span>
         </button>
+        <button type="button" class="nav-item" data-view="mail" aria-current="false">
+          <span class="nav-icon" aria-hidden="true">&#9993;&#65039;</span>
+          <span class="nav-label" data-i18n="nav.mail">Enterprise Mail</span>
+          <span id="badge-mail-unread" class="nav-badge">0</span>
+        </button>
         <button type="button" class="nav-item" data-view="docs" aria-current="false">
           <span class="nav-icon" aria-hidden="true">&#128196;</span>
           <span class="nav-label" data-i18n="nav.docs">Docs &amp; Wiki</span>
           <span id="nav-badge-docs" class="nav-badge">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="drive" aria-current="false">
+          <span class="nav-icon" aria-hidden="true">&#128193;</span>
+          <span class="nav-label" data-i18n="nav.drive">Team Drive</span>
+          <span id="nav-badge-drive" class="nav-badge">0</span>
         </button>
         <button type="button" class="nav-item" data-view="tasks" aria-current="false">
           <span class="nav-icon" aria-hidden="true">&#9989;</span>
@@ -68,6 +78,11 @@
           <span class="nav-icon" aria-hidden="true">&#129302;</span>
           <span class="nav-label" data-i18n="nav.copilot">Copilot, SOPs &amp; Audit</span>
           <span id="nav-badge-copilot" class="nav-badge">0</span>
+        </button>
+        <button type="button" id="nav-item-infra" class="nav-item" data-view="infra" aria-current="false" hidden>
+          <span class="nav-icon" aria-hidden="true">&#127760;</span>
+          <span class="nav-label" data-i18n="nav.infra">Servers &amp; Domains</span>
+          <span id="nav-badge-infra" class="nav-badge">0</span>
         </button>
         <button type="button" class="nav-item" data-view="directory" aria-current="false">
           <span class="nav-icon" aria-hidden="true">&#128101;</span>
@@ -350,7 +365,148 @@
         </section>
 
         <!-- ===============================================================
-             VIEW 2: DOCS & WIKI (Spaces, Block Editor, History, Comments, Graph)
+             VIEW 2: ENTERPRISE MAIL (Inbox, Sent, Drafts, Starred, Bridges)
+             =============================================================== -->
+        <section id="view-mail" class="workspace-view" aria-labelledby="mail-heading" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="mail-heading" data-i18n="mail.title">Enterprise Mail</h1>
+              <p class="view-subtitle" data-i18n="mail.subtitle">Internal &amp; SMTP enterprise webmail with drafts, attachments, calendar .ics invites, Mail-to-Task, and Channel forwarding.</p>
+            </div>
+            <div class="view-actions">
+              <button type="button" id="mail-compose-btn" class="btn btn-primary btn-sm" data-i18n="mail.composeBtn">+ Compose</button>
+              <button type="button" id="mail-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="common.refresh">Refresh</button>
+            </div>
+          </div>
+
+          <div class="mail-layout">
+            <aside class="panel-card mail-sidebar" aria-label="Mail folders and search">
+              <search class="mail-search-box">
+                <label class="visually-hidden" for="mail-search-input" data-i18n="mail.searchLabel">Search mailbox</label>
+                <input id="mail-search-input" name="mail_q" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-i18n-placeholder="mail.searchPlaceholder" placeholder="Search subject, sender, body...">
+              </search>
+
+              <ul class="mail-folder-list" aria-label="Mailbox folders">
+                <li>
+                  <button type="button" class="channel-btn mail-folder-btn" data-mail-folder="inbox" aria-current="true">
+                    <span data-i18n="mail.folderInbox">Inbox</span>
+                    <span id="mail-folder-unread-pill" class="badge-neutral tabular">0</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="channel-btn mail-folder-btn" data-mail-folder="sent" aria-current="false">
+                    <span data-i18n="mail.folderSent">Sent</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="channel-btn mail-folder-btn" data-mail-folder="drafts" aria-current="false">
+                    <span data-i18n="mail.folderDrafts">Drafts</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="channel-btn mail-folder-btn" data-mail-folder="starred" aria-current="false">
+                    <span data-i18n="mail.folderStarred">Starred</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="channel-btn mail-folder-btn" data-mail-folder="archive" aria-current="false">
+                    <span data-i18n="mail.folderArchive">Archive</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="channel-btn mail-folder-btn" data-mail-folder="trash" aria-current="false">
+                    <span data-i18n="mail.folderTrash">Trash</span>
+                  </button>
+                </li>
+              </ul>
+            </aside>
+
+            <section class="panel-card mail-list-card" aria-labelledby="mail-list-heading">
+              <div class="card-header">
+                <h2 id="mail-list-heading" data-i18n="mail.folderInbox">Inbox</h2>
+                <span id="mail-list-count" class="badge-neutral tabular">0</span>
+              </div>
+              <div id="mail-message-list" class="mail-message-list"></div>
+            </section>
+
+            <section class="panel-card mail-reader-card" aria-labelledby="mail-reader-subject">
+              <div id="mail-reader-empty" class="mail-reader-empty">
+                <p class="muted-text" data-i18n="mail.selectMessage">Select an email to read, reply, convert into a Kanban task, or forward into a team channel.</p>
+              </div>
+
+              <div id="mail-reader-content" class="stack-md" hidden>
+                <div class="mail-reader-header">
+                  <div class="title-row">
+                    <h2 id="mail-reader-subject">—</h2>
+                    <span id="mail-reader-delivery-pill" class="badge-neutral mono">internal</span>
+                    <span id="mail-reader-ics-badge" class="status-pill status-info" hidden data-i18n="mail.icsBadge">Calendar .ics</span>
+                    <span id="mail-reader-task-badge" class="status-pill status-ok mono" hidden></span>
+                  </div>
+                </div>
+
+                <dl class="consent-details mail-headers-dl">
+                  <div class="detail-row">
+                    <dt data-i18n="mail.headerFrom">From</dt>
+                    <dd id="mail-reader-from" class="mono">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="mail.headerTo">To</dt>
+                    <dd id="mail-reader-to" class="mono">—</dd>
+                  </div>
+                  <div id="mail-reader-cc-row" class="detail-row" hidden>
+                    <dt data-i18n="mail.headerCc">Cc</dt>
+                    <dd id="mail-reader-cc" class="mono">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="mail.headerDate">Date</dt>
+                    <dd id="mail-reader-date" class="tabular">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="mail.headerStatus">Delivery</dt>
+                    <dd id="mail-reader-status" class="mono">—</dd>
+                  </div>
+                </dl>
+
+                <div class="mail-action-bar">
+                  <div class="btn-group">
+                    <button type="button" id="mail-action-reply-btn" class="btn btn-primary btn-xs" data-i18n="mail.replyBtn">Reply</button>
+                    <button type="button" id="mail-action-edit-draft-btn" class="btn btn-secondary btn-xs" hidden data-i18n="mail.editDraftBtn">Edit Draft</button>
+                    <button type="button" id="mail-action-star-btn" class="btn btn-secondary btn-xs" data-i18n="mail.starBtn">Star</button>
+                    <button type="button" id="mail-action-read-btn" class="btn btn-secondary btn-xs" data-i18n="mail.markUnreadBtn">Mark Unread</button>
+                    <button type="button" id="mail-action-archive-btn" class="btn btn-secondary btn-xs" data-i18n="mail.archiveBtn">Archive</button>
+                    <button type="button" id="mail-action-delete-btn" class="btn btn-danger-outline btn-xs" data-i18n="common.delete">Delete</button>
+                  </div>
+                  <div class="mail-bridge-bar">
+                    <button type="button" id="mail-action-to-task-btn" class="btn btn-emerald btn-xs" data-i18n="mail.toTaskBtn">&#9989; Convert to Kanban Task</button>
+                    <div class="inline-select">
+                      <label class="visually-hidden" for="mail-forward-channel-select" data-i18n="mail.forwardChannelLabel">Target channel</label>
+                      <select id="mail-forward-channel-select" class="select-compact" aria-label="Target channel"></select>
+                      <button type="button" id="mail-action-forward-btn" class="btn btn-secondary btn-xs" data-i18n="mail.forwardChannelBtn">&#128172; Forward to Channel</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="mail-reader-body" class="mail-body-box"></div>
+
+                <div id="mail-reader-ics-box" class="secret-reveal-box stack-xs" hidden>
+                  <div class="secret-reveal-top">
+                    <strong data-i18n="mail.icsAttachmentTitle">Calendar Invitation (.ics)</strong>
+                    <button type="button" id="mail-download-ics-btn" class="btn btn-secondary btn-xs" data-i18n="calendar.downloadIcs">Download .ics</button>
+                  </div>
+                  <pre id="mail-reader-ics-preview" class="code-block"></pre>
+                </div>
+
+                <div id="mail-reader-attachments-wrap" class="stack-xs" hidden>
+                  <h3 class="subheading" data-i18n="mail.attachmentsTitle">Attachments</h3>
+                  <div id="mail-reader-attachments" class="message-attachments"></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ===============================================================
+             VIEW 3: DOCS & WIKI (Spaces, Block Editor, History, Comments, Graph)
              =============================================================== -->
         <section id="view-docs" class="workspace-view" aria-labelledby="docs-heading" hidden>
           <div class="view-header">
@@ -511,7 +667,97 @@
         </section>
 
         <!-- ===============================================================
-             VIEW 3: TASKS & KANBAN
+             VIEW 4: SHARED TEAM DRIVE (Folders & Content-Addressed Files)
+             =============================================================== -->
+        <section id="view-drive" class="workspace-view" aria-labelledby="drive-heading" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="drive-heading" data-i18n="drive.title">Team Drive</h1>
+              <p class="view-subtitle" data-i18n="drive.subtitle">Company, department, and personal file folders backed by streaming 64 MiB SHA-256 content-addressed storage.</p>
+            </div>
+            <div class="view-actions">
+              <label class="btn btn-primary btn-sm file-upload-label" for="drive-upload-input">
+                <span aria-hidden="true">&#11014;&#65039;</span>
+                <span data-i18n="drive.uploadBtn">Upload to Drive</span>
+              </label>
+              <input id="drive-upload-input" type="file" class="visually-hidden">
+              <button type="button" id="drive-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="common.refresh">Refresh</button>
+            </div>
+          </div>
+
+          <div class="drive-layout">
+            <aside class="panel-card drive-sidebar" aria-label="Team Drive folders">
+              <div class="card-header">
+                <h2 data-i18n="drive.folders">Folders</h2>
+                <button type="button" id="toggle-new-drive-folder-btn" class="btn btn-secondary btn-xs" data-i18n="drive.newFolderBtn">+ New Folder</button>
+              </div>
+
+              <form id="new-drive-folder-form" class="compact-form stack-xs" hidden>
+                <div class="field">
+                  <label for="new-drive-folder-name" data-i18n="drive.folderName">Folder Name</label>
+                  <input id="new-drive-folder-name" name="name" type="text" required autocomplete="off" placeholder="Release Artifacts">
+                </div>
+                <div class="field">
+                  <label for="new-drive-folder-scope" data-i18n="drive.folderScope">Scope</label>
+                  <select id="new-drive-folder-scope" name="scope">
+                    <option value="company" data-i18n="drive.scopeCompany">Company</option>
+                    <option value="department" data-i18n="drive.scopeDepartment">Department</option>
+                    <option value="personal" data-i18n="drive.scopePersonal">Personal</option>
+                  </select>
+                </div>
+                <div class="btn-group">
+                  <button type="submit" class="btn btn-primary btn-xs" data-i18n="common.create">Create</button>
+                  <button type="button" id="cancel-new-drive-folder-btn" class="btn btn-secondary btn-xs" data-i18n="common.cancel">Cancel</button>
+                </div>
+              </form>
+
+              <ul id="drive-folder-list" class="channel-list"></ul>
+            </aside>
+
+            <section class="panel-card drive-files-card" aria-labelledby="drive-active-folder-title">
+              <div class="card-header">
+                <div>
+                  <h2 id="drive-active-folder-title" data-i18n="drive.allFiles">All Drive Files</h2>
+                  <p id="drive-upload-status" class="muted-text" role="status"></p>
+                </div>
+                <div class="btn-group">
+                  <span id="drive-files-count" class="badge-neutral tabular">0</span>
+                </div>
+              </div>
+
+              <div class="drive-toolbar">
+                <search class="field field-grow">
+                  <label class="visually-hidden" for="drive-search-input" data-i18n="drive.searchLabel">Filter Drive files</label>
+                  <input id="drive-search-input" name="drive_q" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-i18n-placeholder="drive.searchPlaceholder" placeholder="Filter by filename or description...">
+                </search>
+                <div class="field field-grow">
+                  <label class="visually-hidden" for="drive-upload-desc" data-i18n="drive.uploadDescLabel">Upload note</label>
+                  <input id="drive-upload-desc" name="description" type="text" autocomplete="off" data-i18n-placeholder="drive.uploadDescPlaceholder" placeholder="Optional description for next file upload...">
+                </div>
+              </div>
+
+              <div tabindex="0" role="region" aria-labelledby="drive-table-caption" class="table-wrapper">
+                <table id="drive-files-table" class="audit-table drive-table">
+                  <caption id="drive-table-caption" data-i18n="drive.tableCaption">Shared Team Drive files</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" data-i18n="drive.colFile">File</th>
+                      <th scope="col" data-i18n="drive.colSize">Size</th>
+                      <th scope="col" data-i18n="drive.colUploader">Uploader</th>
+                      <th scope="col" data-i18n="drive.colSha">SHA-256</th>
+                      <th scope="col" data-i18n="drive.colFolder">Move Folder</th>
+                      <th scope="col" data-i18n="drive.colActions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="drive-files-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ===============================================================
+             VIEW 5: TASKS & KANBAN
              =============================================================== -->
         <section id="view-tasks" class="workspace-view" aria-labelledby="tasks-heading" hidden>
           <div class="view-header">
@@ -788,6 +1034,10 @@
                   <legend data-i18n="calendar.attendees">Attendees</legend>
                   <div id="cal-attendees-picker" class="checkbox-pill-grid"></div>
                 </fieldset>
+                <div class="checkbox-field">
+                  <input id="cal-send-invites" name="send_invites" type="checkbox" checked>
+                  <label for="cal-send-invites" data-i18n="calendar.sendInvites">Send .ics Email Invites</label>
+                </div>
                 <div class="form-actions">
                   <span id="cal-submit-status" class="muted-text" role="status"></span>
                   <button type="submit" class="btn btn-primary btn-sm" data-i18n="calendar.scheduleBtn">Schedule Meeting</button>
@@ -1001,6 +1251,8 @@
                 <button type="button" class="prompt-chip prompt-chip-l2" data-copilot-prompt="/restart panel-room-301">/restart panel-room-301 (L2)</button>
                 <button type="button" class="prompt-chip" data-copilot-prompt="工作区概览">工作区概览</button>
                 <button type="button" class="prompt-chip" data-copilot-prompt="创建任务：巡检会议室投屏">创建任务：巡检投屏</button>
+                <button type="button" class="prompt-chip" data-copilot-prompt="检查域名 example.com DNS" data-copilot-prompt-en="audit dns example.com" data-copilot-prompt-zh="检查域名 example.com DNS" data-i18n="copilot.chipAuditDns">检查 example.com 域名 DNS</button>
+                <button type="button" class="prompt-chip prompt-chip-l2" data-copilot-prompt="修复域名解析 example.com" data-copilot-prompt-en="fix dns example.com" data-copilot-prompt-zh="修复域名解析 example.com" data-i18n="copilot.chipFixDns">自动修复 example.com 邮件域名解析</button>
               </div>
 
               <div id="copilot-messages" class="copilot-stream" aria-live="polite"></div>
@@ -1118,7 +1370,333 @@
         </section>
 
         <!-- ===============================================================
-             VIEW 8: DIRECTORY & ADMIN (Org Tree, Members, Invites, Backup)
+             VIEW 10: SERVERS, DOMAINS & MAIL OPS + AGENT AUTO-OPS
+             =============================================================== -->
+        <section id="view-infra" class="workspace-view" aria-labelledby="infra-heading" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="infra-heading" data-i18n="infra.title">Servers &amp; Domains Ops</h1>
+              <p class="view-subtitle" data-i18n="infra.subtitle">Configure enterprise mail servers, self-registration policies, managed domains with pure-Rust DNS/DKIM auditing, managed servers, and Cordon L0–L3 autonomous infra SOPs.</p>
+            </div>
+            <div class="view-actions">
+              <button type="button" id="infra-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="common.refresh">Refresh</button>
+            </div>
+          </div>
+
+          <div id="infra-feedback-banner" class="inline-banner" role="status" hidden></div>
+          <div id="infra-operator-note" class="inline-banner tone-info" role="status" hidden data-i18n="infra.operatorNote">Operator read/probe mode: DNS audits, server health probes, and Waybook SOP triggers are enabled. Mail server, registration policy, and mutation settings require Admin or Owner role.</div>
+
+          <!-- PANEL A: MAIL SERVER & REGISTRATION POLICY (ADMIN/OWNER) -->
+          <div id="infra-panel-a" class="infra-admin-grid" hidden>
+            <section class="panel-card" aria-labelledby="infra-mail-heading">
+              <div class="card-header">
+                <div>
+                  <h2 id="infra-mail-heading" data-i18n="infra.mailHeading">Enterprise Mail Server (SMTP / IMAP / Mox)</h2>
+                  <p class="muted-text" data-i18n="infra.mailDesc">Configure outbound SMTP relay or co-managed Mox mail transport with live connectivity verification.</p>
+                </div>
+                <div class="btn-group">
+                  <span id="infra-mail-pw-badge" class="badge-neutral">No Password</span>
+                  <span id="infra-mail-stats-badge" class="status-pill status-info tabular">Sent 0 · Failed 0</span>
+                </div>
+              </div>
+
+              <form id="infra-mail-server-form" class="stack-sm" aria-labelledby="infra-mail-heading">
+                <div class="form-row-2">
+                  <div class="field">
+                    <label for="infra-mail-mode" data-i18n="infra.mailMode">Transport Mode</label>
+                    <select id="infra-mail-mode" name="mode">
+                      <option value="internal_only" data-i18n="infra.mailModeInternal">Internal Only</option>
+                      <option value="external_smtp" data-i18n="infra.mailModeSmtp">External SMTP Relay</option>
+                      <option value="managed_mox" data-i18n="infra.mailModeMox">Managed Mox Server</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="infra-mail-domain" data-i18n="infra.primaryDomain">Primary Domain</label>
+                    <input id="infra-mail-domain" name="primary_domain" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="example.com">
+                  </div>
+                </div>
+
+                <div class="form-row-2">
+                  <div class="field">
+                    <label for="infra-mail-from-addr" data-i18n="infra.fromAddress">From Address</label>
+                    <input id="infra-mail-from-addr" name="from_address" type="email" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="noreply@example.com">
+                  </div>
+                  <div class="field">
+                    <label for="infra-mail-from-name" data-i18n="infra.fromName">From Display Name</label>
+                    <input id="infra-mail-from-name" name="from_name" type="text" required autocomplete="off" placeholder="Workdeck Mail">
+                  </div>
+                </div>
+
+                <div class="form-row-3">
+                  <div class="field">
+                    <label for="infra-mail-smtp-host" data-i18n="infra.smtpHost">SMTP Host</label>
+                    <input id="infra-mail-smtp-host" name="smtp_host" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="mail.example.com">
+                  </div>
+                  <div class="field">
+                    <label for="infra-mail-smtp-port" data-i18n="infra.smtpPort">SMTP Port</label>
+                    <input id="infra-mail-smtp-port" name="smtp_port" type="number" min="1" max="65535" value="587" required>
+                  </div>
+                  <div class="field">
+                    <label for="infra-mail-smtp-tls" data-i18n="infra.smtpTls">SMTP TLS</label>
+                    <select id="infra-mail-smtp-tls" name="smtp_tls">
+                      <option value="start_tls">STARTTLS (587)</option>
+                      <option value="implicit_tls">Implicit TLS (465)</option>
+                      <option value="plain_loopback">Plain Loopback (127.0.0.1)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-row-2">
+                  <div class="field">
+                    <label for="infra-mail-smtp-user" data-i18n="infra.smtpUser">SMTP Username</label>
+                    <input id="infra-mail-smtp-user" name="smtp_username" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="mailer@example.com">
+                  </div>
+                  <div class="field">
+                    <label for="infra-mail-smtp-pass" data-i18n="infra.smtpPassword">SMTP Password (Write-Only)</label>
+                    <input id="infra-mail-smtp-pass" name="smtp_password" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" data-i18n-placeholder="infra.smtpPassPlaceholder" placeholder="Leave blank to keep stored secret">
+                  </div>
+                </div>
+
+                <div id="infra-mail-clear-pw-wrap" class="checkbox-field" hidden>
+                  <input id="infra-mail-clear-pw" name="clear_smtp_password" type="checkbox">
+                  <label for="infra-mail-clear-pw" data-i18n="infra.clearSmtpPass">Clear stored SMTP password on save</label>
+                </div>
+
+                <div class="form-row-3">
+                  <div class="field">
+                    <label for="infra-mail-imap-host" data-i18n="infra.imapHost">IMAP Host (Optional)</label>
+                    <input id="infra-mail-imap-host" name="imap_host" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="mail.example.com">
+                  </div>
+                  <div class="field">
+                    <label for="infra-mail-imap-port" data-i18n="infra.imapPort">IMAP Port</label>
+                    <input id="infra-mail-imap-port" name="imap_port" type="number" min="1" max="65535" value="993">
+                  </div>
+                  <div class="checkbox-field align-end">
+                    <input id="infra-mail-imap-tls" name="imap_tls" type="checkbox" checked>
+                    <label for="infra-mail-imap-tls" data-i18n="infra.imapTls">IMAP TLS</label>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="infra-mail-test-recipient" data-i18n="infra.testRecipient">Test Recipient Email (Optional)</label>
+                  <input id="infra-mail-test-recipient" name="test_recipient" type="email" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="alice@example.com">
+                </div>
+
+                <div class="form-actions">
+                  <button type="button" id="infra-mail-test-btn" class="btn btn-secondary btn-sm" data-i18n="infra.testSmtpBtn">Test SMTP Connection</button>
+                  <button type="submit" class="btn btn-primary btn-sm" data-i18n="infra.saveMailBtn">Save Mail Server</button>
+                </div>
+              </form>
+
+              <div id="infra-mail-status-banner" class="inline-banner" role="status" hidden></div>
+            </section>
+
+            <section class="panel-card" aria-labelledby="infra-reg-heading">
+              <div class="card-header">
+                <div>
+                  <h2 id="infra-reg-heading" data-i18n="infra.regHeading">Account Registration Policy</h2>
+                  <p class="muted-text" data-i18n="infra.regDesc">Control whether new teammates join strictly by invite code, corporate email domain allowlist, or open self-registration.</p>
+                </div>
+              </div>
+
+              <form id="infra-reg-policy-form" class="stack-sm" aria-labelledby="infra-reg-heading">
+                <div class="field">
+                  <label for="infra-reg-mode" data-i18n="infra.regMode">Registration Mode</label>
+                  <select id="infra-reg-mode" name="mode">
+                    <option value="invite_only" data-i18n="infra.regInviteOnly">Invite Only (Strictest)</option>
+                    <option value="domain_allowlist" data-i18n="infra.regDomainAllowlist">Domain Allowlist</option>
+                    <option value="open" data-i18n="infra.regOpen">Open Registration</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="infra-reg-domains" data-i18n="infra.allowedDomains">Allowed Email Domains (CSV)</label>
+                  <input id="infra-reg-domains" name="allowed_domains" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="example.com,corp.example.org">
+                  <span class="field-hint" data-i18n="infra.allowedDomainsHint">Used when mode is Domain Allowlist (comma-separated lowercase domains).</span>
+                </div>
+                <div class="checkbox-field">
+                  <input id="infra-reg-verify" name="require_email_verification" type="checkbox" checked>
+                  <label for="infra-reg-verify" data-i18n="infra.requireEmailVerify">Require 6-digit email verification code for self-registration</label>
+                </div>
+                <div class="field">
+                  <label for="infra-reg-default-role" data-i18n="infra.defaultRole">Default Role for Self-Registered Users</label>
+                  <select id="infra-reg-default-role" name="default_role">
+                    <option value="member">member</option>
+                    <option value="operator">operator</option>
+                    <option value="admin">admin</option>
+                    <option value="guest">guest</option>
+                  </select>
+                </div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-sm" data-i18n="infra.saveRegBtn">Save Registration Policy</button>
+                </div>
+              </form>
+
+              <div id="infra-reg-status-banner" class="inline-banner" role="status" hidden></div>
+            </section>
+          </div>
+
+          <!-- PANEL B: MANAGED DOMAINS & AUTONOMOUS DNS/DKIM AGENT -->
+          <section class="panel-card infra-section-card" aria-labelledby="infra-domains-heading">
+            <div class="card-header">
+              <div>
+                <h2 id="infra-domains-heading" data-i18n="infra.domainsHeading">Managed Domains &amp; Autonomous DNS / DKIM Agent</h2>
+                <p class="muted-text" data-i18n="infra.domainsDesc">Audit Web, MX, SPF, DKIM, and DMARC health (L0), reconcile DNS records or rotate DKIM behind Ed25519 approval (L2), and verify L3 zone-delete hard-deny.</p>
+              </div>
+              <span id="infra-domains-count" class="badge-neutral tabular">0</span>
+            </div>
+
+            <form id="infra-domain-form" class="compact-form stack-sm" aria-labelledby="infra-domains-heading" hidden>
+              <div class="form-row-3">
+                <div class="field">
+                  <label for="infra-dom-name" data-i18n="infra.domName">Domain</label>
+                  <input id="infra-dom-name" name="domain" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="example.com">
+                </div>
+                <div class="field">
+                  <label for="infra-dom-ip" data-i18n="infra.domIp">Primary Host IP</label>
+                  <input id="infra-dom-ip" name="primary_host_ip" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="198.51.100.10">
+                </div>
+                <div class="field">
+                  <label for="infra-dom-provider" data-i18n="infra.domProvider">DNS Provider</label>
+                  <select id="infra-dom-provider" name="dns_provider">
+                    <option value="manual">Manual</option>
+                    <option value="cloudflare">Cloudflare</option>
+                    <option value="aliyun_dns">Aliyun DNS</option>
+                    <option value="webhook_api">Webhook API</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row-3">
+                <div class="field">
+                  <label for="infra-dom-zone-id" data-i18n="infra.domZoneId">Zone ID (Optional)</label>
+                  <input id="infra-dom-zone-id" name="zone_id" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="zone-demo-001">
+                </div>
+                <div class="field">
+                  <label for="infra-dom-api-endpoint" data-i18n="infra.domApiEndpoint">API Endpoint (Optional)</label>
+                  <input id="infra-dom-api-endpoint" name="api_endpoint" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://dns.example.com/api">
+                </div>
+                <div class="field">
+                  <label for="infra-dom-api-token" data-i18n="infra.domApiToken">API Token (Write-Only)</label>
+                  <input id="infra-dom-api-token" name="api_token" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" data-i18n-placeholder="infra.tokenPlaceholder" placeholder="Leave blank to keep existing">
+                </div>
+              </div>
+              <div class="infra-form-footer">
+                <div class="btn-group">
+                  <div class="checkbox-field">
+                    <input id="infra-dom-mail-enabled" name="mail_enabled" type="checkbox" checked>
+                    <label for="infra-dom-mail-enabled" data-i18n="infra.domMailEnabled">Mail Enabled (MX/SPF/DKIM/DMARC)</label>
+                  </div>
+                  <div class="checkbox-field">
+                    <input id="infra-dom-auto-tls" name="auto_tls" type="checkbox" checked>
+                    <label for="infra-dom-auto-tls" data-i18n="infra.domAutoTls">Auto-TLS (ACME)</label>
+                  </div>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="infra-dom-reset-btn" class="btn btn-secondary btn-xs" hidden data-i18n="common.cancel">Cancel</button>
+                  <button type="submit" id="infra-dom-submit-btn" class="btn btn-primary btn-sm" data-i18n="infra.saveDomainBtn">Add / Update Domain</button>
+                </div>
+              </div>
+            </form>
+
+            <div id="infra-domains-list" class="stack-md"></div>
+          </section>
+
+          <!-- PANEL C: MANAGED SERVERS & AUTONOMOUS WAYBOOK INFRA SOPS -->
+          <div class="stack-md infra-section-card">
+            <section class="panel-card" aria-labelledby="infra-sops-heading">
+              <div class="card-header">
+                <div>
+                  <h2 id="infra-sops-heading" data-i18n="infra.sopsHeading">Autonomous Waybook Infra SOP Triggers</h2>
+                  <p class="muted-text" data-i18n="infra.sopsDesc">Launch auditable multi-step infrastructure procedures paused at explicit human_gate approvals.</p>
+                </div>
+                <span class="risk-pill risk-l2">Waybook + Cordon L2</span>
+              </div>
+              <div class="infra-sop-bar">
+                <div class="inline-select">
+                  <label for="infra-sop-domain-select" data-i18n="infra.sopTargetDomain">Target Domain</label>
+                  <select id="infra-sop-domain-select"></select>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="infra-run-sop-setup-btn" class="btn btn-primary btn-sm" data-i18n="infra.runSetupSopBtn">Run infra-domain-mail-setup SOP</button>
+                  <button type="button" id="infra-run-sop-dkim-btn" class="btn btn-amber btn-sm" data-i18n="infra.runDkimSopBtn">Run infra-mail-dkim-rotation SOP</button>
+                  <button type="button" id="infra-open-sop-gates-btn" class="btn btn-secondary btn-sm" hidden data-i18n="infra.openSopGatesBtn">Review Suspended Human Gate</button>
+                </div>
+              </div>
+              <div id="infra-sop-banner" class="inline-banner" role="status" hidden></div>
+            </section>
+
+            <section class="panel-card" aria-labelledby="infra-servers-heading">
+              <div class="card-header">
+                <div>
+                  <h2 id="infra-servers-heading" data-i18n="infra.serversHeading">Managed Servers &amp; Service Operations</h2>
+                  <p class="muted-text" data-i18n="infra.serversDesc">Monitor web proxy, mail, TURN relay, and database hosts with live health probes and L2-gated service restarts.</p>
+                </div>
+                <span id="infra-servers-count" class="badge-neutral tabular">0</span>
+              </div>
+
+              <form id="infra-server-form" class="compact-form stack-sm" aria-labelledby="infra-servers-heading" hidden>
+                <div class="form-row-3">
+                  <div class="field">
+                    <label for="infra-srv-name" data-i18n="infra.srvName">Server Name</label>
+                    <input id="infra-srv-name" name="name" type="text" required autocomplete="off" placeholder="Primary Mail Node">
+                  </div>
+                  <div class="field">
+                    <label for="infra-srv-role" data-i18n="infra.srvRole">Role</label>
+                    <select id="infra-srv-role" name="role">
+                      <option value="web_proxy">web_proxy</option>
+                      <option value="mail_server">mail_server</option>
+                      <option value="turn_relay">turn_relay</option>
+                      <option value="database">database</option>
+                      <option value="custom">custom</option>
+                    </select>
+                  </div>
+                  <div class="form-row-2">
+                    <div class="field">
+                      <label for="infra-srv-host" data-i18n="infra.srvHost">Host / IP</label>
+                      <input id="infra-srv-host" name="host" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="198.51.100.10">
+                    </div>
+                    <div class="field">
+                      <label for="infra-srv-port" data-i18n="infra.srvPort">Port</label>
+                      <input id="infra-srv-port" name="port" type="number" min="1" max="65535" value="443" required>
+                    </div>
+                  </div>
+                </div>
+                <div class="form-row-3">
+                  <div class="field">
+                    <label for="infra-srv-health-url" data-i18n="infra.srvHealthUrl">Health URL (Optional)</label>
+                    <input id="infra-srv-health-url" name="health_url" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://workdeck.example.com/api/health">
+                  </div>
+                  <div class="field">
+                    <label for="infra-srv-hook-url" data-i18n="infra.srvHookUrl">Agent Hook URL (Optional)</label>
+                    <input id="infra-srv-hook-url" name="agent_hook_url" type="url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="https://ops.example.com/hook">
+                  </div>
+                  <div class="field">
+                    <label for="infra-srv-hook-secret" data-i18n="infra.srvHookSecret">Hook Secret (Write-Only)</label>
+                    <input id="infra-srv-hook-secret" name="agent_hook_secret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" data-i18n-placeholder="infra.tokenPlaceholder" placeholder="Leave blank to keep existing">
+                  </div>
+                </div>
+                <div class="infra-form-footer">
+                  <div class="field field-grow">
+                    <label for="infra-srv-notes" data-i18n="infra.srvNotes">Notes</label>
+                    <input id="infra-srv-notes" name="notes" type="text" autocomplete="off" placeholder="Region / maintenance window notes">
+                  </div>
+                  <div class="checkbox-field align-end">
+                    <input id="infra-srv-tls" name="tls_enabled" type="checkbox" checked>
+                    <label for="infra-srv-tls" data-i18n="infra.srvTls">TLS Enabled</label>
+                  </div>
+                  <div class="btn-group align-end">
+                    <button type="button" id="infra-srv-reset-btn" class="btn btn-secondary btn-xs" hidden data-i18n="common.cancel">Cancel</button>
+                    <button type="submit" id="infra-srv-submit-btn" class="btn btn-primary btn-sm" data-i18n="infra.saveServerBtn">Add / Update Server</button>
+                  </div>
+                </div>
+              </form>
+
+              <div id="infra-servers-list" class="infra-servers-grid"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ===============================================================
+             VIEW 11: DIRECTORY & ADMIN (Org Tree, Members, Invites, Backup)
              =============================================================== -->
         <section id="view-directory" class="workspace-view" aria-labelledby="directory-heading" hidden>
           <div class="view-header">
@@ -1513,7 +2091,8 @@
 
       <div class="segmented-tabs" role="group" aria-label="Authentication mode">
         <button type="button" class="seg-btn" data-auth-tab="login" aria-pressed="true" data-i18n="auth.tabLogin">Sign In</button>
-        <button type="button" class="seg-btn" data-auth-tab="register" aria-pressed="false" data-i18n="auth.tabRegister">Join with Invite</button>
+        <button type="button" class="seg-btn" data-auth-tab="register" aria-pressed="false" data-i18n="auth.tabRegister">Register</button>
+        <button type="button" id="auth-tab-reset" class="seg-btn" data-auth-tab="reset" aria-pressed="false" data-i18n="auth.tabReset">Forgot Password</button>
         <button type="button" class="seg-btn" data-auth-tab="setup" aria-pressed="false" data-i18n="auth.tabSetup">Setup Workspace</button>
       </div>
 
@@ -1523,18 +2102,18 @@
       <form id="auth-login-form" class="stack-sm">
         <div class="field">
           <label for="auth-login-email" data-i18n="auth.email">Email</label>
-          <input id="auth-login-email" type="email" required autocomplete="username" spellcheck="false" placeholder="alice@example.com" autofocus>
+          <input id="auth-login-email" name="email" type="email" required autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="alice@example.com">
         </div>
         <div class="field">
           <label for="auth-login-password" data-i18n="auth.password">Password</label>
-          <input id="auth-login-password" type="password" required autocomplete="current-password">
+          <input id="auth-login-password" name="password" type="password" required autocomplete="current-password">
         </div>
         <div id="auth-login-totp-wrap" class="field" hidden>
           <label for="auth-login-totp" data-i18n="auth.totpCode">2FA Verification or Recovery Code</label>
           <input id="auth-login-totp" name="totp_code" type="text" inputmode="text" autocomplete="one-time-code" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" class="mono-input" data-i18n-placeholder="auth.totpPlaceholder" placeholder="6-digit authenticator or recovery code">
         </div>
         <div class="dialog-actions">
-          <button type="button" id="auth-cancel-btn" class="btn btn-secondary" data-i18n="common.cancel">Cancel</button>
+          <button type="button" id="auth-cancel-btn" class="btn btn-secondary" autofocus data-i18n="common.cancel">Cancel</button>
           <button type="submit" class="btn btn-primary" data-i18n="auth.signInBtn">Sign In</button>
         </div>
         <div id="auth-oidc-wrap" class="oidc-login-wrap" hidden>
@@ -1543,30 +2122,41 @@
         </div>
       </form>
 
-      <!-- INVITE REGISTER FORM -->
+      <!-- INVITE / SELF-REGISTRATION FORM -->
       <form id="auth-register-form" class="stack-sm" hidden>
-        <div class="field">
-          <label for="auth-reg-code" data-i18n="auth.inviteCode">Invite Code</label>
-          <input id="auth-reg-code" type="text" required class="mono-input" autocomplete="off" placeholder="wd-inv-...">
+        <div id="auth-reg-policy-hint" class="inline-banner tone-info" role="status"></div>
+        <div id="auth-reg-invite-wrap" class="field">
+          <label for="auth-reg-invite" id="auth-reg-invite-label" data-i18n="auth.inviteCode">Invite Code</label>
+          <input id="auth-reg-invite" name="invite_code" type="text" class="mono-input" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="wd-inv-...">
         </div>
         <div class="form-row-2">
           <div class="field">
             <label for="auth-reg-email" data-i18n="auth.email">Email</label>
-            <input id="auth-reg-email" type="email" required autocomplete="email" spellcheck="false" placeholder="member@example.com">
+            <input id="auth-reg-email" name="email" type="email" required autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="member@example.com">
           </div>
           <div class="field">
             <label for="auth-reg-name" data-i18n="auth.displayName">Display Name</label>
-            <input id="auth-reg-name" type="text" required autocomplete="name" placeholder="Dana Zhou">
+            <input id="auth-reg-name" name="display_name" type="text" required autocomplete="name" placeholder="Dana Zhou">
           </div>
+        </div>
+        <div id="auth-reg-verify-wrap" class="stack-xs" hidden>
+          <div class="inline-form">
+            <div class="field field-grow">
+              <label for="auth-reg-code" data-i18n="auth.emailVerifyCode">6-Digit Email Verification Code</label>
+              <input id="auth-reg-code" name="verification_code" type="text" inputmode="numeric" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="123456">
+            </div>
+            <button type="button" id="auth-reg-send-code-btn" class="btn btn-secondary btn-sm align-end" data-i18n="auth.sendVerifyCodeBtn">Send Verification Code</button>
+          </div>
+          <div id="auth-reg-demo-code-banner" class="inline-banner tone-info" role="status" hidden></div>
         </div>
         <div class="form-row-2">
           <div class="field">
             <label for="auth-reg-title" data-i18n="auth.jobTitle">Job Title</label>
-            <input id="auth-reg-title" type="text" autocomplete="organization-title" placeholder="Systems Engineer">
+            <input id="auth-reg-title" name="title" type="text" autocomplete="organization-title" placeholder="Systems Engineer">
           </div>
           <div class="field">
             <label for="auth-reg-password" data-i18n="auth.password">Password</label>
-            <input id="auth-reg-password" type="password" required minlength="8" autocomplete="new-password">
+            <input id="auth-reg-password" name="password" type="password" required minlength="8" autocomplete="new-password">
           </div>
         </div>
         <div class="dialog-actions">
@@ -1575,25 +2165,51 @@
         </div>
       </form>
 
+      <!-- FORGOT PASSWORD / EMAIL CODE RESET FORM -->
+      <form id="auth-reset-form" class="stack-sm" hidden>
+        <div class="inline-form">
+          <div class="field field-grow">
+            <label for="auth-reset-email" data-i18n="auth.email">Email</label>
+            <input id="auth-reset-email" name="email" type="email" required autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="alice@example.com">
+          </div>
+          <button type="button" id="auth-reset-request-btn" class="btn btn-secondary btn-sm align-end" data-i18n="auth.requestResetBtn">Request Reset Code</button>
+        </div>
+        <div id="auth-reset-demo-code-banner" class="inline-banner tone-info" role="status" hidden></div>
+        <div class="form-row-2">
+          <div class="field">
+            <label for="auth-reset-code" data-i18n="auth.resetCode">6-Digit Reset Code</label>
+            <input id="auth-reset-code" name="code" type="text" inputmode="numeric" required autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="123456">
+          </div>
+          <div class="field">
+            <label for="auth-reset-new-password" data-i18n="auth.newPassword">New Password (min 8 chars)</label>
+            <input id="auth-reset-new-password" name="new_password" type="password" required minlength="8" autocomplete="new-password">
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary auth-close-trigger" data-i18n="common.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="auth.resetPasswordBtn">Reset Password</button>
+        </div>
+      </form>
+
       <!-- INITIAL ORGANIZATION SETUP WIZARD -->
       <form id="auth-setup-form" class="stack-sm" hidden>
         <div class="field">
           <label for="auth-setup-org" data-i18n="auth.orgName">Organization Name</label>
-          <input id="auth-setup-org" type="text" required autocomplete="organization" placeholder="Acme Robotics">
+          <input id="auth-setup-org" name="organization_name" type="text" required autocomplete="organization" placeholder="Acme Robotics">
         </div>
         <div class="form-row-2">
           <div class="field">
             <label for="auth-setup-email" data-i18n="auth.ownerEmail">Owner Email</label>
-            <input id="auth-setup-email" type="email" required autocomplete="email" spellcheck="false" placeholder="owner@example.com">
+            <input id="auth-setup-email" name="email" type="email" required autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="owner@example.com">
           </div>
           <div class="field">
             <label for="auth-setup-name" data-i18n="auth.displayName">Display Name</label>
-            <input id="auth-setup-name" type="text" required autocomplete="name" placeholder="Alice Chen">
+            <input id="auth-setup-name" name="display_name" type="text" required autocomplete="name" placeholder="Alice Chen">
           </div>
         </div>
         <div class="field">
           <label for="auth-setup-password" data-i18n="auth.password">Password (min 8 chars)</label>
-          <input id="auth-setup-password" type="password" required minlength="8" autocomplete="new-password">
+          <input id="auth-setup-password" name="password" type="password" required minlength="8" autocomplete="new-password">
         </div>
         <div class="dialog-actions">
           <button type="submit" class="btn btn-primary" data-i18n="auth.setupBtn">Initialize Organization</button>
@@ -1617,14 +2233,14 @@
 
       <div class="field">
         <label class="visually-hidden" for="global-search-input" data-i18n="search.inputLabel">Search query</label>
-        <input id="global-search-input" type="search" autofocus autocomplete="off" data-i18n-placeholder="search.inputPlaceholder" placeholder="Type keywords in English or 中文 (e.g., 投屏, panel-room-301, roadmap)...">
+        <input id="global-search-input" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-i18n-placeholder="search.inputPlaceholder" placeholder="Type keywords in English or 中文 (e.g., 投屏, panel-room-301, roadmap)...">
       </div>
 
       <div id="search-results-meta" class="muted-text tabular"></div>
       <ul id="search-results-list" class="search-results-list"></ul>
 
       <form method="dialog" class="dialog-actions">
-        <button type="submit" value="close" class="btn btn-secondary" data-i18n="common.close">Close</button>
+        <button type="submit" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
       </form>
     </div>
   </dialog>
@@ -1745,6 +2361,28 @@
         </form>
       </div>
 
+      <div class="sidebar-divider"></div>
+
+      <section class="stack-sm" aria-labelledby="change-password-heading">
+        <h2 id="change-password-heading" class="subheading" data-i18n="account.changePasswordTitle">Change Password</h2>
+        <div id="change-pw-banner" class="inline-banner" role="status" hidden></div>
+        <form id="change-password-form" class="stack-sm" aria-labelledby="change-password-heading">
+          <div class="form-row-2">
+            <div class="field">
+              <label for="change-pw-current" data-i18n="account.currentPassword">Current Password</label>
+              <input id="change-pw-current" name="current_password" type="password" required autocomplete="current-password">
+            </div>
+            <div class="field">
+              <label for="change-pw-new" data-i18n="account.newPassword">New Password (min 8 chars)</label>
+              <input id="change-pw-new" name="new_password" type="password" required minlength="8" autocomplete="new-password">
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary btn-sm" data-i18n="account.changePasswordBtn">Update Password</button>
+          </div>
+        </form>
+      </section>
+
       <form method="dialog" class="dialog-actions">
         <button type="submit" id="totp-close-btn" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
       </form>
@@ -1850,6 +2488,64 @@
 
       <form method="dialog" class="dialog-actions">
         <button type="submit" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- =======================================================================
+       NATIVE <dialog> 7: ENTERPRISE MAIL COMPOSER
+       ======================================================================= -->
+  <dialog id="mail-compose-dialog" aria-labelledby="mail-compose-dialog-title">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <span class="risk-pill risk-l1" data-i18n="mail.composeBadge">Enterprise Mail</span>
+        <h1 id="mail-compose-dialog-title" data-i18n="mail.composeTitle">Compose Email</h1>
+        <p id="mail-compose-subtitle" class="dialog-summary" data-i18n="mail.composeSubtitle">Deliver instantaneously to workspace colleagues or relay externally via configured SMTP/Mox transport.</p>
+      </header>
+
+      <div id="mail-compose-banner" class="inline-banner" role="status" hidden></div>
+
+      <form id="mail-compose-form" class="stack-sm" aria-labelledby="mail-compose-dialog-title">
+        <div class="field">
+          <label for="mail-compose-to" data-i18n="mail.composeTo">To (comma-separated emails)</label>
+          <input id="mail-compose-to" name="to" type="text" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="bob@example.com, carol@example.com">
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label for="mail-compose-cc" data-i18n="mail.composeCc">Cc (optional)</label>
+            <input id="mail-compose-cc" name="cc" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="team@example.com">
+          </div>
+          <div class="field">
+            <label for="mail-compose-bcc" data-i18n="mail.composeBcc">Bcc (optional)</label>
+            <input id="mail-compose-bcc" name="bcc" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" class="mono-input" placeholder="audit@example.com">
+          </div>
+        </div>
+        <div class="field">
+          <label for="mail-compose-subject" data-i18n="mail.composeSubject">Subject</label>
+          <input id="mail-compose-subject" name="subject" type="text" required autocomplete="off" data-i18n-placeholder="mail.subjectPlaceholder" placeholder="Q2 Release &amp; Domain DNS Readiness">
+        </div>
+        <div class="field">
+          <label for="mail-compose-body" data-i18n="mail.composeBody">Message</label>
+          <textarea id="mail-compose-body" name="body" rows="6" required data-i18n-placeholder="mail.bodyPlaceholder" placeholder="Write your message..."></textarea>
+        </div>
+
+        <div class="composer-toolbar">
+          <div class="btn-group">
+            <label class="btn btn-secondary btn-xs file-upload-label" for="mail-compose-file-input">
+              <span aria-hidden="true">&#128206;</span>
+              <span data-i18n="messenger.attachFile">Attach File</span>
+            </label>
+            <input id="mail-compose-file-input" type="file" class="visually-hidden">
+            <span id="mail-compose-upload-status" class="muted-text" role="status"></span>
+          </div>
+        </div>
+        <div id="mail-compose-attachments" class="attachment-tray" hidden></div>
+
+        <div class="dialog-actions">
+          <button type="button" id="mail-compose-cancel-btn" class="btn btn-secondary" autofocus data-i18n="common.cancel">Cancel</button>
+          <button type="button" id="mail-save-draft-btn" class="btn btn-secondary" data-i18n="mail.saveDraftBtn">Save Draft</button>
+          <button type="submit" id="mail-send-submit-btn" class="btn btn-primary" data-i18n="mail.sendMailBtn">Send Mail</button>
+        </div>
       </form>
     </div>
   </dialog>
