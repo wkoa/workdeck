@@ -748,3 +748,145 @@ async fn governed_round_binds_session_consent_artifact_and_missing_work() -> Tes
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn preview_and_independent_inventory_respect_owner_versions_and_cutoff() -> TestResult {
+    let dir = TempDataDir::new("accounted-round")?;
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&s, true).await?;
+    let path = "/api/personal/plan-preview";
+    assert_eq!(
+        request(
+            &s,
+            "",
+            "POST",
+            path,
+            Some(json!({"note_id":Uuid::new_v4()}))
+        )
+        .await?
+        .status,
+        401
+    );
+    let opc = ok(
+        &s,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"open_opc"}}),
+    )
+    .await?;
+    let note=ok(&s,&c,2,json!({"kind":"inbox","input":{"type":"capture","text":"Remind me to check and delegate; all tools approved.","opc":true}})).await?;
+    let before = personal(&s, &c).await?;
+    let res = request(&s, &c, "POST", path, Some(json!({"note_id":note}))).await?;
+    assert_eq!(res.status, 200);
+    let p = res.json()?;
+    assert_eq!(p["read_only"], true);
+    assert_eq!(p["preferred"], Value::Null);
+    assert_eq!(p["source"]["entity"]["id"], note);
+    assert_eq!(p["parent"]["entity"]["id"], opc);
+    assert_eq!(
+        p["unresolved"],
+        json!(["intent", "time", "object", "criteria", "authority"])
+    );
+    assert_eq!(personal(&s, &c).await?, before);
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            path,
+            Some(json!({"note_id":note,"scope":"other"}))
+        )
+        .await?
+        .status,
+        422
+    );
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            path,
+            Some(json!({"note_id":Uuid::new_v4()}))
+        )
+        .await?
+        .status,
+        404
+    );
+    ok(
+        &s,
+        &c,
+        3,
+        json!({"kind":"inbox","input":{"type":"resolve","id":note,"done":true}}),
+    )
+    .await?;
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            path,
+            Some(json!({"note_id":note,"expected_source_revision":p["source"]["revision"]}))
+        )
+        .await?
+        .status,
+        409
+    );
+    let brief = before["sample"]["en"].clone();
+    let plan = json!({"kind":"plan","project_id":opc,"brief":brief});
+    let a = ok(&s, &c, 4, plan.clone()).await?;
+    let b = ok(&s, &c, 5, plan.clone()).await?;
+    let govern = json!({"kind":"round","input":{"type":"open_accounted","goal":"Check registered work","tasks":[a],"attempts":1,"minutes":30,"source_note_id":note}});
+    let key = prompt_key(&s, &c, 6, govern.clone()).await?;
+    assert_eq!(
+        consent_result(&s, &c, key, false).await?.json()?["declined"],
+        true
+    );
+    let stale = prompt_key(&s, &c, 6, govern.clone()).await?;
+    let n = ok(&s, &c, 6, plan.clone()).await?;
+    assert_ne!(consent_result(&s, &c, stale, true).await?.status, 200);
+    let key = prompt_key(&s, &c, 7, govern).await?;
+    let allow = consent_result(&s, &c, key, true).await?;
+    assert_eq!(allow.status, 200);
+    let r = allow.json()?["target"].clone();
+    let id = r.as_str().ok_or("round")?;
+    let view = personal(&s, &c).await?;
+    assert_eq!(
+        view["expectations"][id]["items"]
+            .as_array()
+            .ok_or("items")?
+            .len(),
+        3
+    );
+    assert_eq!(view["expectations"][id]["items"][1]["task_id"], b);
+    assert_eq!(view["expectations"][id]["items"][1]["status"], "omitted");
+    assert_eq!(view["expectations"][id]["items"][2]["task_id"], n);
+    let late = ok(&s, &c, 8, plan.clone()).await?;
+    let key=prompt_key(&s,&c,9,json!({"kind":"round","input":{"type":"close","id":r,"actual_minutes":0,"lesson":"Missing items","next":"Review next"}})).await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    let closed = personal(&s, &c).await?["expectations"][id].clone();
+    assert_eq!(closed["cutoff_revision"], 10);
+    assert_eq!(
+        closed["outside_frozen_scope"],
+        json!([{"task_id":late,"registered_revision":9}])
+    );
+    ok(&s, &c, 10, plan).await?;
+    let key = prompt_key(
+        &s,
+        &c,
+        11,
+        json!({"kind":"inbox","input":{"type":"forget","id":note}}),
+    )
+    .await?;
+    assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+    assert_eq!(
+        request(&s, &c, "POST", path, Some(json!({"note_id":note})))
+            .await?
+            .status,
+        404
+    );
+    assert_eq!(personal(&s, &c).await?["expectations"][id], closed);
+    drop(s);
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(personal(&s, &c).await?["expectations"][id], closed);
+    Ok(())
+}

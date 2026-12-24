@@ -1603,6 +1603,64 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
   ];
   const intentName = (code) => new Map(categories()).get(code);
 
+  const planningAvailable = () => view?.expectations != null;
+  const previewIntent = (intent) =>
+    ({
+      note: tr('记录', 'Note'),
+      remind: tr('提醒意图', 'Reminder request'),
+      check: tr('核查', 'Check'),
+      delegate: tr('委派', 'Delegate'),
+    })[intent] || String(intent);
+  const unresolvedName = (field) =>
+    ({
+      intent: tr('意图类别', 'Intent'),
+      time: tr('时间', 'Time'),
+      object: tr('对象', 'Object'),
+      criteria: tr('验收标准', 'Acceptance criteria'),
+      authority: tr('授权范围', 'Authority'),
+    })[field] || String(field);
+
+  function referenceLines(ref, title) {
+    if (!ref) return [title + tr(' · 无已登记引用', ' · No registered reference')];
+    return [
+      title + ' · ' + ref.entity.id + ' · r' + ref.revision,
+      tr('可见范围：当前个人空间 ', 'Visibility: current private space ') + ref.scope,
+      ref.deleted ? tr('引用已标记移除；不展示原文。', 'Reference marked deleted; text is not shown.') : '',
+    ].filter(Boolean);
+  }
+
+  async function planPreview(n) {
+    const epoch = generation, owner = actor(), revision = view.desk.revision;
+    const result = await api('/api/personal/plan-preview', { method: 'POST', body: { note_id: n.id } });
+    if (!isActive() || epoch !== generation || owner !== actor()) return;
+    if (result?.read_only !== true || result.source?.entity?.id !== n.id ||
+        result.source.deleted || result.desk_revision !== revision || view.desk.revision !== revision) {
+      throw new Error(tr('来源或版本已变化，或无法核实只读结果。请刷新后重试。', 'Source or revision changed, or the read-only result is unverified. Refresh and retry.'));
+    }
+    const candidates = row(...result.candidates.map((intent) => tag(previewIntent(intent), 'blue')));
+    const unresolved = el('ul', 'pd-obligation-list',
+      ...result.unresolved.map((field) => el('li', '', unresolvedName(field))),
+    );
+    modal(
+      tr('只读意图预览', 'Read-only intent preview'),
+      tag(tr('未批准 · 无执行', 'Not approved · No execution'), 'amber'),
+      el('p', 'pd-inbox-body', n.text),
+      el('strong', '', tr('规则候选（不是指令）', 'Rule candidates (not instructions)')),
+      candidates,
+      info(result.preferred == null ?
+        tr('未明确优先意图；多个候选或本人分类冲突均需复核。', 'No preferred intent; competing candidates or a conflicting owner label require review.') :
+        tr('优先候选：', 'Preferred candidate: ') + previewIntent(result.preferred)),
+      el('strong', '', tr('待本人明确', 'Needs your clarification')),
+      result.unresolved.length ? unresolved : info(tr('未报告待决字段。仍不构成授权。', 'No unresolved fields reported. This still grants no authority.')),
+      details(tr('来源与可见范围', 'Source and visibility'),
+        ...referenceLines(result.source, tr('原文记录', 'Source note')).map(info),
+        ...referenceLines(result.parent, tr('父项目', 'Parent project')).map(info),
+        info(tr('上级战略目标未建模。父项目引用不传递授权。', 'Higher strategic goals are not modeled. A project reference grants no authority.')),
+      ),
+      info(tr('只读规则预览，不会改变分类、建任务、设置提醒、调用工具或批准任何操作。', 'Read-only rules preview. No label changes, tasks, reminders, tool calls or approvals.')),
+    );
+  }
+
   function noteEditor(n) {
     const before = n.label || n.predicted;
     const kind = choice('inbox-label', categories(), before);
@@ -1762,6 +1820,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
           ),
           button(tr('核对分类', 'Review category'), () => noteEditor(n)),
         );
+        if (planningAvailable())
+          tools.append(button(tr('查看意图预览', 'Preview intent'), () => planPreview(n)));
         const response = box('pd-lines');
         if (profile) {
           const ask = el('button', 'btn btn-secondary', tr('请本机模型建议', 'Ask local model'));
@@ -1969,6 +2029,89 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     );
   }
 
+  const expectationLabel = (state) =>
+    ({
+      omitted: tr('未列入本轮', 'Not in this round'),
+      pending: tr('未签收', 'Not attested'),
+      attested: tr('本人已签收', 'Owner attested'),
+      cancelled: tr('观察期内取消', 'Cancelled in observation window'),
+    })[state] || tr('无法核对', 'Unavailable');
+
+  function lateTaskLabel(frozen, entry) {
+    const title = view.desk.projects.find((p) => p.id === frozen.project_id)?.tasks
+      .find((t) => t.id === entry.task_id)?.brief.title;
+    return (title ? tr('现名：', 'Current title: ') + title + ' · ' : '') +
+      entry.task_id + ' · ' + tr('登记修订 r', 'Registered at r') + entry.registered_revision;
+  }
+
+  function expectationLines(r) {
+    const frozen = r.contract?.expectation;
+    if (!frozen) return [];
+    const report = view.expectations?.[r.id];
+    const rowLabel = (entry) => {
+      const observed = report?.items?.find((item) => item.task_id === entry.task_id);
+      return [
+        expectationLabel(observed?.status),
+        ...(observed?.selected === false && observed?.status !== 'omitted' ? [expectationLabel('omitted')] : []),
+        ...(observed?.ordinary_acceptance === true ?
+          [tr('普通签收 · 非治理交付', 'Ordinary acceptance · Not governed delivery')] : []),
+      ].join(' · ');
+    };
+    return [
+      tr('独立期望清单', 'Independent expectation list') + ' · r' + frozen.baseline_revision,
+      tr('父项目：', 'Parent project: ') + frozen.project_id,
+      ...referenceLines(frozen.source_note, tr('目标来源', 'Goal source')),
+      tr('上级战略目标未建模；父项目及来源均不增授权限。', 'Higher strategic goals are unmodeled; project and source do not grant authority.'),
+      report?.cutoff_revision != null ?
+        tr('结算截止修订 r', 'Settlement cutoff r') + report.cutoff_revision :
+        tr('截止于结算修订，尚未结算。', 'Cutoff is the settlement revision; not settled yet.'),
+      tr('未列入本轮只表示选择范围，不代表任务未完成。', 'Not in this round means outside the selection, not proof of non-completion.'),
+      tr('仅核对已登记自营事项，无法发现未登记的现实遗漏。', 'Covers registered internal assignments only; unregistered real-world omissions are not observable.'),
+      ...frozen.expected.map((entry) => '• ' + rowLabel(entry) + ' · ' + entry.title),
+      tr('批准后新登记，不属于原清单：', 'Registered after approval, outside original list: ') +
+        (report?.outside_frozen_scope?.length ?? tr('无法核对', 'Unavailable')),
+      ...(report?.outside_frozen_scope || []).map((entry) => '• ' + lateTaskLabel(frozen, entry)),
+    ];
+  }
+
+  function expectationPanel(r) {
+    const frozen = r.contract?.expectation;
+    if (!frozen) return null;
+    const report = view.expectations?.[r.id];
+    const list = box('pd-expectation-list');
+    for (const entry of frozen.expected) {
+      const item = report?.items?.find((item) => item.task_id === entry.task_id);
+      list.append(split(el('span', '', entry.title),
+        row(
+          tag(expectationLabel(item?.status), item?.status === 'attested' ? 'green' : 'amber'),
+          item?.selected === false && item?.status !== 'omitted' ? tag(expectationLabel('omitted'), 'amber') : null,
+          item?.ordinary_acceptance === true ?
+            tag(tr('普通签收 · 非治理交付', 'Ordinary acceptance · Not governed delivery')) : null,
+        )));
+    }
+    return box('pd-contract-evidence pd-expectations',
+      el('h3', '', tr('独立期望清单', 'Independent expectation list')),
+      info(tr('批准前基线修订 r', 'Pre-approval baseline r') + frozen.baseline_revision),
+      report?.cutoff_revision != null ?
+        info(tr('结算截止修订 r', 'Settlement cutoff r') + report.cutoff_revision) :
+        info(tr('结算时固定观察截止修订，不是日历期限。', 'Closing freezes the observation cutoff revision; this is not a calendar deadline.')),
+      details(tr('目标来源与父项目', 'Goal source and parent project'),
+        info(tr('父项目：', 'Parent project: ') + frozen.project_id),
+        ...referenceLines(frozen.source_note, tr('目标来源', 'Goal source')).map(info),
+        info(tr('上级战略目标未建模；父项目及来源均不增授权限。', 'Higher strategic goals are unmodeled; project and source do not grant authority.')),
+      ),
+      info(tr('按批准前全部未完成、未取消的自营委派冻结。未列入本轮表示范围缺口，不等于任务未完成。', 'Frozen from all unfinished, uncancelled internal assignments before approval. Not in this round is a scope gap, not proof of non-completion.')),
+      info(tr('仅核对已登记自营事项，无法发现未登记的现实遗漏。', 'Covers registered internal assignments only; unregistered real-world omissions are not observable.')),
+      list,
+      details(
+        tr('批准后新登记 · 不属于原清单：', 'Registered after approval · Outside original list: ') +
+          (report?.outside_frozen_scope?.length ?? tr('无法核对', 'Unavailable')),
+        info(tr('只记录批准至观察截止间新登记的委派，不回填原冻结清单；现名可能变化。', 'Records assignments registered between approval and the observation cutoff. No retroactive additions; current titles may change.')),
+        ...(report?.outside_frozen_scope || []).map((entry) => info(lateTaskLabel(frozen, entry))),
+      ),
+    );
+  }
+
   function contractMeta(r) {
     return box(
       'pd-contract-meta',
@@ -1983,6 +2126,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         tr('查看批准时冻结的委派与来源', 'Inspect approved briefs and sources'),
         ...r.contract.frozen.map(frozenBrief),
       ),
+      expectationPanel(r),
     );
   }
 
@@ -2061,7 +2205,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     return content;
   }
 
-  function roundEditor(own, governed = false) {
+  function roundEditor(own, governed = false, accounted = false) {
     const previous = last(view.desk.rounds)?.closed;
     const eligible = own.tasks.filter((t) => canJoinRound(t, governed));
     const carry = new Set(previous?.carry || []);
@@ -2097,7 +2241,32 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       control.min = 1;
       control.max = max;
     }
-    const name = governed ? tr('规划受治理回合', 'Plan governed round') : tr('规划经营回合', 'Plan round');
+    const expected = accounted ? own.tasks.filter((t) => t.status !== 'done' && !t.cancelled) : [];
+    const notes = accounted ? view.desk.inbox.notes.filter((n) => n.project_id === own.id) : [];
+    const source = choice('round-source-note', [
+      ['', tr('无已登记来源', 'No registered source')],
+      ...notes.map((n) => [
+        n.id,
+        n.text.slice(0, 65) + (n.text.length > 65 ? '…' : '') + ' · ' + new Date(n.at).toLocaleDateString(),
+      ]),
+    ]);
+    const chosen = () => controls.filter(([, control]) => control.checked).map(([id]) => id);
+    const selection = (t) => chosen().includes(t.id);
+    const expectationList = box('pd-expectation-list');
+    expectationList.setAttribute('aria-live', 'polite');
+    const refreshExpectation = () => {
+      expectationList.replaceChildren(...expected.map((t) => split(
+        el('span', '', t.brief.title),
+        tag(selection(t) ? tr('列入本轮', 'Selected for this round') : tr('未列入本轮', 'Not in this round'),
+          selection(t) ? 'blue' : 'amber'),
+      )));
+    };
+    if (accounted) {
+      controls.forEach(([, c]) => c.addEventListener('change', refreshExpectation));
+      refreshExpectation();
+    }
+    const name = accounted ? tr('规划含期望清单的治理回合', 'Plan round with expectations') :
+      governed ? tr('规划受治理回合', 'Plan governed round') : tr('规划经营回合', 'Plan round');
     const [editor, save] = form(name, governed ? tr('核对治理契约', 'Review contract') : tr('开始本轮', 'Start round'), async () => {
       const tasks = controls.filter(([, c]) => c.checked).map(([id]) => id);
       if (!tasks.length || tasks.length > 5)
@@ -2106,17 +2275,26 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       const command = {
         kind: 'round',
         input: {
-          type: governed ? 'open_governed' : 'open',
+          type: accounted ? 'open_accounted' : governed ? 'open_governed' : 'open',
           goal: goal.value.trim(),
           tasks,
           attempts: Number(runs.value),
           minutes: Number(minutes.value),
         },
       };
+      if (accounted) command.input.source_note_id = source.value || null;
       if (governed) {
         const names = eligible.filter((t) => tasks.includes(t.id)).map((t) => t.brief.title).join(' / ');
+        const expectationSummary = accounted ? [
+          tr('批准前基线 · r', 'Pre-approval baseline · r') + view.desk.revision,
+          tr('来源：', 'Source: ') + (notes.find((n) => n.id === source.value)?.id || tr('无已登记来源', 'No registered source')),
+          tr('父项目：', 'Parent project: ') + own.id,
+          tr('独立期望（全部未结委派）：', 'Independent expectations (all unfinished assignments): ') +
+            expected.map((t) => (selection(t) ? tr('列入', 'Selected') : tr('未列入', 'Omitted')) + ' · ' + t.brief.title).join(' / '),
+          tr('截止为结算修订，不是日历期限。未列入并不证明任务未完成。', 'Cutoff is the settlement revision, not a calendar deadline. Omission does not prove non-completion.'),
+        ] : [];
         await approve(command, tr('确认冻结治理契约', 'Approve frozen contract'),
-          [goal.value.trim(), names,
+          [goal.value.trim(), names, ...expectationSummary,
             tr('执行硬上限 ', 'Hard attempt limit: ') + runs.value,
             tr('计划分钟 ', 'Planned minutes: ') + minutes.value,
             tr('你承担本轮成本。仅限离线规则；费用未计量；不授权对外操作。', 'You bear the cost. Offline rules only; money is unmetered. No external actions.'),
@@ -2127,6 +2305,16 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       field(tr('这轮要交付什么', 'Goal'), goal),
       ...(governed ? [info(tr('当前签入账户负责目标、资源和最终签收。批准后，所选委派的目标、验收标准和来源将被冻结。', 'The signed-in account owns the goal, resources and final review. Approval freezes selected briefs, criteria and sources.'))] : []),
       choices,
+      ...(accounted ? [
+        field(tr('目标来源 · 可留空', 'Goal source · optional'), source,
+          tr('仅可选择当前自营项目的原始记录。选择引用不等于授权；上级战略目标未建模。', 'Select a source only from the current internal project. A reference grants no authority; higher strategic goals are unmodeled.')),
+        box('pd-contract-evidence',
+          el('h3', '', tr('独立期望清单 · 批准前预览', 'Independent expectation list · approval preview')),
+          info(tr('父项目：', 'Parent project: ') + own.id),
+          info(tr('所有未完成且未取消的自营委派都会被记录，包括未选项。未列入不代表未完成。截止为结算修订。', 'All unfinished, uncancelled internal assignments are recorded, even when not selected. Omission does not prove non-completion. Cutoff is the settlement revision.')),
+          info(tr('仅核对已登记自营事项，无法发现未登记的现实遗漏。', 'Covers registered internal assignments only; unregistered real-world omissions are not observable.')),
+          expectationList),
+      ] : []),
       box(
         'pd-switch',
         field(tr('执行次数上限', 'Attempt limit'), runs),
@@ -2157,6 +2345,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       const infoText = [
         r.goal,
         ...tasks.map((t) => resultLabel(t) + ' · ' + t.brief.title),
+        ...expectationLines(r),
         tr('实际分钟 ', 'Actual minutes ') + (minutes ?? tr('未记录', 'Unknown')),
         lesson.value,
         next.value,
@@ -2174,6 +2363,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     editor.append(
       el('strong', '', r.goal),
       ...tasks.map((t) => split(el('span', '', t.brief.title), tag(resultLabel(t)))),
+      ...(r.contract?.expectation ? [expectationPanel(r)] : []),
       info(
         tr(
           '结转只保留未完事项，不会批准草稿、执行操作或继承授权。',
@@ -2227,6 +2417,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         tr('执行 ', 'Runs ') + r.attempts.used + ' / ' + r.attempts.limit,
         tr('人工分钟 ', 'Minutes ') + (c.actual_minutes ?? tr('未记录', 'Unknown')) + ' / ' + r.minutes,
         ...contractLines,
+        ...expectationLines(r),
         ...outcome('accepted', tr('验收', 'Accepted')),
         ...outcome('carry', tr('结转', 'Carry')),
         ...outcome('cancelled', tr('取消', 'Cancelled')),
@@ -2387,11 +2578,15 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         );
       if (canGovern || canPlan) {
         work.append(row(
-          canGovern ? button(tr('规划受治理回合', 'Plan governed round'), () => roundEditor(own, true), 'primary') : null,
+          canGovern && planningAvailable() ?
+            button(tr('规划含期望清单的治理回合', 'Plan round with expectations'), () => roundEditor(own, true, true), 'primary') : null,
+          canGovern ? button(tr('规划受治理回合', 'Plan governed round'), () => roundEditor(own, true), planningAvailable() ? 'secondary' : 'primary') : null,
           canPlan ? button(tr('规划回合', 'Plan round'), () => roundEditor(own)) : null,
         ));
         if (canGovern)
           work.append(info(tr('受治理回合会冻结目标与来源、限制执行，并要求本人复核后签收。', 'A governed round freezes scope and sources, caps runs and requires your review before acceptance.')));
+        if (canGovern && planningAvailable())
+          work.append(info(tr('含期望清单模式还会记录所有未列入本轮的自营委派，不增加执行权限。', 'Expectation mode also accounts for internal assignments outside the selection. No additional authority.')));
       } else
         work.append(
           info(

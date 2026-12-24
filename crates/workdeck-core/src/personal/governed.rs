@@ -31,6 +31,8 @@ pub struct Contract {
     /// Detects inconsistent snapshots; not a signature against hostile storage.
     pub binding: String,
     pub attestations: Vec<Attestation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expectation: Option<Expectation>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -44,21 +46,38 @@ pub struct Assessment {
 }
 
 impl Contract {
-    pub(super) fn new(round: &Round, owner: &str, frozen: Vec<FrozenTask>) -> Result<Self> {
+    pub(super) fn new(
+        round: &Round,
+        owner: &str,
+        frozen: Vec<FrozenTask>,
+        expectation: Option<Expectation>,
+    ) -> Result<Self> {
         Ok(Self {
-            binding: Self::binding(round, owner, &frozen)?,
+            binding: Self::binding(round, owner, &frozen, expectation.as_ref())?,
             owner: owner.into(),
             frozen,
             attestations: Vec::new(),
+            expectation,
         })
     }
 
-    fn binding(round: &Round, owner: &str, frozen: &[FrozenTask]) -> Result<String> {
-        Ok(cordon_core::canonical_json_digest(&serde_json::json!({
+    fn binding(
+        round: &Round,
+        owner: &str,
+        frozen: &[FrozenTask],
+        expectation: Option<&Expectation>,
+    ) -> Result<String> {
+        let mut data = serde_json::json!({
             "schema":1,"round":round.id,"revision":round.opened,"owner":owner,"goal":round.goal,
             "tasks":round.tasks,"attempt_limit":round.attempts.limit,"planned_minutes":round.minutes,
             "executor":"offline_rules","expected":frozen
-        }))?)
+        });
+        if let Some(e) = expectation {
+            data["schema"] = 2.into();
+            data["inventory"] =
+                serde_json::to_value(e).map_err(|_| invalid("invalid expectation"))?;
+        }
+        Ok(cordon_core::canonical_json_digest(&data)?)
     }
 }
 
@@ -211,9 +230,18 @@ impl Desk {
                 .iter()
                 .map(|f| &f.task_id)
                 .ne(round.tasks.iter())
-            || contract.binding != Contract::binding(round, owner, &contract.frozen)?
+            || contract.binding
+                != Contract::binding(
+                    round,
+                    owner,
+                    &contract.frozen,
+                    contract.expectation.as_ref(),
+                )?
         {
             return Err(invalid("inconsistent governed contract"));
+        }
+        if let Some(e) = &contract.expectation {
+            self.validate_expectation(round, owner, e)?;
         }
         let project = self.business().ok_or_else(absent)?;
         let events = &self.events[round.opened as usize..end as usize];
@@ -302,7 +330,7 @@ impl Desk {
             .collect();
         for e in &self.events {
             match e.action.as_str() {
-                "personal.round.open" | "personal.round.govern" => {
+                "personal.round.open" | "personal.round.govern" | "personal.round.account" => {
                     let round = rounds.get(&e.target).copied().ok_or_else(absent)?;
                     if e.revision != round.opened || active.is_some() {
                         return Err(invalid("inconsistent round opening"));

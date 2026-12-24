@@ -1,6 +1,9 @@
 //! Private project work, separate from organization-wide tasks and search.
 //! Commands are applied to a disposable candidate, saved and only then published.
+mod expectations;
+pub use expectations::{Expectation, ExpectationReport, ExpectationStatus, ExpectedTask};
 mod governed;
+mod planner;
 pub use governed::{Assessment, Attestation, Contract, FrozenTask};
 mod improvement;
 mod inbox;

@@ -524,6 +524,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/personal/commands", post(personal::command))
         .route("/api/personal/confirm", post(personal::confirm))
         .route("/api/personal/suggest", post(personal::suggest))
+        .route("/api/personal/plan-preview", post(personal::plan_preview))
         .route("/api/personal/magpie", post(personal::discover))
         .route("/api/personal/batch", post(personal::batch))
         // Conference Panel Operations, Provisioning Bundle, Cordon L0-L3, Waybook SOPs, Weir OTA

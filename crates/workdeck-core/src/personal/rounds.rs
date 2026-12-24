@@ -42,6 +42,13 @@ pub enum RoundCommand {
         attempts: u32,
         minutes: u32,
     },
+    OpenAccounted {
+        goal: String,
+        tasks: Vec<Uuid>,
+        attempts: u32,
+        minutes: u32,
+        source_note_id: Option<Uuid>,
+    },
     Verify {
         id: Uuid,
         run_id: Uuid,
@@ -60,6 +67,7 @@ impl RoundCommand {
         match self {
             Self::Open { .. } => "personal.round.open",
             Self::OpenGoverned { .. } => "personal.round.govern",
+            Self::OpenAccounted { .. } => "personal.round.account",
             Self::Verify { .. } => "personal.round.verify",
             Self::Close { .. } => "personal.round.close",
         }
@@ -173,7 +181,15 @@ impl Desk {
             .revision
             .checked_add(1)
             .ok_or_else(|| conflict("revision limit"))?;
-        let governed = matches!(command, RoundCommand::OpenGoverned { .. });
+        let governed = matches!(
+            command,
+            RoundCommand::OpenGoverned { .. } | RoundCommand::OpenAccounted { .. }
+        );
+        let expectation = if let RoundCommand::OpenAccounted { source_note_id, .. } = &command {
+            Some(self.freeze_expectation(owner, *source_note_id)?)
+        } else {
+            None
+        };
         match command {
             RoundCommand::Verify {
                 id,
@@ -192,6 +208,13 @@ impl Desk {
                 tasks,
                 attempts,
                 minutes,
+            }
+            | RoundCommand::OpenAccounted {
+                goal,
+                tasks,
+                attempts,
+                minutes,
+                ..
             } => {
                 if self.rounds.len() >= 500
                     || self.rounds.last().is_some_and(|r| r.closed.is_none())
@@ -236,7 +259,7 @@ impl Desk {
                     contract: None,
                 };
                 if governed {
-                    round.contract = Some(Contract::new(&round, owner, frozen)?);
+                    round.contract = Some(Contract::new(&round, owner, frozen, expectation)?);
                 }
                 self.rounds.push(round);
                 Ok(id)
@@ -319,7 +342,9 @@ impl Desk {
                 return Err(invalid("invalid round membership"));
             }
             let open = &self.events[r.opened as usize - 1];
-            let start_action = if r.contract.is_some() {
+            let start_action = if r.contract.as_ref().is_some_and(|c| c.expectation.is_some()) {
+                "personal.round.account"
+            } else if r.contract.is_some() {
                 "personal.round.govern"
             } else {
                 "personal.round.open"

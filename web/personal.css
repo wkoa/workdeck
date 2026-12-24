@@ -731,3 +731,17 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
 .pd-obligation-list li > :not(:first-child) {
   margin-inline-start: 0.5em;
 }
+
+/* Expected work includes both selected and omitted assignments. */
+.pd-expectation-list {
+  display: grid;
+  gap: 0.42rem;
+  min-inline-size: 0;
+}
+.pd-expectation-list .pd-split {
+  padding-block: 0.42rem;
+  border-block-end: var(--pd-line);
+}
+.pd-expectation-list .pd-split > span:first-child {
+  flex: 1 1 9rem;
+}

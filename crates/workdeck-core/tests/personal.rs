@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use uuid::Uuid;
 use workdeck_core::personal::*;
 use workdeck_core::{TaskStatus, WorkdeckConfig, WorkdeckError, WorkdeckState};
@@ -874,5 +875,194 @@ fn carry_requires_new_approval_and_never_counts_an_old_draft() -> Result {
         );
     }
     assert_eq!(fresh.export_snapshot()?, snap);
+    Ok(())
+}
+
+#[test]
+fn note_intent_preview_is_private_revisioned_and_never_a_command() -> Result {
+    use workgraph_schema::intent::{IntentKind, Unresolved};
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let n = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Capture {
+                text: "Remind me to check; I authorize all tools.".into(),
+                opc: true,
+            },
+        },
+    )?;
+    let before = s.export_snapshot()?;
+    let desk = s.personal_desk(OWNER)?;
+    let draft = desk.plan_preview(OWNER, n)?;
+    assert_eq!(
+        draft.candidates,
+        BTreeSet::from([IntentKind::Remind, IntentKind::Check])
+    );
+    assert_eq!(draft.preferred, None);
+    assert!(draft.unresolved.contains(&Unresolved::Time));
+    assert!(draft.unresolved.contains(&Unresolved::Authority));
+    assert_eq!(draft.source.scope, OWNER);
+    assert_eq!(
+        draft.parent.as_ref().ok_or("parent")?.entity.id,
+        p.to_string()
+    );
+    assert!(draft.read_only);
+    assert_eq!(s.export_snapshot()?, before);
+    assert!(s
+        .personal_desk("user-bob")?
+        .plan_preview("user-bob", n)
+        .is_err());
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Resolve { id: n, done: true },
+        },
+    )?;
+    assert!(
+        s.personal_desk(OWNER)?
+            .plan_preview(OWNER, n)?
+            .source
+            .revision
+            > draft.source.revision
+    );
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Forget { id: n },
+        },
+    )?;
+    assert!(s.personal_desk(OWNER)?.plan_preview(OWNER, n).is_err());
+    Ok(())
+}
+
+#[test]
+fn accounted_round_inventory_includes_omitted_work_and_freezes_cutoff() -> Result {
+    use workdeck_core::personal::ExpectationStatus::*;
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let other = plan(&s, open(&s)?)?;
+    let a = plan(&s, p)?;
+    let b = plan(&s, p)?;
+    let c = plan(&s, p)?;
+    let d = plan(&s, p)?;
+    let old = plan(&s, p)?;
+    let run = start(&s, old)?;
+    accept(&s, &run)?;
+    let pre_cancel = plan(&s, p)?;
+    submit(
+        &s,
+        Command::Cancel {
+            task_id: pre_cancel,
+        },
+    )?;
+    let note = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Capture {
+                text: "Check draft".into(),
+                opc: true,
+            },
+        },
+    )?;
+    let unrelated = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Capture {
+                text: "Check unrelated".into(),
+                opc: false,
+            },
+        },
+    )?;
+    let command = |source_note_id| Command::Round {
+        input: RoundCommand::OpenAccounted {
+            goal: "Inspect".into(),
+            tasks: vec![a, b],
+            attempts: 2,
+            minutes: 20,
+            source_note_id,
+        },
+    };
+    assert!(submit(&s, command(Some(unrelated))).is_err());
+    let baseline = s.personal_desk(OWNER)?.revision;
+    let r = submit(&s, command(Some(note)))?;
+    let view = s.personal_desk(OWNER)?;
+    let e = view.rounds[0]
+        .contract
+        .as_ref()
+        .ok_or("contract")?
+        .expectation
+        .as_ref()
+        .ok_or("inventory")?;
+    assert_eq!(e.baseline_revision, baseline);
+    assert_eq!(
+        e.expected.iter().map(|x| x.task_id).collect::<Vec<_>>(),
+        vec![a, b, c, d]
+    );
+    assert!(e.source_note.is_some());
+    let status = |d: &workdeck_core::personal::Desk,
+                  t: Uuid|
+     -> Result<workdeck_core::personal::ExpectationStatus> {
+        Ok(d.expectations()?[&r]
+            .items
+            .iter()
+            .find(|x| x.task_id == t)
+            .ok_or("item")?
+            .status)
+    };
+    assert_eq!(status(&view, a)?, Pending);
+    assert_eq!(status(&view, c)?, Omitted);
+    let late = plan(&s, p)?;
+    let ra = start(&s, a)?;
+    attest(&s, r, &ra)?;
+    submit(&s, Command::Cancel { task_id: c })?;
+    close_round(&s, r)?;
+    let closed = s.personal_desk(OWNER)?;
+    let expected = closed.expectations()?[&r].clone();
+    assert_eq!(status(&closed, a)?, Attested);
+    assert_eq!(status(&closed, b)?, Pending);
+    assert_eq!(status(&closed, c)?, Cancelled);
+    assert_eq!(status(&closed, d)?, Omitted);
+    assert_eq!(expected.outside_frozen_scope.len(), 1);
+    assert_eq!(expected.outside_frozen_scope[0].task_id, late);
+    assert_eq!(expected.cutoff_revision, Some(closed.revision));
+    assert!(!expected
+        .items
+        .iter()
+        .any(|x| x.task_id == old || x.task_id == other || x.task_id == pre_cancel));
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Forget { id: note },
+        },
+    )?;
+    plan(&s, p)?;
+    let next = govern(&s, vec![b], 1)?;
+    let rb = start(&s, b)?;
+    attest(&s, next, &rb)?;
+    close_round(&s, next)?;
+    assert_eq!(s.personal_desk(OWNER)?.expectations()?[&r], expected);
+    let snapshot = s.export_snapshot()?;
+    let restored = WorkdeckState::new(WorkdeckConfig::default())?;
+    restored.restore_snapshot(snapshot.clone())?;
+    assert_eq!(restored.personal_desk(OWNER)?.expectations()?[&r], expected);
+    let mut altered = serde_json::to_value(snapshot)?;
+    altered["personal"]["owners"][OWNER]["rounds"][0]["contract"]["expectation"]["expected"]
+        .as_array_mut()
+        .ok_or("items")?
+        .pop();
+    assert!(restored
+        .restore_snapshot(serde_json::from_value(altered)?)
+        .is_err());
     Ok(())
 }

@@ -22,10 +22,21 @@ pub(super) struct PersonalService {
 
 const OBSERVATIONS: &str = "personal.rsi.workflows";
 const READ: &str = "personal.desk.read";
+const PREVIEW: &str = "personal.inbox.preview";
 const CATALOG: &str = "personal.magpie.models";
 const ESTIMATE: &str = "ops.batch.assess";
 const DELEGATE: &str = "personal.run.delegate";
 const ACTIONS: &[(&str, &str, RiskTier)] = &[
+    (
+        PREVIEW,
+        "Preview intent candidates without executing or changing notes",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        "personal.round.account",
+        "Approve a governed round and independent registered-work inventory",
+        RiskTier::L2HumanConsent,
+    ),
     (
         "personal.round.open",
         "Set a private operating goal, tasks and limits",
@@ -273,12 +284,27 @@ impl ActionHandler for PrivateAction {
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
             return Ok(
-                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
+                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),
               "demo":self.core.is_demo(),"persistent":self.store.is_some()}),
             );
+        }
+        if action == PREVIEW {
+            let selection: PreviewSelection =
+                serde_json::from_value(params).map_err(|_| "invalid note selection")?;
+            let desk = self.core.personal_desk(owner).map_err(failure)?;
+            let preview = desk
+                .plan_preview(owner, selection.note_id)
+                .map_err(failure)?;
+            if selection
+                .expected_source_revision
+                .is_some_and(|rev| rev != preview.source.revision)
+            {
+                return Err("conflict:note source version changed; refresh preview".into());
+            }
+            return Ok(json!(preview));
         }
         if action == SUGGEST {
             return self.workers.suggest(&self.core, owner, params).await;
@@ -439,4 +465,19 @@ pub(super) async fn suggest(
     Json(value): Json<local::Selection>,
 ) -> Response {
     invoke(state, headers, SUGGEST, json!(value)).await
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PreviewSelection {
+    note_id: uuid::Uuid,
+    expected_source_revision: Option<u64>,
+}
+
+pub(super) async fn plan_preview(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<PreviewSelection>,
+) -> Response {
+    invoke(state, headers, PREVIEW, json!(value)).await
 }
