@@ -17,7 +17,9 @@ struct LocalCli {
 
 #[derive(Clone, Debug)]
 pub(super) struct Workers {
+    pub(super) assistant: Option<local::Engine>,
     local: bool,
+    offline: bool,
     port: u16,
     cli: Option<LocalCli>,
     jobs: Arc<Mutex<BTreeMap<(String, Uuid), Cancellation>>>,
@@ -43,6 +45,9 @@ impl Workers {
             .filter(|p| *p != 0)
             .unwrap_or(3425);
         Self {
+            offline: std::env::var_os("WORKDECK_OMLX_MODEL").is_some()
+                || std::env::var("WORKDECK_PERSONAL_OFFLINE").as_deref() == Ok("1"),
+            assistant: local.then(local::Engine::configured).flatten(),
             local,
             cli,
             port,
@@ -50,7 +55,7 @@ impl Workers {
         }
     }
 
-    fn available(&self, core: &WorkdeckState, owner: &str) -> bool {
+    pub(super) fn available(&self, core: &WorkdeckState, owner: &str) -> bool {
         self.local
             && core.list_users().is_ok_and(|users| {
                 users.len() == 1
@@ -62,7 +67,10 @@ impl Workers {
 
     pub(super) fn options(&self, core: &WorkdeckState, owner: &str) -> Value {
         let local = self.available(core, owner);
-        json!({"magpie":local,"cli":local && self.cli.is_some()})
+        if let Some(engine) = &self.assistant {
+            return json!({"magpie":false,"cli":false,"local_model":local.then_some(&engine.profile)});
+        }
+        json!({"magpie":local && !self.offline,"cli":local && !self.offline && self.cli.is_some()})
     }
 
     pub(super) fn authorize(
@@ -71,13 +79,19 @@ impl Workers {
         owner: &str,
         mode: ExecutionMode,
     ) -> Result<(), String> {
-        if !self.available(core, owner) || (mode == ExecutionMode::Cli && self.cli.is_none()) {
+        if self.offline
+            || !self.available(core, owner)
+            || (mode == ExecutionMode::Cli && self.cli.is_none())
+        {
             return Err("forbidden".into());
         }
         Ok(())
     }
 
     pub(super) fn stop_all(&self) {
+        if let Some(engine) = &self.assistant {
+            engine.stop.cancel();
+        }
         if let Ok(mut jobs) = self.jobs.lock() {
             for c in jobs.values() {
                 c.cancel()

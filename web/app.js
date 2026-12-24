@@ -1790,6 +1790,7 @@ function initLanguageToggle() {
 
 async function apiRequest(path, options = {}) {
   const init = {
+    signal: options.signal,
     method: options.method || 'GET',
     headers: {
       Accept: 'application/json',

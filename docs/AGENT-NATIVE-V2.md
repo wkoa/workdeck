@@ -4,7 +4,7 @@
 
 ## 快速试用
 
-将 Workdeck 和 Trestle 检出在同一父目录。当前应用端锁定 Trestle 的本地提交 `dccd2b4`。提交同步至上游前，请在 Workdeck 根目录运行以下命令。脚本仅对本次 Cargo 进程指定同级仓库，未提交的上游修改不会被采用。其他路径可通过 `TRESTLE_CHECKOUT` 指定。
+将 Workdeck 和 Trestle 检出在同一父目录。V2 基线为 Trestle `dccd2b4`，当前 V3.1 使用 `441340d`，详见 [本机试点](AGENT-NATIVE-V31.md)。提交同步至上游前，请在 Workdeck 根目录运行以下命令。脚本仅对本次 Cargo 进程指定同级仓库，未提交的上游修改不会被采用。其他路径可通过 `TRESTLE_CHECKOUT` 指定。
 
 ```sh
 python3 scripts/cargo_sibling.py run --locked -p workdeck-server -- --demo --bind 127.0.0.1:8787

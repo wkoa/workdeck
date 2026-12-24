@@ -566,3 +566,29 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.pd-inbox-list {
+  max-block-size: 23rem;
+  overflow-y: auto;
+}
+.pd-inbox-entry {
+  border-block-start: var(--pd-line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.7rem;
+  padding-block: 1rem;
+}
+.pd-inbox-entry .pd-lines:empty {
+  display: none;
+}
+.pd-inbox-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  line-height: 1.6;
+}
+.pd-target {
+  inline-size: 100%;
+  block-size: 0.65rem;
+  accent-color: var(--l0-fg, #13816b);
+}

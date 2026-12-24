@@ -1,6 +1,8 @@
 //! Private project work, separate from organization-wide tasks and search.
 //! Commands are applied to a disposable candidate, saved and only then published.
 mod improvement;
+mod inbox;
+pub use inbox::{Capture, Inbox, InboxCommand, Intent, Pattern, Replay};
 mod release;
 pub use improvement::{Outcomes, Proposal, ProposalState, Version};
 pub use release::{Brief, Change, Draft, Entry, Group, Language, Rule, Rules, Verification};
@@ -195,6 +197,8 @@ pub struct Event {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Desk {
+    #[serde(default)]
+    pub inbox: Inbox,
     pub revision: u64,
     pub preferred: bool,
     pub projects: Vec<Project>,
@@ -227,6 +231,9 @@ pub struct Mutation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Inbox {
+        input: InboxCommand,
+    },
     Prefer {
         personal: bool,
     },
@@ -282,6 +289,7 @@ pub enum Command {
 impl Command {
     pub fn action(&self) -> &'static str {
         match self {
+            Self::Inbox { input } => input.action(),
             Self::Prefer { .. } => "personal.layout.set",
             Self::Project { .. } => "personal.project.create",
             Self::Plan { .. } => "personal.delegation.plan",
@@ -466,6 +474,7 @@ impl Desk {
     fn apply(&mut self, owner: &str, command: Command) -> Result<Uuid> {
         let action = command.action();
         let target = match command {
+            Command::Inbox { input } => self.intake(owner, input)?,
             Command::Prefer { personal } => {
                 self.preferred = personal;
                 Uuid::nil()
@@ -620,6 +629,7 @@ impl Desk {
             return Err(invalid("invalid private event sequence"));
         }
         let mut ids = BTreeSet::new();
+        self.inbox.validate(self, &mut ids)?;
         for p in &self.projects {
             if !ids.insert(p.id) {
                 return Err(invalid("duplicate project ID"));

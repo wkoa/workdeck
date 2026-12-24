@@ -491,3 +491,56 @@ async fn legacy_routes_and_four_entrypoint_projections_match_the_fixture() -> Te
     assert_eq!(names.len(), 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn offline_inbox_is_private_persistent_and_needs_consent_to_forget() -> TestResult {
+    let dir = TempDataDir::new("capture-restart")?;
+    let server = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&server, true).await?;
+    let id = ok(
+        &server,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"capture","text":"A private note"}}),
+    )
+    .await?;
+    let command = json!({"kind":"inbox","input":{"type":"forget","id":id}});
+    let r = send(&server, &c, 2, command).await?;
+    assert_eq!(r.status, 202);
+    let prompt = r.json()?["consent"]["requestId"].clone();
+    ok(
+        &server,
+        &c,
+        2,
+        json!({"kind":"inbox","input":{"type":"resolve","id":id,"done":true}}),
+    )
+    .await?;
+    let result = request(
+        &server,
+        &c,
+        "POST",
+        "/api/personal/confirm",
+        Some(json!({"requestId":prompt,"approved":true})),
+    )
+    .await?;
+    assert_ne!(result.status, 200);
+    let view = personal(&server, &c).await?;
+    assert_eq!(view["desk"]["inbox"]["notes"][0]["text"], "A private note");
+    assert_eq!(view["desk"]["inbox"]["notes"][0]["done"], true);
+    assert_eq!(
+        request(
+            &server,
+            &c,
+            "POST",
+            "/api/personal/suggest",
+            Some(json!({"id":id,"revision":3,"url":"https://example.com"}))
+        )
+        .await?
+        .status,
+        422
+    );
+    drop(server);
+    let again = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(personal(&again, &c).await?["desk"], view["desk"]);
+    Ok(())
+}

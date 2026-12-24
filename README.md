@@ -6,6 +6,11 @@ Designed so **teams of any size — from a 5-person startup to a 500-person orga
 
 ---
 
+## Local assistant pilot
+
+[Try the V3.1 local inbox and self-operation workflow](docs/AGENT-NATIVE-V31.md).
+Save first, optionally ask a single-owner loopback inference service for a suggestion, and review a correction on independent examples before enabling it. The inbox works without a model. The personal offline switch does not isolate other office integrations.
+
 ## Personal workspace pilot
 
 Open [Today](http://127.0.0.1:8787/#today) after starting a local demo.

@@ -10,6 +10,8 @@ use cordon_tauri_bridge::{ConsentDecisionRequest, InvokeOutcome, TauriCordonBrid
 use workdeck_core::personal::{Brief, Command, ExecutionMode, Language, Mutation};
 
 mod executors;
+mod local;
+const SUGGEST: &str = "personal.inbox.suggest";
 use executors::Workers;
 
 #[derive(Debug, Clone)]
@@ -24,6 +26,51 @@ const CATALOG: &str = "personal.magpie.models";
 const ESTIMATE: &str = "ops.batch.assess";
 const DELEGATE: &str = "personal.run.delegate";
 const ACTIONS: &[(&str, &str, RiskTier)] = &[
+    (
+        SUGGEST,
+        "Suggest a next step for one selected note using a local model",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        "personal.inbox.capture",
+        "Save one private note",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.inbox.resolve",
+        "Change the completion mark",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.inbox.label",
+        "Correct a category or prepare a private rule",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.inbox.opc",
+        "Open the internal operating project",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.inbox.forget",
+        "Remove the note and dependent preferences",
+        RiskTier::L2HumanConsent,
+    ),
+    (
+        "personal.inbox.enable",
+        "Enable a replayed categorization rule",
+        RiskTier::L2HumanConsent,
+    ),
+    (
+        "personal.inbox.dismiss",
+        "Discard an unapproved suggestion",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.inbox.rollback",
+        "Undo a categorization rule",
+        RiskTier::L2HumanConsent,
+    ),
     (
         "personal.rsi.observe",
         "Automatically compare bounded changes after future accepted drafts",
@@ -205,11 +252,16 @@ impl ActionHandler for PrivateAction {
             let desk = self.core.personal_desk(owner).map_err(failure)?;
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
-            return Ok(json!({"desk":desk,"outcomes":outcomes,
+            return Ok(
+                json!({"desk":desk,"outcomes":outcomes,"inbox_replay":desk.inbox.replay(&desk.events),
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),
-              "demo":self.core.is_demo(),"persistent":self.store.is_some()}));
+              "demo":self.core.is_demo(),"persistent":self.store.is_some()}),
+            );
+        }
+        if action == SUGGEST {
+            return self.workers.suggest(&self.core, owner, params).await;
         }
         if action == ESTIMATE {
             let input = serde_json::from_value(params).map_err(|_| "invalid batch")?;
@@ -359,4 +411,12 @@ pub(super) async fn confirm(
 
 pub(super) async fn workflows(State(state): State<ServerState>, headers: HeaderMap) -> Response {
     invoke(state, headers, OBSERVATIONS, json!({})).await
+}
+
+pub(super) async fn suggest(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<local::Selection>,
+) -> Response {
+    invoke(state, headers, SUGGEST, json!(value)).await
 }

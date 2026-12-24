@@ -213,6 +213,9 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     busy = false;
     pendingConfirm = null;
     pause();
+    scratch = query = '';
+    scoped = false;
+    pendingSave = null;
     view = selectedProject = selectedTask = null;
     root.replaceChildren();
     actions.replaceChildren();
@@ -222,6 +225,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     if (dialog.open) dialog.close();
   }
   function pause() {
+    pendingInference?.abort();
     clearTimeout(timer);
     if (dialog.open) dialog.close();
   }
@@ -1532,6 +1536,471 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     return queue;
   }
 
+  // Keep unfinished text in this signed-in desk only, including across a poll.
+  let scratch = '',
+    query = '',
+    scoped = false,
+    pendingSave,
+    pendingInference;
+  const intake = (type, data = {}) => ({ kind: 'inbox', input: { type, ...data } });
+  const categories = () => [
+    ['note', tr('记录', 'Note')],
+    ['remind', tr('提醒意图', 'Reminder request')],
+    ['check', tr('待核查', 'Check')],
+    ['draft', tr('待起草', 'Draft')],
+  ];
+  const intentName = (code) => new Map(categories()).get(code);
+
+  function noteEditor(n) {
+    const before = n.label || n.predicted;
+    const kind = choice('inbox-label', categories(), before);
+    const phrase = input('inbox-phrase', '', 48);
+    phrase.required = false;
+    const [consent, learn] = checkbox(
+      'inbox-learn',
+      tr('允许这条记录参加本机复盘', 'Include this note in local evaluation'),
+      n.learn,
+    );
+    const [editor, save] = form(tr('纠正分类', 'Correct label'), tr('保存分类', 'Save label'), async () => {
+      const keyword = learn.checked && !phrase.disabled ? phrase.value.trim() : '';
+      if (keyword && (keyword.length < 2 || !n.text.toLowerCase().includes(keyword.toLowerCase())))
+        throw new Error(
+          tr('请填写原文中至少两个字的词组。', 'Use a phrase of at least two characters from the note.'),
+        );
+      await commit(
+        intake('label', { id: n.id, intent: kind.value, learn: learn.checked, phrase: keyword || null }),
+      );
+    });
+    const show = () => {
+      phrase.disabled = !learn.checked || !!view.desk.inbox.pending || kind.value === n.predicted;
+    };
+    learn.onchange = kind.onchange = show;
+    show();
+    editor.append(info(n.text), field(tr('这件事属于', 'Category'), kind), consent);
+    if (!view.desk.inbox.pending)
+      editor.append(
+        field(
+          tr('可选 · 提出分类规则', 'Optional · propose a rule'),
+          phrase,
+          tr(
+            '改类并允许复盘后，可填写原文词组。留空只标注本条。',
+            'After correcting and opting in, enter a phrase from this note. Leave blank for a label only.',
+          ),
+        ),
+      );
+    else
+      editor.append(
+        info(tr('新的独立标注会用来核验待评规则。', 'New opt-in examples test the pending rule.')),
+      );
+    editor.append(
+      info(
+        tr(
+          '撤销标注授权或更改已有标签会停用依赖它的规则及后续版本。',
+          'Withdrawing a label also removes rules that depend on it and subsequent revisions.',
+        ),
+      ),
+      row(save),
+    );
+    modal(tr('核对分类', 'Review category'), editor);
+  }
+
+  function intakePanel() {
+    pendingInference?.abort();
+    const data = view.desk.inbox,
+      profile = view.connections.local_model;
+    const container = card();
+    const text = input('inbox-text', scratch, 2000, true);
+    text.rows = 2;
+    text.placeholder = tr('周末看看这颗传感器，先核对功耗…', 'Check the sensor power rating this weekend…');
+    text.addEventListener('input', () => {
+      scratch = text.value;
+      pendingSave = null;
+    });
+    const [scope, mark] = checkbox(
+      'inbox-opc',
+      tr('仅用于 OPC-001 自营', 'File in OPC-001'),
+      scoped && !!data.opc,
+    );
+    mark.onchange = () => {
+      scoped = mark.checked;
+      pendingSave = null;
+    };
+    const [capture, save] = form(tr('随手记', 'Quick capture'), tr('存到收件箱', 'Save note'), async () => {
+      const value = text.value.trim();
+      if (!value) return;
+      const epoch = generation;
+      pendingSave ||= {
+        request_id: key(),
+        expected_revision: view.desk.revision,
+        command: intake('capture', { text: value, opc: !!data.opc && mark.checked }),
+      };
+      const request = pendingSave;
+      try {
+        await api('/api/personal/commands', { method: 'POST', body: request });
+      } catch (e) {
+        if (e.status === 409 && pendingSave === request) pendingSave = null;
+        throw e;
+      }
+      if (epoch !== generation) return;
+      if (pendingSave === request) {
+        pendingSave = null;
+        scratch = '';
+        scoped = false;
+      }
+      await load();
+      status.textContent = tr(
+        '已保存原文。没有设置提醒、打开链接或执行委派。',
+        'Note saved. No reminder, link fetch or delegation.',
+      );
+      status.className = 'pd-info';
+    });
+    text.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing && !busy) {
+        e.preventDefault();
+        capture.requestSubmit();
+      }
+    });
+    capture.append(
+      field(tr('先记下这件事', 'Keep a thought'), text),
+      split(
+        row(save, data.opc ? scope : null),
+        info(tr('⌘ / Ctrl + Enter 保存', '⌘ / Ctrl + Enter to save')),
+      ),
+    );
+    container.append(
+      split(
+        heading(tr('个人收件箱', 'Personal inbox')),
+        tag(profile ? profile.model : tr('本地规则', 'Local rules'), 'green'),
+      ),
+      capture,
+    );
+    if (profile)
+      container.append(
+        info(
+          tr(
+            '仅点选后将本条交给服务器本机 oMLX。建议不会自动执行。',
+            'Only a selected note is sent to oMLX on the server host. Advice only.',
+          ),
+        ),
+      );
+    if (!data.notes.length) return container;
+    const filter = input('inbox-search', query, 2000);
+    filter.required = false;
+    filter.type = 'search';
+    const entries = box('pd-inbox-list');
+    const redraw = () => {
+      pendingInference?.abort();
+      const notes = data.notes
+        .filter((n) => n.text.toLowerCase().includes(query.trim().toLowerCase()))
+        .reverse();
+      entries.replaceChildren();
+      if (!notes.length) entries.append(info(tr('没有匹配的记录。', 'No matching notes.')));
+      for (const n of notes) {
+        const item = box('pd-inbox-entry');
+        const meta = row(
+          tag(intentName(n.label || n.predicted), n.done ? '' : 'blue'),
+          info(new Date(n.at).toLocaleString()),
+          n.project_id ? tag('OPC-001') : null,
+        );
+        if (n.done) meta.append(tag(tr('已处理', 'Handled'), 'green'));
+        if (n.learn) meta.append(tag(tr('参与复盘', 'In evaluation')));
+        const tools = row(
+          button(n.done ? tr('重新打开', 'Reopen') : tr('标记处理', 'Mark handled'), () =>
+            commit(intake('resolve', { id: n.id, done: !n.done })),
+          ),
+          button(tr('核对分类', 'Review category'), () => noteEditor(n)),
+        );
+        const response = box('pd-lines');
+        if (profile) {
+          const ask = el('button', 'btn btn-secondary', tr('请本机模型建议', 'Ask local model'));
+          ask.type = 'button';
+          response.setAttribute('role', 'status');
+          ask.addEventListener('click', async () => {
+            if (pendingInference || busy || !isActive()) return;
+            const epoch = generation,
+              revision = view.desk.revision;
+            const controller = new AbortController();
+            pendingInference = controller;
+            const signal =
+              AbortSignal.any && AbortSignal.timeout
+                ? AbortSignal.any([controller.signal, AbortSignal.timeout(65000)])
+                : controller.signal;
+            const cancel = el('button', 'btn btn-secondary btn-sm', tr('停止等待', 'Stop waiting'));
+            cancel.type = 'button';
+            cancel.onclick = () => controller.abort();
+            response.replaceChildren(row(info(tr('本机推理中…', 'Running locally…')), cancel));
+            ask.disabled = true;
+            try {
+              const result = await api('/api/personal/suggest', {
+                method: 'POST',
+                body: { id: n.id, revision },
+                signal,
+              });
+              if (
+                signal.aborted ||
+                epoch !== generation ||
+                view?.desk.revision !== result.revision ||
+                result.id !== n.id
+              )
+                return;
+              response.replaceChildren(
+                tag(tr('仅建议 · ', 'Suggestion · ') + intentName(result.suggestion.intent)),
+                el('p', '', result.suggestion.next),
+              );
+            } catch (error) {
+              const message =
+                error.name === 'AbortError'
+                  ? tr('已停止等待。', 'Stopped waiting.')
+                  : error.name === 'TimeoutError'
+                    ? tr('本机推理超时。', 'Local inference timed out.')
+                    : tr(
+                        '本机推理未完成，原文仍在。没有切换到其他模型。',
+                        'Local inference unavailable. Original retained. No fallback.',
+                      );
+              response.replaceChildren(info(message));
+            } finally {
+              if (pendingInference === controller) pendingInference = null;
+              ask.disabled = false;
+            }
+          });
+          tools.append(ask);
+        }
+        tools.append(
+          button(tr('忘记', 'Forget'), () =>
+            approve(
+              intake('forget', { id: n.id }),
+              tr('忘记这条记录？', 'Forget this note?'),
+              tr(
+                '从当前收件箱移除，依赖它的规则及后续版本同时停用。独立备份需另行处理。',
+                'Remove from this inbox and retire dependent rules and later versions. Independent backups remain.',
+              ),
+              tr('确认忘记', 'Confirm removal'),
+            ),
+          ),
+        );
+        item.append(meta, el('p', 'pd-inbox-body', n.text), tools, response);
+        entries.append(item);
+      }
+    };
+    filter.oninput = () => {
+      query = filter.value;
+      redraw();
+    };
+    redraw();
+    container.append(field(tr('查找记录', 'Find a note'), filter), entries);
+    return container;
+  }
+
+  function intakeReview() {
+    const data = view.desk.inbox,
+      candidate = data.pending,
+      result = view.inbox_replay;
+    const section = card(split(heading(tr('分类复盘', 'Category review')), tag('v' + data.version, 'blue')));
+    const rule = last(data.rules);
+    if (rule)
+      section.append(
+        info(
+          tr('当前规则 · ', 'Active · ') +
+            (rule.project_id ? 'OPC-001 · ' : tr('个人 · ', 'Personal · ')) +
+            rule.phrase +
+            ' → ' +
+            intentName(rule.intent),
+        ),
+        button(tr('撤回最近规则', 'Undo last rule'), () =>
+          approve(
+            intake('undo_pattern'),
+            tr('恢复上一组分类规则', 'Restore earlier rules'),
+            tr(
+              '新记录使用上一组规则，未决候选会清除。旧记录不变。',
+              'Restore the previous rules and discard any pending candidate. Existing notes stay unchanged.',
+            ),
+            tr('确认撤回', 'Confirm undo'),
+          ),
+        ),
+      );
+    if (!candidate)
+      section.append(
+        info(
+          tr(
+            '在「核对分类」里纠正一次误判，选择参与复盘，提出一个要记住的词组。',
+            'Correct a note, opt in and suggest a phrase to start.',
+          ),
+        ),
+      );
+    else {
+      section.append(
+        el(
+          'strong',
+          '',
+          (candidate.project_id ? 'OPC-001 · ' : tr('个人 · ', 'Personal · ')) +
+            candidate.phrase +
+            ' → ' +
+            intentName(candidate.intent),
+        ),
+        info(
+          tr('回放正确数 ', 'Replay matches ') +
+            result.before +
+            ' → ' +
+            result.after +
+            ' / ' +
+            result.samples,
+        ),
+        info(
+          result.ready
+            ? tr(
+                '新样本和原纠正均有改善，未发现历史退步。',
+                'Both the correction and a new example improved without regression.',
+              )
+            : result.regressions
+              ? tr('出现历史退步，不能启用。', 'Prior matches regressed. Blocked.')
+              : tr(
+                  '再记录一件含此词组的不同事情，核对分类并允许复盘。重复材料不算独立证据。',
+                  'Capture a different note containing this phrase, review its label and opt in. Duplicates are blocked.',
+                ),
+        ),
+      );
+      const controls = row();
+      if (result.ready)
+        controls.append(
+          button(
+            tr('评审分类规则', 'Review rule'),
+            () =>
+              approve(
+                intake('decide_pattern', { enable: true }),
+                tr('启用分类规则', 'Enable category rule'),
+                tr(
+                  '仅影响以后记录的分类，不创建提醒、不执行动作。',
+                  'Apply only to future labels. No reminders or actions.',
+                ),
+                tr('确认应用', 'Confirm rule'),
+              ),
+            'primary',
+          ),
+        );
+      controls.append(
+        button(tr('放弃候选', 'Dismiss'), () => commit(intake('decide_pattern', { enable: false }))),
+      );
+      section.append(controls);
+    }
+    return section;
+  }
+
+  function operatingPanel() {
+    const data = view.desk.inbox;
+    const panel = card(split(heading(tr('Workdeck 自营', 'Workdeck operations')), tag('OPC-001', 'blue')));
+    const own = view.desk.projects.find((p) => p.id === data.opc);
+    if (!own) {
+      panel.append(
+        info(
+          tr(
+            '从本次发布开始。只算自营交付，不计客户、收入或续费。',
+            'Start with a release. Internal work never counts as a sale.',
+          ),
+        ),
+        button(tr('建立自营项目', 'Start internal project'), async () => {
+          selectedProject = (await submit(intake('open_opc'))).target;
+          selectedTask = null;
+          await load();
+        }),
+      );
+      return panel;
+    }
+    const notes = data.notes.filter((n) => n.project_id === own.id);
+    const accepted = own.tasks.filter((t) => last(t.runs)?.status === 'accepted');
+    const review = own.tasks.filter((t) => last(t.runs)?.status === 'review');
+    const remain = notes.filter((n) => !n.done);
+    const current = own.tasks.find((t) => !t.cancelled && t.status !== 'done');
+    const live = own.tasks.filter((t) => !t.cancelled);
+    const meter = el('progress', 'pd-target');
+    meter.max = Math.max(1, live.length);
+    meter.value = accepted.length;
+    meter.setAttribute('aria-label', tr('自营验收进度', 'Accepted internal work'));
+    panel.append(
+      el('strong', '', tr('已验收 ', 'Accepted ') + accepted.length + ' / ' + live.length),
+      meter,
+      info(
+        tr('待决定 ', 'In review ') + review.length + tr(' · 未处理记录 ', ' · Open notes ') + remain.length,
+      ),
+      info(tr('自营材料仅供内部复核。此处不记录营收。', 'Internal evidence only. No revenue recorded.')),
+    );
+    const focus = review[0] || current;
+    if (focus)
+      panel.append(
+        button(tr('继续 · ', 'Continue · ') + focus.brief.title, () => {
+          selectedProject = own.id;
+          selectedTask = focus.id;
+          render();
+          id('pd-project')?.scrollIntoView({ block: 'center' });
+        }),
+      );
+    else
+      panel.append(
+        button(tr('准备自营发布核查', 'Prepare internal release check'), async () => {
+          selectedProject = own.id;
+          selectedTask = null;
+          const brief = {
+            language: language(),
+            title: tr('Workdeck · 发布基线复核', 'Workdeck · release baseline'),
+            goal: tr(
+              '区分历史验证结果和本轮尚待实测的能力。',
+              'Separate prior tests from this iteration’s open checks.',
+            ),
+            acceptance: tr('关联版本、测试和剩余缺口。', 'Retain versions, checks and gaps.'),
+            constraints: tr(
+              '仅作内部核对，不发布，不计收入。',
+              'Private review only. No publishing or sales.',
+            ),
+            changes: [
+              {
+                id: 'W01',
+                group: 'fix',
+                text: tr('10 件库存恢复回归通过', 'Ten-unit restore regression passed'),
+                verification: 'passed',
+                evidence:
+                  '807c1b2 · operations_snapshot.rs · ten_parts_survive_a_serialized_restore_into_a_fresh_workspace',
+              },
+              {
+                id: 'W02',
+                group: 'feature',
+                text: tr('旧入口与动作可见性回归通过', 'Legacy action projection regression passed'),
+                verification: 'passed',
+                evidence: '807c1b2 · v2::legacy_routes_and_four_entrypoint_projections_match_the_fixture',
+              },
+              {
+                id: 'W155',
+                group: 'feature',
+                text: tr('本机模型离线验收与资源测试', 'Local inference and resource acceptance'),
+                verification: 'missing',
+                evidence: '',
+              },
+            ],
+          };
+          await commit({ kind: 'plan', project_id: own.id, brief });
+          id('pd-project')?.scrollIntoView({ block: 'center' });
+        }),
+      );
+    panel.append(
+      button(tr('查看本轮复盘', 'Review this round'), () => {
+        const lines = [
+          own.name,
+          tr('已验收交付', 'Accepted work'),
+          ...accepted.map((t) => '✓ ' + t.brief.title),
+          tr('待验收', 'In review'),
+          ...review.map((t) => '• ' + t.brief.title),
+          tr('自营记录', 'Internal notes'),
+          ...notes.map((n) => (n.done ? '✓ ' : '• ') + n.text),
+        ];
+        const report = lines.join('\n');
+        modal(
+          tr('自营复盘', 'Operations review'),
+          el('pre', 'pd-inbox-body', report),
+          button(tr('导出内部记录', 'Export private notes'), () => download(report, 'OPC-001')),
+        );
+      }),
+    );
+    return panel;
+  }
+
   function render() {
     if (!view || !isActive()) return;
     const d = view.desk,
@@ -1566,6 +2035,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     );
     const left = box('pd-stack'),
       right = box('pd-stack');
+    left.append(intakePanel());
+    right.append(operatingPanel(), intakeReview());
     if (p) {
       const select = choice(
         'pd-project',

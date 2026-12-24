@@ -180,6 +180,68 @@ try {
   await visible('当前规则 · v2');
   await visible('查看最终文稿');
   await fit();
+  const note = async (text) => {
+    await page.fill('#inbox-text', text);
+    await click('存到收件箱');
+    await visible(text);
+  };
+  await note('出门前带雨伞');
+  await click('核对分类');
+  await page.selectOption('#inbox-label', 'remind');
+  await page.check('#inbox-learn');
+  await page.fill('#inbox-phrase', '出门前');
+  await click('保存分类');
+  await visible('回放正确数 0 → 1 / 1');
+  assert.equal(await page.getByRole('button', { name: '评审分类规则' }).count(), 0);
+  await note('出门前带钥匙');
+  await click('核对分类');
+  await page.selectOption('#inbox-label', 'remind');
+  await page.check('#inbox-learn');
+  await click('保存分类');
+  await visible('回放正确数 0 → 2 / 2');
+  await click('评审分类规则');
+  await click('确认应用');
+  await visible('撤回最近规则');
+  await note('出门前带电脑');
+  await page.locator('.pd-inbox-entry').first().getByText('提醒意图').waitFor();
+  await click('建立自营项目');
+  await page.check('#inbox-opc');
+  await note('出门前做产品复盘');
+  await page.locator('.pd-inbox-entry').first().getByText('记录', { exact: true }).waitFor();
+  await click('查看本轮复盘');
+  assert(!(await page.locator('#pd-dialog').innerText()).includes('带雨伞'));
+  await page.keyboard.press('Escape');
+  await click('准备自营发布核查');
+  await click('用本地规则生成');
+  await visible('已验收 0 / 1');
+  await click('验收草稿');
+  await page.check('#pd-check');
+  await click('确认验收');
+  await visible('已验收 1 / 1');
+  await fit();
+  if (process.env.WORKDECK_TEST_LOCAL === '1') {
+    await note('周末提醒我检查离线收件箱。');
+    await click('请本机模型建议');
+    await page
+      .locator('.pd-inbox-entry')
+      .first()
+      .getByText(/^仅建议/)
+      .waitFor({ timeout: 65000 });
+    console.log('Local inference returned a typed, non-executing suggestion');
+  }
+  await page.reload();
+  await visible('已验收 1 / 1');
+  await visible('撤回最近规则');
+  await click('撤回最近规则');
+  await click('确认撤回');
+  await page.getByText('撤回最近规则').waitFor({ state: 'hidden' });
+  await page.fill('#inbox-search', '带雨伞');
+  assert.equal(await page.locator('.pd-inbox-entry').count(), 1);
+  await click('忘记');
+  await click('确认忘记');
+  await visible('没有匹配的记录。');
+  await fit();
+  console.log('Inbox, opt-in evaluation, OPC isolation, acceptance, rollback and removal passed');
   await page.goto(instance.url + '/#docs', { waitUntil: 'domcontentloaded' });
   await page.locator('#view-docs').waitFor({ state: 'visible' });
   assert(await page.locator('#view-today').isHidden());

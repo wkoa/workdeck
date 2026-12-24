@@ -37,6 +37,7 @@ telepane-proto.workspace = true
 tokio.workspace = true
 tokio-native-tls.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 waybook-runtime.workspace = true
 weir-manifest.workspace = true
 workdeck-core.workspace = true
