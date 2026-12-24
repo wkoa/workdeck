@@ -11,7 +11,10 @@ use workgraph_schema::Document;
 
 use crate::approvals::{ApprovalInstance, ApprovalTemplate};
 use crate::calendar::CalendarEvent;
-use crate::integrations::{LlmProviderConfig, OidcProviderConfig};
+use crate::drive::{DriveFile, DriveFolder};
+use crate::infra::InfraManager;
+use crate::integrations::{LlmProviderConfig, OidcProviderConfig, RegistrationPolicyConfig};
+use crate::mail::MailMessage;
 use crate::messenger::{BlobMetadata, Channel, ChannelMessage};
 use crate::org::{Department, InviteToken, UserAccount};
 use crate::tasks::TaskItem;
@@ -101,6 +104,21 @@ pub struct PersistedWorkspaceSnapshot {
     /// Enterprise OpenID Connect (OIDC) SSO configuration.
     #[serde(default)]
     pub oidc_config: OidcProviderConfig,
+    /// Enterprise mailbox messages across all workspace users and folders.
+    #[serde(default)]
+    pub mail_messages: Vec<MailMessage>,
+    /// Shared Team Drive folders.
+    #[serde(default)]
+    pub drive_folders: Vec<DriveFolder>,
+    /// Shared Team Drive files.
+    #[serde(default)]
+    pub drive_files: Vec<DriveFile>,
+    /// Workspace self-registration policy configuration.
+    #[serde(default)]
+    pub registration_policy: RegistrationPolicyConfig,
+    /// Managed infrastructure servers, domains, and enterprise mail server configuration.
+    #[serde(default)]
+    pub infra: InfraManager,
 }
 
 impl Default for PersistedWorkspaceSnapshot {
@@ -128,6 +146,11 @@ impl Default for PersistedWorkspaceSnapshot {
             webhook_deliveries: Vec::new(),
             llm_config: LlmProviderConfig::default(),
             oidc_config: OidcProviderConfig::default(),
+            mail_messages: Vec::new(),
+            drive_folders: Vec::new(),
+            drive_files: Vec::new(),
+            registration_policy: RegistrationPolicyConfig::default(),
+            infra: InfraManager::default(),
         }
     }
 }

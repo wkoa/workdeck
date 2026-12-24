@@ -8,6 +8,8 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::error::WorkdeckError;
+use crate::infra::validate_domain_name;
+use crate::mail::validate_email_address;
 use crate::org::UserRole;
 use crate::webhooks::{is_ssrf_forbidden_ipv4, is_ssrf_forbidden_ipv6, parse_http_url};
 
@@ -433,6 +435,122 @@ fn validate_https_or_loopback_http(raw: &str, label: &str) -> Result<(), Workdec
     }
 
     Ok(())
+}
+
+/// Self-registration access mode governing how new users may create accounts without an invite.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationMode {
+    /// New accounts require an administrator-issued invitation token (safest default).
+    #[default]
+    InviteOnly,
+    /// Users with email addresses matching [`RegistrationPolicyConfig::allowed_domains`] may self-register.
+    DomainAllowlist,
+    /// Any valid email address may self-register (optionally gated by email verification).
+    Open,
+}
+
+/// Workspace self-registration policy configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistrationPolicyConfig {
+    /// Self-registration access mode (defaults to [`RegistrationMode::InviteOnly`]).
+    #[serde(default)]
+    pub mode: RegistrationMode,
+    /// Allowed lowercase corporate email domains when `mode == RegistrationMode::DomainAllowlist`.
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    /// Whether an email verification code is required before completing self-registration.
+    #[serde(default = "default_require_email_verification")]
+    pub require_email_verification: bool,
+    /// Default RBAC role assigned to newly self-registered users (defaults to [`UserRole::Member`]).
+    #[serde(default = "default_registration_role")]
+    pub default_role: UserRole,
+}
+
+fn default_require_email_verification() -> bool {
+    true
+}
+
+fn default_registration_role() -> UserRole {
+    UserRole::Member
+}
+
+impl Default for RegistrationPolicyConfig {
+    fn default() -> Self {
+        Self {
+            mode: RegistrationMode::InviteOnly,
+            allowed_domains: Vec::new(),
+            require_email_verification: default_require_email_verification(),
+            default_role: default_registration_role(),
+        }
+    }
+}
+
+/// Validates a [`RegistrationPolicyConfig`] before storing it in workspace state.
+pub fn validate_registration_policy(
+    config: &RegistrationPolicyConfig,
+) -> Result<(), WorkdeckError> {
+    if config.default_role.is_admin_or_owner() {
+        return Err(WorkdeckError::InvalidInput(
+            "self-registration default_role cannot be Owner or Admin".into(),
+        ));
+    }
+
+    let mut valid_count = 0usize;
+    for raw_domain in &config.allowed_domains {
+        let stripped = raw_domain.trim().trim_start_matches('@');
+        if stripped.is_empty() {
+            return Err(WorkdeckError::InvalidInput(
+                "registration allowed_domains must not contain empty entries".into(),
+            ));
+        }
+        let _ = validate_domain_name(stripped)?;
+        valid_count += 1;
+    }
+
+    if config.mode == RegistrationMode::DomainAllowlist && valid_count == 0 {
+        return Err(WorkdeckError::InvalidInput(
+            "domain_allowlist registration mode requires at least one valid allowed domain".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Evaluates whether `email` is permitted to self-register under `policy`.
+pub fn check_email_allowed_for_self_registration(
+    policy: &RegistrationPolicyConfig,
+    email: &str,
+) -> Result<(), WorkdeckError> {
+    let normalized = validate_email_address(email)?;
+    let domain = normalized
+        .split_once('@')
+        .map(|(_, d)| d)
+        .unwrap_or_default();
+
+    match policy.mode {
+        RegistrationMode::InviteOnly => Err(WorkdeckError::Forbidden(
+            "self-registration is disabled; an invitation token is required".into(),
+        )),
+        RegistrationMode::Open => Ok(()),
+        RegistrationMode::DomainAllowlist => {
+            let allowed = policy.allowed_domains.iter().any(|entry| {
+                let candidate = entry
+                    .trim()
+                    .trim_start_matches('@')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                !candidate.is_empty() && candidate == domain
+            });
+            if allowed {
+                Ok(())
+            } else {
+                Err(WorkdeckError::Forbidden(format!(
+                    "email domain '{domain}' is not allowed for self-registration"
+                )))
+            }
+        }
+    }
 }
 
 #[cfg(test)]

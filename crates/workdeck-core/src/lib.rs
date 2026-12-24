@@ -22,9 +22,12 @@ pub mod agent_wire;
 pub mod approvals;
 pub mod calendar;
 pub mod copilot;
+pub mod drive;
 pub mod error;
+pub mod infra;
 pub mod integrations;
 pub mod lan_drop;
+pub mod mail;
 pub mod messenger;
 pub mod ops;
 pub mod org;
@@ -55,8 +58,8 @@ use waybook_runtime::RunCheckpoint;
 use workgraph_schema::{Document, DocumentPatch, InteractiveCard};
 
 pub use actions::{
-    build_approval_card, register_default_actions, register_office_actions, LiveActionOutcome,
-    LivePanelDispatcher, NoopLiveDispatcher, PanelRuntime,
+    build_approval_card, register_default_actions, register_infra_actions, register_office_actions,
+    LiveActionOutcome, LivePanelDispatcher, NoopLiveDispatcher, PanelRuntime,
 };
 pub use agent_wire::{
     ActionStatus, AgentCapabilities, AgentToServer, CastReceiverMode, ConsentOutcome,
@@ -75,16 +78,35 @@ pub use calendar::{
 pub use copilot::{
     decode_openai_tool_name, encode_openai_tool_name, CopilotReply, WorkdeckCopilot,
 };
+pub use drive::{
+    default_drive_folders, AddDriveFileInput, DriveFile, DriveFolder, DriveScope, DriveStore,
+    DEFAULT_COMPANY_SHARED_FOLDER_ID, DEFAULT_IT_RUNBOOKS_FOLDER_ID,
+    DEFAULT_MEETING_DECKS_FOLDER_ID,
+};
 pub use error::WorkdeckError;
+pub use infra::{
+    audit_domain_records, generate_dkim_public_key_b64, generate_recommended_dns_records,
+    reconcile_domain_dns, rotate_domain_dkim, validate_domain_name, validate_mail_server_config,
+    DnsProviderKind, DnsRecordSpec, DnsRecordType, DomainDnsAudit, InfraManager, MailServerConfig,
+    MailServerMode, ManagedDomain, ManagedServer, PublicMailServerConfigView,
+    PublicManagedDomainView, PublicManagedServerView, ServerHealthStatus, ServerRole, SmtpTlsMode,
+    UpsertManagedDomainInput, UpsertManagedServerInput, ALLOWED_MANAGED_SERVICES,
+    DEMO_MANAGED_DOMAIN, DEMO_PRIMARY_HOST_IP,
+};
 pub use integrations::{
-    validate_llm_base_url, validate_llm_config, validate_oidc_config, LlmProviderConfig,
-    OidcProviderConfig, PublicLlmConfigView, PublicOidcConfigView,
+    check_email_allowed_for_self_registration, validate_llm_base_url, validate_llm_config,
+    validate_oidc_config, validate_registration_policy, LlmProviderConfig, OidcProviderConfig,
+    PublicLlmConfigView, PublicOidcConfigView, RegistrationMode, RegistrationPolicyConfig,
 };
 pub use lan_drop::{LanDropHub, LanDropSnapshot, LanPeerView};
+pub use mail::{
+    generate_ics_invite, validate_email_address, MailDeliveryMode, MailFolder, MailMessage,
+    MailStore, SendMailInput,
+};
 pub use messenger::{
-    extract_mentions, paginate_messages, AttachmentRef, BlobMetadata, Channel, ChannelKind,
-    ChannelUpdate, ChatMessage, PostMessageInput, DEFAULT_ENGINEERING_CHANNEL,
-    DEFAULT_GENERAL_CHANNEL, MAX_MESSAGE_PAGE_LIMIT,
+    extract_mentions, mark_message_read_on, paginate_messages, AttachmentRef, BlobMetadata,
+    Channel, ChannelKind, ChannelUpdate, ChatMessage, PostMessageInput,
+    DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL, MAX_MESSAGE_PAGE_LIMIT,
 };
 pub use ops::{
     register_ops_actions, OpcOpsEngine, OpsOverview, ReceiveStockInput, DEMO_OPC_PRODUCT_SKU,
@@ -107,6 +129,7 @@ pub use snapshot::{PersistedWorkspaceSnapshot, SNAPSHOT_SCHEMA_VERSION};
 pub use sops::{
     build_sop_progress_card, SopManager, SopRunOutcome, SopStoreBackend, SopSummary,
     WorkdeckPanelReasoner, ANDROID_PANEL_OTA_SOP, ANDROID_PANEL_TRIAGE_SOP,
+    INFRA_DOMAIN_MAIL_SETUP_SOP, INFRA_MAIL_DKIM_ROTATION_SOP,
 };
 pub use tasks::{CreateTaskInput, TaskFilter, TaskItem, TaskPriority, TaskStatus, TaskUpdate};
 pub use webhooks::{
@@ -218,6 +241,18 @@ pub struct WorkspaceSummary {
     /// Number of scheduled calendar events.
     #[serde(default)]
     pub calendar_event_count: usize,
+    /// Number of stored enterprise mailbox messages.
+    #[serde(default)]
+    pub mail_message_count: usize,
+    /// Number of Shared Team Drive files.
+    #[serde(default)]
+    pub drive_file_count: usize,
+    /// Number of registered managed servers.
+    #[serde(default)]
+    pub managed_server_count: usize,
+    /// Number of registered managed domains.
+    #[serde(default)]
+    pub managed_domain_count: usize,
 }
 
 /// Live workspace observability metrics snapshot suitable for Prometheus scraping (`GET /metrics`).
@@ -249,6 +284,18 @@ pub struct WorkspaceMetricsSnapshot {
     pub outgoing_webhooks: usize,
     /// Total hash-chained Cordon audit log entries.
     pub audit_entries: usize,
+    /// Total stored enterprise mailbox messages.
+    #[serde(default)]
+    pub mail_messages: usize,
+    /// Total Shared Team Drive files.
+    #[serde(default)]
+    pub drive_files: usize,
+    /// Total managed infrastructure servers.
+    #[serde(default)]
+    pub managed_servers: usize,
+    /// Total managed domains.
+    #[serde(default)]
+    pub managed_domains: usize,
 }
 
 impl WorkspaceMetricsSnapshot {
@@ -291,6 +338,18 @@ impl WorkspaceMetricsSnapshot {
              # HELP workdeck_outgoing_webhooks_total Registered outgoing webhook subscriptions.\n\
              # TYPE workdeck_outgoing_webhooks_total gauge\n\
              workdeck_outgoing_webhooks_total {}\n\
+             # HELP workdeck_mail_messages_total Total stored enterprise mailbox messages.\n\
+             # TYPE workdeck_mail_messages_total gauge\n\
+             workdeck_mail_messages_total {}\n\
+             # HELP workdeck_drive_files_total Total Shared Team Drive files.\n\
+             # TYPE workdeck_drive_files_total gauge\n\
+             workdeck_drive_files_total {}\n\
+             # HELP workdeck_managed_servers_total Total managed infrastructure servers.\n\
+             # TYPE workdeck_managed_servers_total gauge\n\
+             workdeck_managed_servers_total {}\n\
+             # HELP workdeck_managed_domains_total Total managed domains.\n\
+             # TYPE workdeck_managed_domains_total gauge\n\
+             workdeck_managed_domains_total {}\n\
              # HELP workdeck_audit_entries_total Total Cordon SHA-256 audit log entries.\n\
              # TYPE workdeck_audit_entries_total counter\n\
              workdeck_audit_entries_total {}\n",
@@ -306,6 +365,10 @@ impl WorkspaceMetricsSnapshot {
             self.panels_online,
             self.incoming_webhooks,
             self.outgoing_webhooks,
+            self.mail_messages,
+            self.drive_files,
+            self.managed_servers,
+            self.managed_domains,
             self.audit_entries,
         )
     }
@@ -354,6 +417,7 @@ impl WorkdeckState {
         register_default_actions(&mut registry, Arc::clone(&runtime))?;
         register_office_actions(&mut registry, Arc::clone(&workspace), Arc::clone(&runtime))?;
         register_ops_actions(&mut registry, Arc::clone(&ops))?;
+        register_infra_actions(&mut registry, Arc::clone(&workspace))?;
         let registry = Arc::new(registry);
 
         let bridge = Arc::new(TauriCordonBridge::try_new(
@@ -411,6 +475,17 @@ impl WorkdeckState {
     /// Returns the Cordon [`AuditLog`].
     pub fn audit_log(&self) -> &Arc<AuditLog> {
         &self.audit_log
+    }
+
+    /// Registers all 7 Workdeck infrastructure, domain DNS, and mail server Cordon actions
+    /// (`L0–L3`, including `L3Forbidden` `infra.domain.delete_zone`) into `registry`, sharing
+    /// this workspace store so external MCP agents can maintain infrastructure safely behind
+    /// Cordon scopes and Ed25519 approval gates.
+    pub fn register_infra_actions_into(
+        &self,
+        registry: &mut ActionRegistry,
+    ) -> Result<(), WorkdeckError> {
+        register_infra_actions(registry, Arc::clone(&self.workspace))
     }
 
     /// Returns a live snapshot of OPC hardware stock, work orders, serials, and project P&L.
@@ -593,6 +668,10 @@ impl WorkdeckState {
             calendar_events,
             incoming_webhooks,
             outgoing_webhooks,
+            mail_messages,
+            drive_files,
+            managed_servers,
+            managed_domains,
         ) = {
             let ws = self
                 .workspace
@@ -609,6 +688,10 @@ impl WorkdeckState {
                 ws.calendar_event_count(),
                 ws.incoming_webhook_count(),
                 ws.outgoing_webhook_count(),
+                ws.mail_message_count(),
+                ws.drive_file_count(),
+                ws.managed_server_count(),
+                ws.managed_domain_count(),
             )
         };
         let panels = self.runtime.list_panels()?;
@@ -630,6 +713,10 @@ impl WorkdeckState {
             incoming_webhooks,
             outgoing_webhooks,
             audit_entries,
+            mail_messages,
+            drive_files,
+            managed_servers,
+            managed_domains,
         })
     }
 
@@ -692,6 +779,10 @@ impl WorkdeckState {
             task_count,
             pending_approval_count,
             calendar_event_count,
+            mail_message_count,
+            drive_file_count,
+            managed_server_count,
+            managed_domain_count,
         ) = {
             let ws = self
                 .workspace
@@ -709,6 +800,10 @@ impl WorkdeckState {
                 ws.task_count(),
                 ws.pending_approval_count(),
                 ws.calendar_event_count(),
+                ws.mail_message_count(),
+                ws.drive_file_count(),
+                ws.managed_server_count(),
+                ws.managed_domain_count(),
             )
         };
         let panels = self.runtime.list_panels()?;
@@ -743,6 +838,10 @@ impl WorkdeckState {
             task_count,
             pending_approval_count,
             calendar_event_count,
+            mail_message_count,
+            drive_file_count,
+            managed_server_count,
+            managed_domain_count,
         })
     }
 
@@ -828,6 +927,23 @@ impl WorkdeckState {
             role,
             password_hash,
         )
+    }
+
+    /// Registers a new user directly without an invite token (for domain-allowlist or open
+    /// email-verified self-registration).
+    pub fn register_user_direct(
+        &self,
+        email: String,
+        display_name: String,
+        password_hash: String,
+        role: UserRole,
+        department_id: Option<String>,
+    ) -> Result<UserAccount, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.register_user_direct(email, display_name, password_hash, role, department_id)
     }
 
     /// Resolves a [`UserAccount`] by ID or case-insensitive email.
@@ -1173,6 +1289,19 @@ impl WorkdeckState {
             .write()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
         ws.delete_message(message_id, actor_id, is_admin)
+    }
+
+    /// Marks `message_id` as read by `user_id` and returns the updated sorted reader list.
+    pub fn mark_message_read(
+        &self,
+        message_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<String>, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.mark_message_read(message_id, user_id)
     }
 
     // -------------------------------------------------------------------------
@@ -1783,6 +1912,506 @@ impl WorkdeckState {
             .write()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
         ws.set_oidc_config(config)
+    }
+
+    /// Returns the workspace [`RegistrationPolicyConfig`].
+    pub fn registration_policy(&self) -> Result<RegistrationPolicyConfig, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.registration_policy())
+    }
+
+    /// Validates and persists the workspace [`RegistrationPolicyConfig`].
+    pub fn set_registration_policy(
+        &self,
+        config: RegistrationPolicyConfig,
+    ) -> Result<RegistrationPolicyConfig, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.set_registration_policy(config)
+    }
+
+    // -------------------------------------------------------------------------
+    // Enterprise Webmail & Workspace Bridges
+    // -------------------------------------------------------------------------
+
+    /// Lists enterprise mail messages owned by `user_id`, sorted newest first.
+    pub fn list_mail(
+        &self,
+        user_id: &str,
+        folder: Option<MailFolder>,
+        starred_only: bool,
+        unread_only: bool,
+        query: Option<&str>,
+    ) -> Result<Vec<MailMessage>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_mail(user_id, folder, starred_only, unread_only, query))
+    }
+
+    /// Retrieves a single [`MailMessage`] owned by `user_id`.
+    pub fn get_mail(&self, user_id: &str, mail_id: &str) -> Result<MailMessage, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.get_mail(user_id, mail_id)
+    }
+
+    /// Counts unread Inbox mail messages for `user_id`.
+    pub fn unread_mail_count(&self, user_id: &str) -> Result<usize, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.unread_mail_count(user_id))
+    }
+
+    /// Saves or updates a draft message in `user_id`'s [`MailFolder::Drafts`] folder.
+    pub fn save_mail_draft(
+        &self,
+        user_id: &str,
+        from_address: &str,
+        from_name: &str,
+        input: SendMailInput,
+    ) -> Result<MailMessage, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.save_mail_draft(user_id, from_address, from_name, input)
+    }
+
+    /// Sends an email internally to active workspace recipients and returns
+    /// `(sent_message, external_recipients)` for optional outbound SMTP relay.
+    pub fn send_mail(
+        &self,
+        sender_user_id: &str,
+        from_address: &str,
+        from_name: &str,
+        input: SendMailInput,
+    ) -> Result<(MailMessage, Vec<String>), WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.send_mail(sender_user_id, from_address, from_name, input)
+    }
+
+    /// Delivers a system-generated email (verification codes, password resets, or `.ics` invites).
+    pub fn deliver_system_mail(
+        &self,
+        recipient_user_id: Option<&str>,
+        from_address: &str,
+        to_address: &str,
+        subject: &str,
+        body: &str,
+        ics_content: Option<String>,
+    ) -> Result<MailMessage, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.deliver_system_mail(
+            recipient_user_id,
+            from_address,
+            to_address,
+            subject,
+            body,
+            ics_content,
+        ))
+    }
+
+    /// Updates read, starred, or folder flags on a mail message owned by `user_id`.
+    pub fn update_mail_flags(
+        &self,
+        user_id: &str,
+        mail_id: &str,
+        read: Option<bool>,
+        starred: Option<bool>,
+        folder: Option<MailFolder>,
+    ) -> Result<MailMessage, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.update_mail_flags(user_id, mail_id, read, starred, folder)
+    }
+
+    /// Moves a mail message to Trash (`Ok(false)`) or permanently deletes it if already in Trash (`Ok(true)`).
+    pub fn delete_mail(&self, user_id: &str, mail_id: &str) -> Result<bool, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.delete_mail(user_id, mail_id)
+    }
+
+    /// Updates the transport delivery mode and status text on `mail_id`.
+    pub fn update_mail_delivery_status(
+        &self,
+        mail_id: &str,
+        mode: MailDeliveryMode,
+        status: String,
+    ) -> Result<(), WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.update_mail_delivery_status(mail_id, mode, status);
+        Ok(())
+    }
+
+    /// Converts an email owned by `user_id` into a Kanban [`TaskItem`] referencing
+    /// `workgraph://mail/<id>` and sets `linked_task_id` on the source email.
+    pub fn mail_to_task(&self, user_id: &str, mail_id: &str) -> Result<TaskItem, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.mail_to_task(user_id, mail_id)
+    }
+
+    /// Forwards an email owned by `user_id` into a team messenger channel.
+    pub fn forward_mail_to_channel(
+        &self,
+        user_id: &str,
+        mail_id: &str,
+        channel_id: &str,
+    ) -> Result<ChannelMessage, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.forward_mail_to_channel(user_id, mail_id, channel_id)
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Team Drive
+    // -------------------------------------------------------------------------
+
+    /// Creates a new Shared Team Drive folder.
+    pub fn create_drive_folder(
+        &self,
+        name: String,
+        parent_id: Option<String>,
+        scope: DriveScope,
+        department_id: Option<String>,
+        owner_id: String,
+    ) -> Result<DriveFolder, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.create_drive_folder(name, parent_id, scope, department_id, owner_id)
+    }
+
+    /// Lists Shared Team Drive folders optionally filtered by scope and/or parent folder.
+    pub fn list_drive_folders(
+        &self,
+        scope: Option<DriveScope>,
+        parent_id: Option<&str>,
+    ) -> Result<Vec<DriveFolder>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_drive_folders(scope, parent_id))
+    }
+
+    /// Deletes an empty Shared Team Drive folder.
+    pub fn delete_drive_folder(&self, folder_id: &str) -> Result<DriveFolder, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.delete_drive_folder(folder_id)
+    }
+
+    /// Adds a file entry inside a Shared Team Drive folder.
+    pub fn add_drive_file(&self, input: AddDriveFileInput) -> Result<DriveFile, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.add_drive_file(input)
+    }
+
+    /// Lists Shared Team Drive files optionally filtered by folder and substring query.
+    pub fn list_drive_files(
+        &self,
+        folder_id: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Vec<DriveFile>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_drive_files(folder_id, query))
+    }
+
+    /// Retrieves a Shared Team Drive file by ID.
+    pub fn get_drive_file(&self, file_id: &str) -> Result<DriveFile, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.get_drive_file(file_id)
+    }
+
+    /// Moves a Shared Team Drive file into `target_folder_id`.
+    pub fn move_drive_file(
+        &self,
+        file_id: &str,
+        target_folder_id: &str,
+    ) -> Result<DriveFile, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.move_drive_file(file_id, target_folder_id)
+    }
+
+    /// Deletes a Shared Team Drive file entry.
+    pub fn delete_drive_file(&self, file_id: &str) -> Result<DriveFile, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.delete_drive_file(file_id)
+    }
+
+    /// Increments the download counter on `file_id`.
+    pub fn increment_drive_file_download(&self, file_id: &str) -> Result<DriveFile, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.increment_drive_file_download(file_id)
+    }
+
+    // -------------------------------------------------------------------------
+    // In-App Server, Domain & Mail Server Management
+    // -------------------------------------------------------------------------
+
+    /// Lists all managed servers as secret-free public views.
+    pub fn list_managed_servers(&self) -> Result<Vec<PublicManagedServerView>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_managed_servers())
+    }
+
+    /// Returns raw internal managed server records (server-side health/hook operations only).
+    pub fn managed_servers_raw(&self) -> Result<Vec<ManagedServer>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.managed_servers_raw())
+    }
+
+    /// Resolves a managed server by ID, name, or host.
+    pub fn get_managed_server(
+        &self,
+        id_or_name: &str,
+    ) -> Result<Option<ManagedServer>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.get_managed_server(id_or_name))
+    }
+
+    /// Creates or updates a managed server.
+    pub fn upsert_managed_server(
+        &self,
+        input: UpsertManagedServerInput,
+    ) -> Result<PublicManagedServerView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.upsert_managed_server(input)
+    }
+
+    /// Deletes a managed server by ID.
+    pub fn delete_managed_server(
+        &self,
+        id: &str,
+    ) -> Result<PublicManagedServerView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.delete_managed_server(id)
+    }
+
+    /// Records health check telemetry for a managed server.
+    pub fn record_server_health(
+        &self,
+        id: &str,
+        status: ServerHealthStatus,
+        latency_ms: Option<u64>,
+        message: String,
+    ) -> Result<PublicManagedServerView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.record_server_health(id, status, latency_ms, message)
+    }
+
+    /// Lists all managed domains as secret-free public views.
+    pub fn list_managed_domains(&self) -> Result<Vec<PublicManagedDomainView>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_managed_domains())
+    }
+
+    /// Returns raw internal managed domain records (server-side DNS provider API calls only).
+    pub fn managed_domains_raw(&self) -> Result<Vec<ManagedDomain>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.managed_domains_raw())
+    }
+
+    /// Resolves a managed domain by ID or domain name.
+    pub fn get_managed_domain(
+        &self,
+        id_or_name: &str,
+    ) -> Result<Option<ManagedDomain>, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.get_managed_domain(id_or_name))
+    }
+
+    /// Creates or updates a managed domain.
+    pub fn upsert_managed_domain(
+        &self,
+        input: UpsertManagedDomainInput,
+    ) -> Result<PublicManagedDomainView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.upsert_managed_domain(input)
+    }
+
+    /// Deletes a managed domain by ID or name.
+    pub fn delete_managed_domain(
+        &self,
+        id_or_name: &str,
+    ) -> Result<PublicManagedDomainView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.delete_managed_domain(id_or_name)
+    }
+
+    /// Audits a managed domain's DNS records and stores `last_audit`.
+    pub fn audit_managed_domain(&self, id_or_name: &str) -> Result<DomainDnsAudit, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.audit_managed_domain(id_or_name)
+    }
+
+    /// Reconciles missing Web/MX/SPF/DKIM/DMARC records on a managed domain.
+    pub fn apply_managed_domain_dns(
+        &self,
+        id_or_name: &str,
+    ) -> Result<(DomainDnsAudit, Vec<DnsRecordSpec>), WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.apply_managed_domain_dns(id_or_name)
+    }
+
+    /// Rotates DKIM selector and keypair on a managed domain.
+    pub fn rotate_managed_domain_dkim(
+        &self,
+        id_or_name: &str,
+    ) -> Result<(String, DnsRecordSpec, DomainDnsAudit), WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.rotate_managed_domain_dkim(id_or_name)
+    }
+
+    /// Returns the internal [`MailServerConfig`] (server-side SMTP/IMAP transport only).
+    pub fn mail_server_config(&self) -> Result<MailServerConfig, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.mail_server_config())
+    }
+
+    /// Returns the secret-free [`PublicMailServerConfigView`].
+    pub fn public_mail_server_config(&self) -> Result<PublicMailServerConfigView, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.public_mail_server_config())
+    }
+
+    /// Validates and persists the workspace [`MailServerConfig`].
+    pub fn set_mail_server_config(
+        &self,
+        config: MailServerConfig,
+    ) -> Result<PublicMailServerConfigView, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.set_mail_server_config(config)
+    }
+
+    /// Records the result of an outbound SMTP relay attempt.
+    pub fn record_mail_delivery_result(
+        &self,
+        ok: bool,
+        error: Option<String>,
+    ) -> Result<(), WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.record_mail_delivery_result(ok, error);
+        Ok(())
+    }
+
+    /// Records the result of an SMTP connectivity probe.
+    pub fn record_mail_test_result(
+        &self,
+        ok: bool,
+        error: Option<String>,
+    ) -> Result<(), WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        ws.record_mail_test_result(ok, error);
+        Ok(())
     }
 
     // -------------------------------------------------------------------------
@@ -2911,7 +3540,10 @@ mod tests {
         assert!(general_msgs.iter().any(|m| !m.reactions.is_empty()));
 
         assert_eq!(state.list_panels()?.len(), 1);
-        assert_eq!(state.list_actions().len(), 20);
+        assert_eq!(state.list_actions().len(), 27);
+        assert_eq!(state.list_sops().len(), 4);
+        assert_eq!(state.list_managed_servers()?.len(), 2);
+        assert_eq!(state.list_managed_domains()?.len(), 1);
         Ok(())
     }
 
@@ -3332,12 +3964,14 @@ mod tests {
         let state = WorkdeckState::with_demo_seed()?;
         let admin_ctx = state.default_operator_context();
 
-        // Admin sees all L0/L1/L2 actions (19 of 20), strictly EXCLUDING panel.factory.reset (L3Forbidden).
+        // Admin sees all L0/L1/L2 actions (25 of 27), strictly EXCLUDING L3Forbidden actions
+        // (panel.factory.reset and infra.domain.delete_zone).
         let admin_tools = state.cordon_openai_tools_for(&admin_ctx);
-        assert_eq!(admin_tools.len(), 19);
+        assert_eq!(admin_tools.len(), 25);
         let serialized_tools = serde_json::to_string(&admin_tools)?;
         assert!(!serialized_tools.contains("factory.reset"));
         assert!(!serialized_tools.contains("factory__reset"));
+        assert!(!serialized_tools.contains("delete_zone"));
         assert!(admin_tools.iter().all(|t| t["type"] == "function"));
         assert!(admin_tools
             .iter()
@@ -3429,6 +4063,597 @@ mod tests {
             l3_reply.action_invoked.as_deref(),
             Some("panel.factory.reset")
         );
+
+        assert!(state.verify_audit_chain()?);
+        Ok(())
+    }
+
+    #[test]
+    fn enterprise_mail_draft_send_delivery_folders_ics_and_bridges(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+
+        // 1. Reject invalid recipients & CRLF header injection
+        let bad_crlf = state.send_mail(
+            "user-alice",
+            "alice@example.com",
+            "Alice Chen",
+            SendMailInput {
+                to: vec!["bob@example.com\r\nBcc: evil@example.com".into()],
+                subject: "Injection test".into(),
+                body: "Blocked".into(),
+                ..SendMailInput::default()
+            },
+        );
+        assert!(matches!(bad_crlf, Err(WorkdeckError::InvalidInput(_))));
+
+        let empty_rcpt = state.send_mail(
+            "user-alice",
+            "alice@example.com",
+            "Alice Chen",
+            SendMailInput {
+                subject: "No recipients".into(),
+                body: "Body".into(),
+                ..SendMailInput::default()
+            },
+        );
+        assert!(matches!(empty_rcpt, Err(WorkdeckError::InvalidInput(_))));
+
+        // 2. Save draft, update draft in place, then send with internal + external recipients & BCC
+        let draft = state.save_mail_draft(
+            "user-alice",
+            "alice@example.com",
+            "Alice Chen",
+            SendMailInput {
+                to: vec!["bob@example.com".into()],
+                subject: "Draft Q2 Release".into(),
+                body: "Initial draft".into(),
+                ..SendMailInput::default()
+            },
+        )?;
+        assert_eq!(draft.folder, MailFolder::Drafts);
+
+        let updated_draft = state.save_mail_draft(
+            "user-alice",
+            "alice@example.com",
+            "Alice Chen",
+            SendMailInput {
+                to: vec!["bob@example.com".into()],
+                cc: vec!["external@example.org".into()],
+                bcc: vec!["carol@example.com".into()],
+                subject: "Final Q2 Release Plan".into(),
+                body: "Please review Q2 release tasks.".into(),
+                draft_id: Some(draft.id.clone()),
+                attachments: vec![AttachmentRef {
+                    blob_id: "blob-release-notes".into(),
+                    filename: "release-v05.pdf".into(),
+                    content_type: "application/pdf".into(),
+                    size_bytes: 1024,
+                    sha256_hex: "c".repeat(64),
+                }],
+                ..SendMailInput::default()
+            },
+        )?;
+        assert_eq!(updated_draft.id, draft.id);
+
+        let bob_unread_before = state.unread_mail_count("user-bob")?;
+        let (sent, external_recipients) = state.send_mail(
+            "user-alice",
+            "alice@example.com",
+            "Alice Chen",
+            SendMailInput {
+                to: vec!["bob@example.com".into()],
+                cc: vec!["external@example.org".into()],
+                bcc: vec!["carol@example.com".into()],
+                subject: "Final Q2 Release Plan".into(),
+                body: "Please review Q2 release tasks.".into(),
+                draft_id: Some(draft.id.clone()),
+                attachments: updated_draft.attachments.clone(),
+                ..SendMailInput::default()
+            },
+        )?;
+
+        // Draft deleted, Sent saved, external recipient returned, internal users delivered without leaking BCC
+        assert!(state
+            .list_mail("user-alice", Some(MailFolder::Drafts), false, false, None)?
+            .is_empty());
+        assert_eq!(sent.folder, MailFolder::Sent);
+        assert_eq!(
+            external_recipients,
+            vec!["external@example.org".to_string()]
+        );
+        assert_eq!(state.unread_mail_count("user-bob")?, bob_unread_before + 1);
+
+        let bob_inbox = state.list_mail(
+            "user-bob",
+            Some(MailFolder::Inbox),
+            false,
+            true,
+            Some("Release Plan"),
+        )?;
+        assert_eq!(bob_inbox.len(), 1);
+        assert!(bob_inbox[0].bcc.is_empty());
+        assert_eq!(bob_inbox[0].subject, "Final Q2 Release Plan");
+
+        let carol_inbox = state.list_mail(
+            "user-carol",
+            Some(MailFolder::Inbox),
+            false,
+            true,
+            Some("Release Plan"),
+        )?;
+        assert_eq!(carol_inbox.len(), 1);
+        assert!(carol_inbox[0].bcc.is_empty());
+
+        // 3. Flags, archive, soft-trash then permanent delete
+        let starred =
+            state.update_mail_flags("user-bob", &bob_inbox[0].id, Some(true), Some(true), None)?;
+        assert!(starred.read);
+        assert!(starred.starred);
+        assert_eq!(state.unread_mail_count("user-bob")?, bob_unread_before);
+
+        let moved_trash = state.delete_mail("user-carol", &carol_inbox[0].id)?;
+        assert!(!moved_trash);
+        let purged = state.delete_mail("user-carol", &carol_inbox[0].id)?;
+        assert!(purged);
+
+        // 4. System outbox mail delivery (works even without user account)
+        let sys = state.deliver_system_mail(
+            None,
+            "noreply@example.com",
+            "newcomer@example.com",
+            "Verify your Workdeck email",
+            "Verification code: 482910",
+            None,
+        )?;
+        assert_eq!(sys.owner_user_id, "system");
+        assert_eq!(sys.delivery_mode, MailDeliveryMode::SystemOutbox);
+
+        // 5. RFC 5545 .ics calendar invite generator
+        let events = state.list_calendar_events(None, None, None)?;
+        let ics = generate_ics_invite(&events[0], "alice@example.com");
+        assert!(ics.contains("BEGIN:VCALENDAR\r\n"));
+        assert!(ics.contains("BEGIN:VEVENT\r\n"));
+        assert!(ics.contains("DTSTART:"));
+        assert!(ics.contains("DTEND:"));
+        assert!(ics.contains("ORGANIZER:mailto:alice@example.com\r\n"));
+        assert!(ics.contains("END:VCALENDAR\r\n"));
+
+        // 6. Mail-to-Task & Mail-to-Channel bridges
+        let task = state.mail_to_task("user-bob", &bob_inbox[0].id)?;
+        assert_eq!(task.title, "Final Q2 Release Plan");
+        assert!(task
+            .description
+            .contains(&format!("workgraph://mail/{}", bob_inbox[0].id)));
+        let linked_mail = state.get_mail("user-bob", &bob_inbox[0].id)?;
+        assert_eq!(
+            linked_mail.linked_task_id.as_deref(),
+            Some(task.id.as_str())
+        );
+
+        let forwarded =
+            state.forward_mail_to_channel("user-bob", &bob_inbox[0].id, "#engineering")?;
+        assert_eq!(forwarded.channel, "#engineering");
+        assert!(forwarded
+            .body
+            .contains(&format!("workgraph://mail/{}", bob_inbox[0].id)));
+        assert_eq!(forwarded.attachments.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_team_drive_and_message_read_receipts() -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+
+        // Default 3 root folders exist
+        let roots = state.list_drive_folders(None, None)?;
+        assert_eq!(roots.len(), 3);
+        assert!(roots.iter().any(|f| f.name == "Company Shared"));
+        assert!(roots.iter().any(|f| f.name == "IT & Ops Runbooks"));
+        assert!(roots.iter().any(|f| f.name == "Meeting Decks"));
+
+        // Create subfolder, add file, protect non-empty folder from deletion
+        let sub = state.create_drive_folder(
+            "Security Audits".into(),
+            Some(DEFAULT_COMPANY_SHARED_FOLDER_ID.into()),
+            DriveScope::Company,
+            None,
+            "user-alice".into(),
+        )?;
+        let file = state.add_drive_file(AddDriveFileInput {
+            folder_id: sub.id.clone(),
+            blob_id: "blob-audit-2026".into(),
+            filename: "Workdeck-Audit-2026.pdf".into(),
+            content_type: "application/pdf".into(),
+            size_bytes: 8192,
+            sha256_hex: "d".repeat(64),
+            description: "Annual clean-room security audit".into(),
+            uploaded_by: "user-alice".into(),
+        })?;
+        assert_eq!(file.downloads, 0);
+
+        // Non-empty folder cannot be deleted
+        assert!(matches!(
+            state.delete_drive_folder(&sub.id),
+            Err(WorkdeckError::Conflict(_))
+        ));
+
+        // Download counter increments and file moves cleanly
+        let downloaded = state.increment_drive_file_download(&file.id)?;
+        assert_eq!(downloaded.downloads, 1);
+
+        let moved = state.move_drive_file(&file.id, DEFAULT_MEETING_DECKS_FOLDER_ID)?;
+        assert_eq!(moved.folder_id, DEFAULT_MEETING_DECKS_FOLDER_ID);
+
+        // Now empty subfolder deletes cleanly
+        let deleted_folder = state.delete_drive_folder(&sub.id)?;
+        assert_eq!(deleted_folder.id, sub.id);
+
+        let deleted_file = state.delete_drive_file(&file.id)?;
+        assert_eq!(deleted_file.id, file.id);
+
+        // Message read receipts: author auto-inserted, mark_message_read appends readers idempotently
+        let msg = state.post_message_full(PostMessageInput {
+            channel: DEFAULT_GENERAL_CHANNEL.into(),
+            author: "alice@example.com".into(),
+            author_id: Some("user-alice".into()),
+            body: "Read receipt verification message".into(),
+            thread_root_id: None,
+            attachments: Vec::new(),
+            card: None,
+        })?;
+        assert!(msg.read_by.contains("user-alice"));
+        assert_eq!(msg.read_by.len(), 1);
+
+        let readers_1 = state.mark_message_read(&msg.id, "user-bob")?;
+        assert_eq!(
+            readers_1,
+            vec!["user-alice".to_string(), "user-bob".to_string()]
+        );
+        let readers_2 = state.mark_message_read(&msg.id, "carol@example.com")?;
+        assert_eq!(
+            readers_2,
+            vec![
+                "user-alice".to_string(),
+                "user-bob".to_string(),
+                "user-carol".to_string()
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn registration_policy_modes_and_direct_registration_lifecycle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+
+        // Default is InviteOnly
+        let default_policy = state.registration_policy()?;
+        assert_eq!(default_policy.mode, RegistrationMode::InviteOnly);
+        assert!(default_policy.require_email_verification);
+        assert_eq!(default_policy.default_role, UserRole::Member);
+        assert!(matches!(
+            check_email_allowed_for_self_registration(&default_policy, "new@example.com"),
+            Err(WorkdeckError::Forbidden(_))
+        ));
+
+        // Admin/Owner rejected as self-registration default_role
+        let bad_role = RegistrationPolicyConfig {
+            mode: RegistrationMode::Open,
+            allowed_domains: Vec::new(),
+            require_email_verification: true,
+            default_role: UserRole::Admin,
+        };
+        assert!(matches!(
+            state.set_registration_policy(bad_role),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+
+        // DomainAllowlist requires at least one valid domain
+        let empty_allowlist = RegistrationPolicyConfig {
+            mode: RegistrationMode::DomainAllowlist,
+            allowed_domains: Vec::new(),
+            require_email_verification: true,
+            default_role: UserRole::Member,
+        };
+        assert!(matches!(
+            state.set_registration_policy(empty_allowlist),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+
+        // Configure DomainAllowlist for example.com
+        let allow_policy = state.set_registration_policy(RegistrationPolicyConfig {
+            mode: RegistrationMode::DomainAllowlist,
+            allowed_domains: vec!["example.com".into()],
+            require_email_verification: true,
+            default_role: UserRole::Member,
+        })?;
+        assert!(
+            check_email_allowed_for_self_registration(&allow_policy, "frank@example.com").is_ok()
+        );
+        assert!(matches!(
+            check_email_allowed_for_self_registration(&allow_policy, "outsider@example.org"),
+            Err(WorkdeckError::Forbidden(_))
+        ));
+
+        // Direct self-registration without invite token + password update
+        let created = state.register_user_direct(
+            "frank@example.com".into(),
+            "Frank Lin".into(),
+            "pbkdf2$initial".into(),
+            allow_policy.default_role,
+            Some("dept-eng".into()),
+        )?;
+        assert_eq!(created.role, UserRole::Member);
+        state.update_user_password_hash(&created.id, "pbkdf2$rotated".into())?;
+        let fetched = state.get_user(&created.id)?.ok_or("frank missing")?;
+        assert_eq!(fetched.password_hash, "pbkdf2$rotated");
+
+        // Open mode permits any valid email domain
+        let open_policy = state.set_registration_policy(RegistrationPolicyConfig {
+            mode: RegistrationMode::Open,
+            allowed_domains: Vec::new(),
+            require_email_verification: false,
+            default_role: UserRole::Guest,
+        })?;
+        assert!(
+            check_email_allowed_for_self_registration(&open_policy, "anyone@example.net").is_ok()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn infra_cordon_l0_l2_l3_waybook_sops_and_chinese_copilot(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let admin_ctx = state.default_operator_context();
+        let operator = state.get_user("user-carol")?.ok_or("carol missing")?;
+        let operator_ctx = execution_context_for_user(&operator, None);
+
+        // Verify RBAC scopes for infra
+        assert!(UserRole::Admin.default_scopes().contains("infra:read"));
+        assert!(UserRole::Admin.default_scopes().contains("infra:write"));
+        assert!(UserRole::Operator.default_scopes().contains("infra:read"));
+        assert!(!UserRole::Operator.default_scopes().contains("infra:write"));
+        assert!(!UserRole::Member.default_scopes().contains("infra:read"));
+
+        // L0 infra.domain.audit_dns works for Operator & scores 80 on demo example.com (missing DMARC)
+        let audit_out = state
+            .invoke_action(
+                &operator_ctx,
+                "infra.domain.audit_dns".into(),
+                json!({ "domain": "example.com" }),
+            )
+            .await?;
+        let PanelInvokeOutcome::Completed { output, .. } = audit_out else {
+            return Err("expected Completed for L0 infra.domain.audit_dns".into());
+        };
+        assert_eq!(output["health_score"], 80);
+        assert_eq!(output["dmarc_ok"], false);
+
+        // Operator lacks infra:write so L2 infra.domain.apply_dns is DENIED
+        let op_apply = state
+            .invoke_action(
+                &operator_ctx,
+                "infra.domain.apply_dns".into(),
+                json!({ "domain": "example.com" }),
+            )
+            .await;
+        assert!(matches!(
+            op_apply,
+            Err(WorkdeckError::Bridge(err))
+                if matches!(*err, BridgeError::Cordon(CordonError::InsufficientScopes { .. }))
+        ));
+
+        // L2 infra.domain.apply_dns pauses for Ed25519 human consent -> reaches 100/100 on approval!
+        let apply_l2 = state
+            .invoke_action(
+                &admin_ctx,
+                "infra.domain.apply_dns".into(),
+                json!({ "domain": "example.com" }),
+            )
+            .await?;
+        let PanelInvokeOutcome::ConsentRequired { prompt, card } = apply_l2 else {
+            return Err("expected ConsentRequired for L2 infra.domain.apply_dns".into());
+        };
+        assert!(card.validate().is_ok());
+        let applied_resp = state
+            .resolve_consent(&admin_ctx, prompt.request_id, true)
+            .await?
+            .ok_or("expected ActionResponse after L2 approval")?;
+        assert_eq!(applied_resp.output["audit"]["health_score"], 100);
+        assert_eq!(applied_resp.output["audit"]["dmarc_ok"], true);
+
+        // L2 infra.mail.rotate_dkim rotates selector workdeck1 -> workdeck2 behind Ed25519 approval!
+        let dkim_l2 = state
+            .invoke_action(
+                &admin_ctx,
+                "infra.mail.rotate_dkim".into(),
+                json!({ "domain": "example.com" }),
+            )
+            .await?;
+        let PanelInvokeOutcome::ConsentRequired { prompt, .. } = dkim_l2 else {
+            return Err("expected ConsentRequired for L2 infra.mail.rotate_dkim".into());
+        };
+        let rotated_resp = state
+            .resolve_consent(&admin_ctx, prompt.request_id, true)
+            .await?
+            .ok_or("expected ActionResponse after DKIM approval")?;
+        assert_eq!(rotated_resp.output["new_selector"], "workdeck2");
+
+        // L3 infra.domain.delete_zone is permanently hard-denied & hidden from OpenAI tools!
+        let l3_direct = state
+            .invoke_action(
+                &admin_ctx,
+                "infra.domain.delete_zone".into(),
+                json!({ "domain": "example.com" }),
+            )
+            .await;
+        assert!(matches!(
+            l3_direct,
+            Err(WorkdeckError::Bridge(err))
+                if matches!(*err, BridgeError::Cordon(CordonError::ForbiddenAction(_)))
+        ));
+        let l3_llm = state
+            .execute_llm_tool_call(
+                &admin_ctx,
+                "infra__domain__delete_zone",
+                json!({ "domain": "example.com" }),
+            )
+            .await?;
+        assert_eq!(l3_llm.status, "denied");
+
+        // Waybook SOP infra-domain-mail-setup: add a fresh domain with score 0 -> SOP suspends -> resumes to 100/100!
+        let _ = state.upsert_managed_domain(UpsertManagedDomainInput {
+            id: None,
+            domain: "mailops.example.com".into(),
+            dns_provider: DnsProviderKind::Cloudflare,
+            api_endpoint: None,
+            zone_id: Some("zone-mailops".into()),
+            api_token: Some("cf-ephemeral-token".into()),
+            primary_host_ip: "198.51.100.25".into(),
+            auto_tls: true,
+            mail_enabled: true,
+            dkim_selector: None,
+            records: Some(Vec::new()),
+        })?;
+        let sop_start = state
+            .run_sop(
+                "infra-domain-mail-setup",
+                "mailops.example.com",
+                None,
+                admin_ctx.clone(),
+            )
+            .await?;
+        assert!(sop_start.suspended);
+        assert!(matches!(
+            sop_start.trace.state,
+            RunState::Suspended { ref step_id, .. } if step_id == "approve_dns_apply"
+        ));
+        let sop_done = state
+            .resume_sop(
+                sop_start.trace.run_id,
+                true,
+                Some("Approved DNS setup".into()),
+                false,
+                admin_ctx.clone(),
+            )
+            .await?;
+        assert_eq!(sop_done.trace.state, RunState::Completed);
+        assert!(sop_done
+            .trace
+            .steps
+            .iter()
+            .any(|s| s.consent_nonce.is_some()));
+        let post_audit = state.audit_managed_domain("mailops.example.com")?;
+        assert_eq!(post_audit.health_score, 100);
+
+        // Waybook SOP infra-mail-dkim-rotation suspends & resumes cleanly
+        let dkim_sop = state
+            .run_sop(
+                "infra-mail-dkim-rotation",
+                "mailops.example.com",
+                None,
+                admin_ctx.clone(),
+            )
+            .await?;
+        assert!(dkim_sop.suspended);
+        let dkim_done = state
+            .resume_sop(dkim_sop.trace.run_id, true, None, false, admin_ctx.clone())
+            .await?;
+        assert_eq!(dkim_done.trace.state, RunState::Completed);
+        let updated_dom = state
+            .get_managed_domain("mailops.example.com")?
+            .ok_or("mailops domain missing")?;
+        assert_eq!(updated_dom.dkim_selector, "workdeck2");
+
+        // Bilingual Chinese & English Copilot infra commands
+        let zh_dns = state
+            .copilot_prompt(&admin_ctx, "检查域名 example.com")
+            .await?;
+        assert_eq!(zh_dns.status, "completed");
+        assert_eq!(
+            zh_dns.action_invoked.as_deref(),
+            Some("infra.domain.audit_dns")
+        );
+
+        let zh_mail = state.copilot_prompt(&admin_ctx, "诊断邮件服务器").await?;
+        assert_eq!(zh_mail.status, "completed");
+        assert_eq!(
+            zh_mail.action_invoked.as_deref(),
+            Some("infra.mail.queue_inspect")
+        );
+
+        let zh_srv = state.copilot_prompt(&admin_ctx, "服务器巡检").await?;
+        assert_eq!(zh_srv.status, "completed");
+        assert_eq!(
+            zh_srv.action_invoked.as_deref(),
+            Some("infra.server.diagnose")
+        );
+
+        let zh_fix = state
+            .copilot_prompt(&admin_ctx, "修复域名解析 example.com")
+            .await?;
+        assert_eq!(zh_fix.status, "consent_required");
+        assert_eq!(
+            zh_fix.action_invoked.as_deref(),
+            Some("infra.domain.apply_dns")
+        );
+
+        let zh_dkim = state
+            .copilot_prompt(&admin_ctx, "轮换DKIM example.com")
+            .await?;
+        assert_eq!(zh_dkim.status, "consent_required");
+        assert_eq!(
+            zh_dkim.action_invoked.as_deref(),
+            Some("infra.mail.rotate_dkim")
+        );
+
+        let zh_restart = state.copilot_prompt(&admin_ctx, "重启邮件服务器").await?;
+        assert_eq!(zh_restart.status, "consent_required");
+        assert_eq!(
+            zh_restart.action_invoked.as_deref(),
+            Some("infra.server.restart_service")
+        );
+
+        let slash_sop = state
+            .copilot_prompt(&admin_ctx, "/sop infra-domain-mail-setup example.com")
+            .await?;
+        assert_eq!(slash_sop.status, "sop_started");
+        assert!(slash_sop.card.is_some());
+
+        // Snapshot roundtrip preserves mail, drive, registration_policy, and infra!
+        let _ = state.set_registration_policy(RegistrationPolicyConfig {
+            mode: RegistrationMode::DomainAllowlist,
+            allowed_domains: vec!["example.com".into()],
+            require_email_verification: true,
+            default_role: UserRole::Member,
+        })?;
+        let snap = state.export_snapshot()?;
+        let encoded = serde_json::to_string(&snap)?;
+        let decoded: PersistedWorkspaceSnapshot = serde_json::from_str(&encoded)?;
+        let restored = WorkdeckState::new(WorkdeckConfig::default())?;
+        restored.restore_snapshot(decoded)?;
+
+        assert_eq!(
+            restored.registration_policy()?.mode,
+            RegistrationMode::DomainAllowlist
+        );
+        assert_eq!(restored.list_managed_servers()?.len(), 2);
+        assert_eq!(restored.list_managed_domains()?.len(), 2);
+        assert!(restored.list_drive_files(None, None)?.len() >= 2);
+        assert!(!restored
+            .list_mail("user-bob", None, false, false, None)?
+            .is_empty());
+
+        let metrics = restored.metrics_snapshot()?;
+        assert_eq!(metrics.managed_servers, 2);
+        assert_eq!(metrics.managed_domains, 2);
+        let prom = metrics.to_prometheus_text();
+        assert!(prom.contains("workdeck_mail_messages_total"));
+        assert!(prom.contains("workdeck_drive_files_total"));
+        assert!(prom.contains("workdeck_managed_servers_total 2"));
+        assert!(prom.contains("workdeck_managed_domains_total 2"));
 
         assert!(state.verify_audit_chain()?);
         Ok(())

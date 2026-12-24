@@ -23,15 +23,27 @@ use crate::calendar::{
     generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CalendarEventUpdate,
     CreateCalendarEventInput, RsvpStatus,
 };
+use crate::drive::{
+    AddDriveFileInput, DriveFile, DriveFolder, DriveScope, DriveStore,
+    DEFAULT_IT_RUNBOOKS_FOLDER_ID, DEFAULT_MEETING_DECKS_FOLDER_ID,
+};
 use crate::error::WorkdeckError;
+use crate::infra::{
+    DnsRecordSpec, DomainDnsAudit, InfraManager, MailServerConfig, ManagedDomain, ManagedServer,
+    PublicMailServerConfigView, PublicManagedDomainView, PublicManagedServerView,
+    ServerHealthStatus, UpsertManagedDomainInput, UpsertManagedServerInput,
+};
 use crate::integrations::{
-    validate_llm_config, validate_oidc_config, LlmProviderConfig, OidcProviderConfig,
-    PublicLlmConfigView, PublicOidcConfigView,
+    validate_llm_config, validate_oidc_config, validate_registration_policy, LlmProviderConfig,
+    OidcProviderConfig, PublicLlmConfigView, PublicOidcConfigView, RegistrationPolicyConfig,
+};
+use crate::mail::{
+    generate_ics_invite, MailDeliveryMode, MailFolder, MailMessage, MailStore, SendMailInput,
 };
 use crate::messenger::{
-    extract_mentions, format_channel_display_name, normalize_channel_key, paginate_messages,
-    BlobMetadata, Channel, ChannelKind, PostMessageInput, DEFAULT_ENGINEERING_CHANNEL,
-    DEFAULT_GENERAL_CHANNEL,
+    extract_mentions, format_channel_display_name, mark_message_read_on, normalize_channel_key,
+    paginate_messages, BlobMetadata, Channel, ChannelKind, PostMessageInput,
+    DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL,
 };
 use crate::org::{
     generate_invite_code, Department, InviteToken, PublicUserView, UserAccount, UserRole,
@@ -137,6 +149,10 @@ pub struct WorkspaceStore {
     webhooks: WebhookManager,
     llm_config: LlmProviderConfig,
     oidc_config: OidcProviderConfig,
+    mail: MailStore,
+    drive: DriveStore,
+    registration_policy: RegistrationPolicyConfig,
+    infra: InfraManager,
 }
 
 impl Default for WorkspaceStore {
@@ -164,6 +180,10 @@ impl Default for WorkspaceStore {
             webhooks: WebhookManager::new(),
             llm_config: LlmProviderConfig::default(),
             oidc_config: OidcProviderConfig::default(),
+            mail: MailStore::new(),
+            drive: DriveStore::new(),
+            registration_policy: RegistrationPolicyConfig::default(),
+            infra: InfraManager::new(),
         }
     }
 }
@@ -199,6 +219,11 @@ impl WorkspaceStore {
             webhook_deliveries: self.webhooks.delivery_records().to_vec(),
             llm_config: self.llm_config.clone(),
             oidc_config: self.oidc_config.clone(),
+            mail_messages: self.mail.all_messages().to_vec(),
+            drive_folders: self.drive.folders().to_vec(),
+            drive_files: self.drive.files().to_vec(),
+            registration_policy: self.registration_policy.clone(),
+            infra: self.infra.clone(),
         }
     }
 
@@ -232,6 +257,10 @@ impl WorkspaceStore {
             ),
             llm_config: snapshot.llm_config,
             oidc_config: snapshot.oidc_config,
+            mail: MailStore::from_messages(snapshot.mail_messages),
+            drive: DriveStore::from_parts(snapshot.drive_folders, snapshot.drive_files),
+            registration_policy: snapshot.registration_policy,
+            infra: snapshot.infra,
         };
 
         for doc in snapshot.documents {
@@ -672,7 +701,7 @@ impl WorkspaceStore {
         })?;
 
         // 8. 2 calendar meetings (one bound to panel-room-301)
-        let _ = self.create_calendar_event(CreateCalendarEventInput {
+        let room_meeting = self.create_calendar_event(CreateCalendarEventInput {
             title: "Weekly Architecture & Panel Ops Sync".into(),
             description:
                 "Review Room 301 OTA rollout readiness, casting latency, and Q2 milestones.".into(),
@@ -693,6 +722,66 @@ impl WorkspaceStore {
             room_panel_id: None,
             meeting_room_code: Some("MTG-204-880".into()),
         })?;
+
+        // 9. Enterprise Webmail demo messages (including RFC 5545 .ics calendar invite)
+        let ics_payload = generate_ics_invite(&room_meeting, "alice@example.com");
+        let _ = self.send_mail(
+            "user-alice",
+            "alice@example.com",
+            "Alice Chen",
+            SendMailInput {
+                to: vec!["bob@example.com".into(), "carol@example.com".into()],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Invite: Weekly Architecture & Panel Ops Sync".into(),
+                body: "Please join us in Conference Room 301 (MTG-301-100) to review OTA v2.0.4 and Q2 milestones.".into(),
+                attachments: Vec::new(),
+                thread_id: None,
+                draft_id: None,
+                ics_content: Some(ics_payload),
+            },
+        )?;
+        let _ = self.send_mail(
+            "user-carol",
+            "carol@example.com",
+            "Carol Wu",
+            SendMailInput {
+                to: vec!["alice@example.com".into()],
+                cc: vec!["bob@example.com".into()],
+                bcc: Vec::new(),
+                subject: "DNS Audit Notice: example.com missing DMARC TXT record".into(),
+                body: "Hi Alice, example.com currently scores 80/100 on the DNS audit because _dmarc.example.com is not published yet. Ready to approve infra-domain-mail-setup when convenient.".into(),
+                attachments: Vec::new(),
+                thread_id: None,
+                draft_id: None,
+                ics_content: None,
+            },
+        )?;
+
+        // 10. Shared Team Drive demo files
+        let _ = self.drive.add_file(AddDriveFileInput {
+            folder_id: DEFAULT_IT_RUNBOOKS_FOLDER_ID.into(),
+            blob_id: "blob-demo-runbook".into(),
+            filename: "Room-301-Panel-Runbook.pdf".into(),
+            content_type: "application/pdf".into(),
+            size_bytes: 184_320,
+            sha256_hex: "1".repeat(64),
+            description: "Conference Room 301 Android panel checklist and Weir OTA guide.".into(),
+            uploaded_by: "user-carol".into(),
+        })?;
+        let _ = self.drive.add_file(AddDriveFileInput {
+            folder_id: DEFAULT_MEETING_DECKS_FOLDER_ID.into(),
+            blob_id: "blob-demo-q2-deck".into(),
+            filename: "Q2-Workdeck-Roadmap-Deck.pdf".into(),
+            content_type: "application/pdf".into(),
+            size_bytes: 512_000,
+            sha256_hex: "2".repeat(64),
+            description: "Q2 Agent-Native office workspace architecture review slides.".into(),
+            uploaded_by: "user-bob".into(),
+        })?;
+
+        // 11. In-app Server, Domain & Mail Server demo infrastructure (RFC 5737 / RFC 2606)
+        self.infra.seed_demo();
 
         Ok(())
     }
@@ -874,6 +963,26 @@ impl WorkspaceStore {
         };
         self.users.push(user.clone());
         Ok(user)
+    }
+
+    /// Registers a new user directly without an invite token (used for domain-allowlist or
+    /// open email-verified self-registration after policy verification).
+    pub fn register_user_direct(
+        &mut self,
+        email: String,
+        display_name: String,
+        password_hash: String,
+        role: UserRole,
+        department_id: Option<String>,
+    ) -> Result<UserAccount, WorkdeckError> {
+        self.create_user(
+            email,
+            display_name,
+            "Workspace Member".into(),
+            department_id,
+            role,
+            password_hash,
+        )
     }
 
     /// Resolves a user account by exact `id` or case-insensitive `email`.
@@ -1524,6 +1633,14 @@ impl WorkspaceStore {
         }
 
         let mentions = extract_mentions(body_trimmed);
+        let mut read_by = BTreeSet::new();
+        if let Some(ref aid) = input.author_id {
+            if !aid.trim().is_empty() {
+                read_by.insert(aid.trim().to_string());
+            }
+        } else {
+            read_by.insert(author_trimmed.to_string());
+        }
         let msg = ChannelMessage {
             id: format!("msg-{}", Uuid::new_v4()),
             channel: channel_trimmed.to_string(),
@@ -1539,9 +1656,28 @@ impl WorkspaceStore {
             mentions,
             edited_at: None,
             deleted: false,
+            read_by,
         };
         self.messages.push(msg.clone());
         Ok(msg)
+    }
+
+    /// Marks `message_id` as read by `user_id` and returns the updated sorted reader list.
+    pub fn mark_message_read(
+        &mut self,
+        message_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<String>, WorkdeckError> {
+        let canonical_reader = self
+            .get_user(user_id)
+            .map(|u| u.id)
+            .unwrap_or_else(|| user_id.trim().to_string());
+        let msg = self
+            .messages
+            .iter_mut()
+            .find(|m| m.id == message_id)
+            .ok_or_else(|| WorkdeckError::NotFound(format!("message '{message_id}' not found")))?;
+        mark_message_read_on(msg, &canonical_reader)
     }
 
     /// Lists messages across all channels or filtered to a specific channel name/ID.
@@ -2885,6 +3021,471 @@ impl WorkspaceStore {
         Ok(self.oidc_config.to_public_view())
     }
 
+    /// Returns the workspace [`RegistrationPolicyConfig`].
+    pub fn registration_policy(&self) -> RegistrationPolicyConfig {
+        self.registration_policy.clone()
+    }
+
+    /// Validates and updates the workspace [`RegistrationPolicyConfig`].
+    pub fn set_registration_policy(
+        &mut self,
+        config: RegistrationPolicyConfig,
+    ) -> Result<RegistrationPolicyConfig, WorkdeckError> {
+        validate_registration_policy(&config)?;
+        self.registration_policy = config;
+        Ok(self.registration_policy.clone())
+    }
+
+    // -------------------------------------------------------------------------
+    // Enterprise Webmail & Bridges (Mail-to-Task, Mail-to-Channel)
+    // -------------------------------------------------------------------------
+
+    fn canonical_user_id(&self, user_id: &str) -> String {
+        self.get_user(user_id)
+            .map(|u| u.id)
+            .unwrap_or_else(|| user_id.trim().to_string())
+    }
+
+    /// Lists enterprise mail messages owned by `user_id`, sorted newest first.
+    pub fn list_mail(
+        &self,
+        user_id: &str,
+        folder: Option<MailFolder>,
+        starred_only: bool,
+        unread_only: bool,
+        query: Option<&str>,
+    ) -> Vec<MailMessage> {
+        let uid = self.canonical_user_id(user_id);
+        self.mail
+            .list_mail(&uid, folder, starred_only, unread_only, query)
+    }
+
+    /// Retrieves a single [`MailMessage`] owned by `user_id`.
+    pub fn get_mail(&self, user_id: &str, mail_id: &str) -> Result<MailMessage, WorkdeckError> {
+        let uid = self.canonical_user_id(user_id);
+        self.mail.get_mail(&uid, mail_id)
+    }
+
+    /// Counts unread Inbox messages for `user_id`.
+    pub fn unread_mail_count(&self, user_id: &str) -> usize {
+        let uid = self.canonical_user_id(user_id);
+        self.mail.unread_count(&uid)
+    }
+
+    /// Saves or updates a draft in `user_id`'s [`MailFolder::Drafts`] folder.
+    pub fn save_mail_draft(
+        &mut self,
+        user_id: &str,
+        from_address: &str,
+        from_name: &str,
+        input: SendMailInput,
+    ) -> Result<MailMessage, WorkdeckError> {
+        let uid = self.canonical_user_id(user_id);
+        self.mail.save_draft(&uid, from_address, from_name, input)
+    }
+
+    /// Sends an email: saves a `Sent` copy, delivers immediately into matching active
+    /// internal users' `Inbox`, and returns `(sent_message, external_recipients)`.
+    pub fn send_mail(
+        &mut self,
+        sender_user_id: &str,
+        from_address: &str,
+        from_name: &str,
+        input: SendMailInput,
+    ) -> Result<(MailMessage, Vec<String>), WorkdeckError> {
+        let uid = self.canonical_user_id(sender_user_id);
+        self.mail
+            .send_mail(&uid, from_address, from_name, input, &self.users)
+    }
+
+    /// Delivers a system-generated email (verification code, reset notice, or `.ics` invite).
+    pub fn deliver_system_mail(
+        &mut self,
+        recipient_user_id: Option<&str>,
+        from_address: &str,
+        to_address: &str,
+        subject: &str,
+        body: &str,
+        ics_content: Option<String>,
+    ) -> MailMessage {
+        let resolved_uid = recipient_user_id
+            .map(|id| self.canonical_user_id(id))
+            .or_else(|| self.find_user_by_email(to_address).map(|u| u.id));
+        self.mail.deliver_system_mail(
+            resolved_uid.as_deref(),
+            from_address,
+            to_address,
+            subject,
+            body,
+            ics_content,
+        )
+    }
+
+    /// Updates read, starred, or folder flags on a mail message owned by `user_id`.
+    pub fn update_mail_flags(
+        &mut self,
+        user_id: &str,
+        mail_id: &str,
+        read: Option<bool>,
+        starred: Option<bool>,
+        folder: Option<MailFolder>,
+    ) -> Result<MailMessage, WorkdeckError> {
+        let uid = self.canonical_user_id(user_id);
+        self.mail
+            .update_mail_flags(&uid, mail_id, read, starred, folder)
+    }
+
+    /// Moves a mail message to Trash (`Ok(false)`) or permanently purges it if already in Trash (`Ok(true)`).
+    pub fn delete_mail(&mut self, user_id: &str, mail_id: &str) -> Result<bool, WorkdeckError> {
+        let uid = self.canonical_user_id(user_id);
+        self.mail.delete_mail(&uid, mail_id)
+    }
+
+    /// Updates transport delivery mode and status text on `mail_id`.
+    pub fn update_mail_delivery_status(
+        &mut self,
+        mail_id: &str,
+        mode: MailDeliveryMode,
+        status: String,
+    ) {
+        self.mail.update_delivery_status(mail_id, mode, status);
+    }
+
+    /// Bridges an email message owned by `user_id` into a Kanban [`TaskItem`], linking
+    /// `workgraph://mail/<id>` in the task description, indexing a Workgraph reference, and
+    /// storing `linked_task_id` on the source [`MailMessage`].
+    pub fn mail_to_task(
+        &mut self,
+        user_id: &str,
+        mail_id: &str,
+    ) -> Result<TaskItem, WorkdeckError> {
+        let uid = self.canonical_user_id(user_id);
+        let mail = self.mail.get_mail(&uid, mail_id)?;
+        let title = if mail.subject.trim().is_empty() {
+            format!("Follow up on email {}", mail.id)
+        } else {
+            mail.subject.clone()
+        };
+        let description = format!(
+            "Source: workgraph://mail/{}\nFrom: {} <{}>\nTo: {}\n\n{}",
+            mail.id,
+            mail.from_name,
+            mail.from_address,
+            mail.to.join(", "),
+            mail.body.trim()
+        );
+        let mut linked_entities = Vec::new();
+        if let Ok(msg_ref) = EntityRef::new(EntityKind::Message, &mail.id) {
+            linked_entities.push(msg_ref);
+        }
+        let task = self.create_task(CreateTaskInput {
+            title,
+            description,
+            status: TaskStatus::Backlog,
+            priority: TaskPriority::Medium,
+            assignee_id: Some(uid.clone()),
+            creator_id: uid.clone(),
+            due_date: None,
+            labels: vec!["mail".into()],
+            linked_entities,
+        })?;
+        let _ = self.mail.set_linked_task(&uid, &mail.id, task.id.clone())?;
+        Ok(task)
+    }
+
+    /// Forwards an email owned by `user_id` into a team messenger channel, preserving
+    /// attachments and citing `workgraph://mail/<id>`.
+    pub fn forward_mail_to_channel(
+        &mut self,
+        user_id: &str,
+        mail_id: &str,
+        channel_id: &str,
+    ) -> Result<ChannelMessage, WorkdeckError> {
+        let uid = self.canonical_user_id(user_id);
+        let mail = self.mail.get_mail(&uid, mail_id)?;
+        let channel_trimmed = channel_id.trim();
+        if channel_trimmed.is_empty() {
+            return Err(WorkdeckError::InvalidInput(
+                "target channel_id must not be empty".into(),
+            ));
+        }
+        let target_channel = self
+            .channels
+            .iter()
+            .find(|c| {
+                c.id == channel_trimmed
+                    || normalize_channel_key(&c.id) == normalize_channel_key(channel_trimmed)
+                    || normalize_channel_key(&c.name) == normalize_channel_key(channel_trimmed)
+            })
+            .map(|c| {
+                if c.kind == ChannelKind::Direct {
+                    c.id.clone()
+                } else {
+                    c.name.clone()
+                }
+            })
+            .unwrap_or_else(|| channel_trimmed.to_string());
+
+        let author_label = self
+            .get_user(&uid)
+            .map(|u| u.email)
+            .unwrap_or_else(|| uid.clone());
+        let body = format!(
+            "[Forwarded Mail: {}] (workgraph://mail/{})\nFrom: {} <{}>\n\n{}",
+            mail.subject,
+            mail.id,
+            mail.from_name,
+            mail.from_address,
+            mail.body.trim()
+        );
+        self.post_message_full(PostMessageInput {
+            channel: target_channel,
+            author: author_label,
+            author_id: Some(uid),
+            body,
+            thread_root_id: None,
+            attachments: mail.attachments,
+            card: None,
+        })
+    }
+
+    /// Returns aggregate mailbox transport counts `(total, queued_external, system_outbox)`.
+    pub fn mail_queue_stats(&self) -> (usize, usize, usize) {
+        let all = self.mail.all_messages();
+        let queued_external = all
+            .iter()
+            .filter(|m| {
+                m.delivery_mode == MailDeliveryMode::SmtpOutbound
+                    && m.delivery_status == "queued_external"
+            })
+            .count();
+        let system_outbox = all
+            .iter()
+            .filter(|m| m.delivery_mode == MailDeliveryMode::SystemOutbox)
+            .count();
+        (all.len(), queued_external, system_outbox)
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Team Drive (Folders & Files)
+    // -------------------------------------------------------------------------
+
+    /// Creates a Shared Team Drive folder.
+    pub fn create_drive_folder(
+        &mut self,
+        name: String,
+        parent_id: Option<String>,
+        scope: DriveScope,
+        department_id: Option<String>,
+        owner_id: String,
+    ) -> Result<DriveFolder, WorkdeckError> {
+        let owner = self.canonical_user_id(&owner_id);
+        self.drive
+            .create_folder(name, parent_id, scope, department_id, owner)
+    }
+
+    /// Lists Shared Team Drive folders optionally filtered by scope and/or parent folder.
+    pub fn list_drive_folders(
+        &self,
+        scope: Option<DriveScope>,
+        parent_id: Option<&str>,
+    ) -> Vec<DriveFolder> {
+        self.drive.list_folders(scope, parent_id)
+    }
+
+    /// Deletes an empty Shared Team Drive folder.
+    pub fn delete_drive_folder(&mut self, folder_id: &str) -> Result<DriveFolder, WorkdeckError> {
+        self.drive.delete_folder(folder_id)
+    }
+
+    /// Registers a file entry inside a Shared Team Drive folder.
+    pub fn add_drive_file(
+        &mut self,
+        mut input: AddDriveFileInput,
+    ) -> Result<DriveFile, WorkdeckError> {
+        input.uploaded_by = self.canonical_user_id(&input.uploaded_by);
+        self.drive.add_file(input)
+    }
+
+    /// Lists Shared Team Drive files optionally filtered by folder and substring query.
+    pub fn list_drive_files(&self, folder_id: Option<&str>, query: Option<&str>) -> Vec<DriveFile> {
+        self.drive.list_files(folder_id, query)
+    }
+
+    /// Retrieves a single Shared Team Drive file by ID.
+    pub fn get_drive_file(&self, file_id: &str) -> Result<DriveFile, WorkdeckError> {
+        self.drive.get_file(file_id)
+    }
+
+    /// Moves a Shared Team Drive file into another folder.
+    pub fn move_drive_file(
+        &mut self,
+        file_id: &str,
+        target_folder_id: &str,
+    ) -> Result<DriveFile, WorkdeckError> {
+        self.drive.move_file(file_id, target_folder_id)
+    }
+
+    /// Permanently deletes a Shared Team Drive file entry.
+    pub fn delete_drive_file(&mut self, file_id: &str) -> Result<DriveFile, WorkdeckError> {
+        self.drive.delete_file(file_id)
+    }
+
+    /// Increments the download counter for a Shared Team Drive file.
+    pub fn increment_drive_file_download(
+        &mut self,
+        file_id: &str,
+    ) -> Result<DriveFile, WorkdeckError> {
+        self.drive.increment_download(file_id)
+    }
+
+    // -------------------------------------------------------------------------
+    // In-App Server, Domain & Mail Server Management
+    // -------------------------------------------------------------------------
+
+    /// Lists all managed servers as secret-free public views.
+    pub fn list_managed_servers(&self) -> Vec<PublicManagedServerView> {
+        self.infra.list_servers()
+    }
+
+    /// Returns raw internal managed server records (server-side health/hook operations only).
+    pub fn managed_servers_raw(&self) -> Vec<ManagedServer> {
+        self.infra.servers_raw().to_vec()
+    }
+
+    /// Resolves a managed server by ID, name, or host.
+    pub fn get_managed_server(&self, id_or_name: &str) -> Option<ManagedServer> {
+        self.infra.get_server(id_or_name)
+    }
+
+    /// Creates or updates a managed server.
+    pub fn upsert_managed_server(
+        &mut self,
+        input: UpsertManagedServerInput,
+    ) -> Result<PublicManagedServerView, WorkdeckError> {
+        self.infra.upsert_server(input)
+    }
+
+    /// Deletes a managed server by ID.
+    pub fn delete_managed_server(
+        &mut self,
+        id: &str,
+    ) -> Result<PublicManagedServerView, WorkdeckError> {
+        self.infra.delete_server(id)
+    }
+
+    /// Records the latest health check telemetry for a managed server.
+    pub fn record_server_health(
+        &mut self,
+        id: &str,
+        status: ServerHealthStatus,
+        latency_ms: Option<u64>,
+        message: String,
+    ) -> Result<PublicManagedServerView, WorkdeckError> {
+        self.infra
+            .record_server_health(id, status, latency_ms, message)
+    }
+
+    /// Records a Cordon-authorized controlled service restart on a managed server.
+    pub fn record_service_restart(
+        &mut self,
+        server_id: Option<&str>,
+        service: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<PublicManagedServerView, WorkdeckError> {
+        self.infra
+            .record_service_restart(server_id, service, actor, reason)
+    }
+
+    /// Lists all managed domains as secret-free public views.
+    pub fn list_managed_domains(&self) -> Vec<PublicManagedDomainView> {
+        self.infra.list_domains()
+    }
+
+    /// Returns raw internal managed domain records (server-side DNS provider calls only).
+    pub fn managed_domains_raw(&self) -> Vec<ManagedDomain> {
+        self.infra.domains_raw().to_vec()
+    }
+
+    /// Resolves a managed domain by ID or domain name.
+    pub fn get_managed_domain(&self, id_or_name: &str) -> Option<ManagedDomain> {
+        self.infra.get_domain(id_or_name)
+    }
+
+    /// Resolves the default target managed domain name.
+    pub fn default_managed_domain_name(&self) -> Option<String> {
+        self.infra.default_domain_name()
+    }
+
+    /// Creates or updates a managed domain.
+    pub fn upsert_managed_domain(
+        &mut self,
+        input: UpsertManagedDomainInput,
+    ) -> Result<PublicManagedDomainView, WorkdeckError> {
+        self.infra.upsert_domain(input)
+    }
+
+    /// Deletes a managed domain by ID or domain name.
+    pub fn delete_managed_domain(
+        &mut self,
+        id_or_name: &str,
+    ) -> Result<PublicManagedDomainView, WorkdeckError> {
+        self.infra.delete_domain(id_or_name)
+    }
+
+    /// Audits a managed domain's DNS records and stores `last_audit`.
+    pub fn audit_managed_domain(
+        &mut self,
+        id_or_name: &str,
+    ) -> Result<DomainDnsAudit, WorkdeckError> {
+        self.infra.audit_domain(id_or_name)
+    }
+
+    /// Reconciles missing Web/MX/SPF/DKIM/DMARC records on a managed domain.
+    pub fn apply_managed_domain_dns(
+        &mut self,
+        id_or_name: &str,
+    ) -> Result<(DomainDnsAudit, Vec<DnsRecordSpec>), WorkdeckError> {
+        self.infra.apply_domain_dns(id_or_name)
+    }
+
+    /// Rotates DKIM selector and keypair on a managed domain.
+    pub fn rotate_managed_domain_dkim(
+        &mut self,
+        id_or_name: &str,
+    ) -> Result<(String, DnsRecordSpec, DomainDnsAudit), WorkdeckError> {
+        self.infra.rotate_dkim(id_or_name)
+    }
+
+    /// Returns the internal [`MailServerConfig`] (server-side SMTP/IMAP transport only).
+    pub fn mail_server_config(&self) -> MailServerConfig {
+        self.infra.mail_config()
+    }
+
+    /// Returns the secret-free [`PublicMailServerConfigView`].
+    pub fn public_mail_server_config(&self) -> PublicMailServerConfigView {
+        self.infra.public_mail_config()
+    }
+
+    /// Validates and persists the workspace [`MailServerConfig`].
+    pub fn set_mail_server_config(
+        &mut self,
+        config: MailServerConfig,
+    ) -> Result<PublicMailServerConfigView, WorkdeckError> {
+        self.infra.set_mail_config(config)
+    }
+
+    /// Records the result of an outbound SMTP relay attempt.
+    pub fn record_mail_delivery_result(&mut self, ok: bool, error: Option<String>) {
+        self.infra.record_mail_delivery_result(ok, error);
+    }
+
+    /// Records the result of an SMTP connectivity probe.
+    pub fn record_mail_test_result(&mut self, ok: bool, error: Option<String>) {
+        self.infra.record_mail_test_result(ok, error);
+    }
+
     // -------------------------------------------------------------------------
     // Aggregate Counters
     // -------------------------------------------------------------------------
@@ -2950,6 +3551,26 @@ impl WorkspaceStore {
     /// Returns the number of registered outgoing webhook subscriptions.
     pub fn outgoing_webhook_count(&self) -> usize {
         self.webhooks.outgoing_count()
+    }
+
+    /// Returns the total number of stored enterprise mailbox messages.
+    pub fn mail_message_count(&self) -> usize {
+        self.mail.total_count()
+    }
+
+    /// Returns the total number of Shared Team Drive files.
+    pub fn drive_file_count(&self) -> usize {
+        self.drive.file_count()
+    }
+
+    /// Returns the number of registered managed infrastructure servers.
+    pub fn managed_server_count(&self) -> usize {
+        self.infra.server_count()
+    }
+
+    /// Returns the number of registered managed domains.
+    pub fn managed_domain_count(&self) -> usize {
+        self.infra.domain_count()
     }
 }
 

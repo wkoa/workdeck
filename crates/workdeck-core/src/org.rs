@@ -36,6 +36,8 @@ impl UserRole {
                 "panel:read",
                 "panel:write",
                 "panel:admin",
+                "infra:read",
+                "infra:write",
             ],
             Self::Operator => &[
                 "office:read",
@@ -44,6 +46,7 @@ impl UserRole {
                 "panel:read",
                 "panel:write",
                 "panel:admin",
+                "infra:read",
             ],
             Self::Member => &[
                 "office:read",
@@ -55,6 +58,11 @@ impl UserRole {
             Self::Guest => &["office:read", "panel:read"],
         };
         raw.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Alias for [`UserRole::scopes`] returning the default authoritative Cordon scopes for this role.
+    pub fn default_scopes(&self) -> BTreeSet<String> {
+        self.scopes()
     }
 
     /// Returns `true` if this role has workspace administration privileges (`Owner` or `Admin`).

@@ -20,6 +20,7 @@ use workgraph_schema::{
 use crate::agent_wire::{ActionStatus, CastReceiverMode};
 use crate::calendar::CreateCalendarEventInput;
 use crate::error::WorkdeckError;
+use crate::infra::ALLOWED_MANAGED_SERVICES;
 use crate::messenger::PostMessageInput;
 use crate::ota::{parse_panel_semver, DemoOtaAuthority, DEMO_ANDROID_CHANNEL};
 use crate::panel::{generate_six_digit_cast_code, PanelRecord, SimulatedAndroidPanel};
@@ -240,6 +241,44 @@ pub fn register_office_actions(
             workspace: Arc::clone(&workspace),
         }),
         Arc::new(OfficeChannelPostAction { workspace }),
+    ];
+
+    for handler in handlers {
+        registry.register(handler)?;
+    }
+    Ok(())
+}
+
+/// Registers the 7 clean-room Workdeck infrastructure maintenance actions (`infra.*`, `L0–L3`):
+/// - `infra.server.diagnose` (`L0ReadOnly`, scope `infra:read`)
+/// - `infra.domain.audit_dns` (`L0ReadOnly`, scope `infra:read`)
+/// - `infra.mail.queue_inspect` (`L0ReadOnly`, scope `infra:read`)
+/// - `infra.domain.apply_dns` (`L2HumanConsent`, scope `infra:write`)
+/// - `infra.mail.rotate_dkim` (`L2HumanConsent`, scope `infra:write`)
+/// - `infra.server.restart_service` (`L2HumanConsent`, scope `infra:write`)
+/// - `infra.domain.delete_zone` (`L3Forbidden`, scope `infra:admin`)
+pub fn register_infra_actions(
+    registry: &mut ActionRegistry,
+    workspace: Arc<RwLock<WorkspaceStore>>,
+) -> Result<(), WorkdeckError> {
+    let handlers: Vec<Arc<dyn ActionHandler>> = vec![
+        Arc::new(InfraServerDiagnoseAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(InfraDomainAuditDnsAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(InfraMailQueueInspectAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(InfraDomainApplyDnsAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(InfraMailRotateDkimAction {
+            workspace: Arc::clone(&workspace),
+        }),
+        Arc::new(InfraServerRestartServiceAction { workspace }),
+        Arc::new(InfraDomainDeleteZoneAction),
     ];
 
     for handler in handlers {
@@ -1395,5 +1434,329 @@ fn slugify_doc_id(title: &str) -> String {
         format!("doc-{suffix}")
     } else {
         format!("doc-{clean}-{suffix}")
+    }
+}
+
+fn resolve_target_domain(ws: &WorkspaceStore, params: &Value) -> Result<String, String> {
+    if let Some(explicit) = params
+        .get("domain")
+        .or_else(|| params.get("domain_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(explicit.to_string());
+    }
+    ws.default_managed_domain_name()
+        .ok_or_else(|| "no managed domain configured; supply 'domain' parameter".to_string())
+}
+
+struct InfraServerDiagnoseAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for InfraServerDiagnoseAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "infra.server.diagnose".into(),
+            description:
+                "Inspect managed server fleet health, latency, and enterprise mail server status"
+                    .into(),
+            risk_tier: RiskTier::L0ReadOnly,
+            required_scopes: vec!["infra:read".into()],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "server_id": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let filter_id = params
+            .get("server_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| "workspace lock poisoned".to_string())?;
+        let all_servers = ws.list_managed_servers();
+        let servers: Vec<_> = match filter_id {
+            Some(target) => {
+                let matched: Vec<_> = all_servers
+                    .into_iter()
+                    .filter(|s| {
+                        s.id == target
+                            || s.name.eq_ignore_ascii_case(target)
+                            || s.host.eq_ignore_ascii_case(target)
+                    })
+                    .collect();
+                if matched.is_empty() {
+                    return Err(format!("managed server '{target}' not found"));
+                }
+                matched
+            }
+            None => all_servers,
+        };
+        let healthy_count = servers
+            .iter()
+            .filter(|s| s.status == crate::infra::ServerHealthStatus::Healthy)
+            .count();
+        let mail = ws.public_mail_server_config();
+
+        Ok(json!({
+            "server_count": servers.len(),
+            "healthy_count": healthy_count,
+            "servers": servers,
+            "mail_server": mail,
+        }))
+    }
+}
+
+struct InfraDomainAuditDnsAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for InfraDomainAuditDnsAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "infra.domain.audit_dns".into(),
+            description:
+                "Audit a managed domain's Web, MX, SPF, DKIM, and DMARC DNS records and score readiness"
+                    .into(),
+            risk_tier: RiskTier::L0ReadOnly,
+            required_scopes: vec!["infra:read".into()],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "domain": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| "workspace lock poisoned".to_string())?;
+        let target = resolve_target_domain(&ws, &params)?;
+        let audit = ws
+            .audit_managed_domain(&target)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(&audit).map_err(|e| e.to_string())
+    }
+}
+
+struct InfraMailQueueInspectAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for InfraMailQueueInspectAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "infra.mail.queue_inspect".into(),
+            description:
+                "Inspect enterprise mail server configuration, sent/failed counters, and recent delivery errors"
+                    .into(),
+            risk_tier: RiskTier::L0ReadOnly,
+            required_scopes: vec!["infra:read".into()],
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ExecutionContext, _params: Value) -> Result<Value, String> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| "workspace lock poisoned".to_string())?;
+        let mail_config = ws.public_mail_server_config();
+        let (total_messages, queued_external, system_outbox) = ws.mail_queue_stats();
+
+        Ok(json!({
+            "mail_server": mail_config,
+            "mailbox_total_messages": total_messages,
+            "queued_external_count": queued_external,
+            "system_outbox_count": system_outbox,
+        }))
+    }
+}
+
+struct InfraDomainApplyDnsAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for InfraDomainApplyDnsAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "infra.domain.apply_dns".into(),
+            description:
+                "Reconcile missing Web, MX, SPF, DKIM, and DMARC DNS records on a managed domain (L2 human consent)"
+                    .into(),
+            risk_tier: RiskTier::L2HumanConsent,
+            required_scopes: vec!["infra:write".into()],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "domain": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| "workspace lock poisoned".to_string())?;
+        let target = resolve_target_domain(&ws, &params)?;
+        let (audit, applied) = ws
+            .apply_managed_domain_dns(&target)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "domain": audit.domain,
+            "applied_count": applied.len(),
+            "applied_records": applied,
+            "audit": audit,
+            "authorized_by": ctx.actor_label(),
+        }))
+    }
+}
+
+struct InfraMailRotateDkimAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for InfraMailRotateDkimAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "infra.mail.rotate_dkim".into(),
+            description:
+                "Rotate DKIM selector and keypair and stage the updated DKIM TXT DNS record (L2 human consent)"
+                    .into(),
+            risk_tier: RiskTier::L2HumanConsent,
+            required_scopes: vec!["infra:write".into()],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "domain": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| "workspace lock poisoned".to_string())?;
+        let target = resolve_target_domain(&ws, &params)?;
+        let (new_selector, dkim_record, audit) = ws
+            .rotate_managed_domain_dkim(&target)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "domain": audit.domain,
+            "new_selector": new_selector,
+            "dkim_record": dkim_record,
+            "audit": audit,
+            "authorized_by": ctx.actor_label(),
+        }))
+    }
+}
+
+struct InfraServerRestartServiceAction {
+    workspace: Arc<RwLock<WorkspaceStore>>,
+}
+
+#[async_trait]
+impl ActionHandler for InfraServerRestartServiceAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "infra.server.restart_service".into(),
+            description:
+                "Record a controlled restart for an allowlisted infrastructure service (caddy, mox, coturn, workdeck)"
+                    .into(),
+            risk_tier: RiskTier::L2HumanConsent,
+            required_scopes: vec!["infra:write".into()],
+            input_schema: json!({
+                "type": "object",
+                "required": ["service"],
+                "properties": {
+                    "server_id": { "type": "string" },
+                    "service": { "type": "string", "enum": ALLOWED_MANAGED_SERVICES },
+                    "reason": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        let service = required_non_empty_string(&params, "service")?;
+        let server_id = params
+            .get("server_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let reason = params
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("operator_requested_restart");
+
+        let server = {
+            let mut ws = self
+                .workspace
+                .write()
+                .map_err(|_| "workspace lock poisoned".to_string())?;
+            ws.record_service_restart(server_id, &service, &ctx.actor_label(), reason)
+                .map_err(|e| e.to_string())?
+        };
+        Ok(json!({
+            "status": "restart_recorded",
+            "service": service.to_ascii_lowercase(),
+            "reason": reason,
+            "actor": ctx.actor_label(),
+            "recorded_at": Utc::now(),
+            "server": server,
+        }))
+    }
+}
+
+struct InfraDomainDeleteZoneAction;
+
+#[async_trait]
+impl ActionHandler for InfraDomainDeleteZoneAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        ActionDescriptor {
+            name: "infra.domain.delete_zone".into(),
+            description: "Permanently forbidden destructive DNS zone deletion (L3 hard-denied)"
+                .into(),
+            risk_tier: RiskTier::L3Forbidden,
+            required_scopes: vec!["infra:admin".into()],
+            input_schema: json!({
+                "type": "object",
+                "required": ["domain"],
+                "properties": {
+                    "domain": { "type": "string" }
+                }
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ExecutionContext, _params: Value) -> Result<Value, String> {
+        Err("infra.domain.delete_zone is permanently forbidden at L3".into())
     }
 }

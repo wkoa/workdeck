@@ -142,6 +142,98 @@ Confirm explicit human approval to mint a single-use Ed25519 Cordon ticket and t
 Verify and install the signed Android APK (`org.workdeck.panelagent`) via Device Owner MDM.
 "#;
 
+/// Clean-room embedded SOP for automated domain & enterprise mail server DNS auditing and
+/// human-approved reconciliation.
+pub const INFRA_DOMAIN_MAIL_SETUP_SOP: &str = r#"---
+id: infra-domain-mail-setup
+title: "Enterprise Domain & Mail Server DNS Setup"
+version: "1.0.0"
+owner: "@infra-ops"
+review_cycle_days: 30
+risk_tier: l2_human_consent
+allowed_tools:
+  - infra.domain.audit_dns
+  - infra.mail.queue_inspect
+  - infra.domain.apply_dns
+triggers:
+  - "domain DNS audit degraded"
+  - "configure enterprise mail domain"
+escalation: "@infra-ops-oncall"
+---
+
+# Enterprise Domain & Mail Server DNS Auto-Setup
+
+Audits Web, MX, SPF, DKIM, and DMARC records on a managed domain (`example.com`), inspects enterprise mail server transport readiness, and reconciles missing DNS records behind an Ed25519 human approval gate.
+
+## Step audit_dns: Audit Managed Domain DNS Records
+- kind: deterministic
+- obligation: MUST
+- tool: infra.domain.audit_dns
+
+Inspect Web A/AAAA, MX, SPF, DKIM, and DMARC records and compute the domain readiness score.
+
+## Step mail_queue_inspect: Inspect Enterprise Mail Server Transport
+- kind: deterministic
+- obligation: MUST
+- tool: infra.mail.queue_inspect
+
+Verify outbound SMTP/Mox transport settings, sent/failed delivery counters, and error telemetry.
+
+## Step approve_dns_apply: Approve Automated DNS Reconciliation
+- kind: human_gate
+- obligation: MUST
+
+Confirm explicit Admin approval to mint a single-use Ed25519 Cordon ticket and publish missing DNS records.
+
+## Step apply_dns: Reconcile Missing Domain DNS Records
+- kind: deterministic
+- obligation: MUST
+- tool: infra.domain.apply_dns
+
+Stage and verify all missing Web, MX, SPF, DKIM, and DMARC DNS records on the managed domain.
+"#;
+
+/// Clean-room embedded SOP for scheduled enterprise mail DKIM selector and keypair rotation.
+pub const INFRA_MAIL_DKIM_ROTATION_SOP: &str = r#"---
+id: infra-mail-dkim-rotation
+title: "Enterprise Mail DKIM Selector & Key Rotation"
+version: "1.0.0"
+owner: "@infra-ops"
+review_cycle_days: 90
+risk_tier: l2_human_consent
+allowed_tools:
+  - infra.mail.queue_inspect
+  - infra.mail.rotate_dkim
+triggers:
+  - "scheduled DKIM key rotation"
+escalation: "@infra-ops-oncall"
+---
+
+# Enterprise Mail DKIM Selector Rotation
+
+Inspects mail server queue health before rotating the active DKIM selector and public key record behind an Ed25519 Admin approval gate.
+
+## Step mail_queue_inspect: Inspect Mail Server Delivery Health
+- kind: deterministic
+- obligation: MUST
+- tool: infra.mail.queue_inspect
+
+Confirm the mail transport is healthy with no active outage before rotating DKIM keys.
+
+## Step approve_dkim_rotation: Approve DKIM Selector & Key Rotation
+- kind: human_gate
+- obligation: MUST
+
+Confirm explicit Admin approval to mint a single-use Ed25519 Cordon ticket and rotate DKIM credentials.
+
+## Step rotate_dkim: Rotate DKIM Selector & Stage DNS Record
+- kind: deterministic
+- obligation: MUST
+- tool: infra.mail.rotate_dkim
+
+Increment the active DKIM selector, generate a fresh public key, and stage the updated TXT record.
+"#;
+
 /// Public metadata summary of a registered executable SOP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SopSummary {
@@ -226,6 +318,14 @@ impl AgentReasoner for WorkdeckPanelReasoner {
         let recommendation = if invocation.sop_id == "android-panel-ota" {
             format!(
                 "Panel '{panel_id}' passed readiness and Weir Ed25519 manifest checks; ready for operator approval to dispatch silent Device Owner OTA."
+            )
+        } else if invocation.sop_id.starts_with("infra-") {
+            let domain = context
+                .get("domain")
+                .and_then(Value::as_str)
+                .unwrap_or("primary-domain");
+            format!(
+                "Infrastructure diagnostics for '{domain}' completed; ready for Admin Ed25519 human gate decision."
             )
         } else {
             format!(
@@ -317,14 +417,20 @@ pub struct SopManager {
 }
 
 impl SopManager {
-    /// Parses the embedded clean-room Android panel SOP specs and initializes the manager.
+    /// Parses the embedded clean-room Android panel and infrastructure maintenance SOP specs
+    /// and initializes the manager.
     pub fn new(
         store: SopStoreBackend,
         registry: Arc<ActionRegistry>,
         consent_authority: Arc<ConsentAuthority>,
     ) -> Result<Self, WorkdeckError> {
         let mut specs = BTreeMap::new();
-        for raw in [ANDROID_PANEL_TRIAGE_SOP, ANDROID_PANEL_OTA_SOP] {
+        for raw in [
+            ANDROID_PANEL_TRIAGE_SOP,
+            ANDROID_PANEL_OTA_SOP,
+            INFRA_DOMAIN_MAIL_SETUP_SOP,
+            INFRA_MAIL_DKIM_ROTATION_SOP,
+        ] {
             let spec = parse_sop(raw)?;
             specs.insert(spec.id.clone(), spec);
         }
@@ -374,7 +480,17 @@ impl SopManager {
             }
         };
         if let Some(obj) = initial_ctx.as_object_mut() {
-            obj.insert("panel_id".into(), Value::String(panel_id.to_string()));
+            if sop_id.starts_with("infra-") {
+                let trimmed = panel_id.trim();
+                if !obj.contains_key("domain")
+                    && !trimmed.is_empty()
+                    && !trimmed.starts_with("panel-")
+                {
+                    obj.insert("domain".into(), Value::String(trimmed.to_string()));
+                }
+            } else {
+                obj.insert("panel_id".into(), Value::String(panel_id.to_string()));
+            }
         }
 
         let executor =

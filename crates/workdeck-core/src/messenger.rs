@@ -152,6 +152,9 @@ pub struct ChannelMessage {
     /// Soft-delete marker preserving thread and audit trail continuity.
     #[serde(default)]
     pub deleted: bool,
+    /// Set of user identifiers who have read this message (author auto-inserted on creation).
+    #[serde(default)]
+    pub read_by: BTreeSet<String>,
 }
 
 /// Full input payload for posting a rich team messenger message via
@@ -286,4 +289,19 @@ pub fn paginate_messages(
         None
     };
     Ok((page, next_cursor))
+}
+
+/// Marks a [`ChannelMessage`] as read by `user_id` and returns the sorted list of reader IDs.
+pub fn mark_message_read_on(
+    message: &mut ChannelMessage,
+    user_id: &str,
+) -> Result<Vec<String>, WorkdeckError> {
+    let trimmed = user_id.trim();
+    if trimmed.is_empty() {
+        return Err(WorkdeckError::InvalidInput(
+            "reader user_id must not be empty".into(),
+        ));
+    }
+    message.read_by.insert(trimmed.to_string());
+    Ok(message.read_by.iter().cloned().collect())
 }

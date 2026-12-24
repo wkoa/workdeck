@@ -12,6 +12,7 @@ use workgraph_schema::InteractiveCard;
 
 use crate::actions::build_approval_card;
 use crate::error::WorkdeckError;
+use crate::infra::validate_domain_name;
 use crate::sops::SopManager;
 use crate::workspace::{WorkspaceStore, DEFAULT_OPS_CHANNEL, DEMO_PANEL_ID};
 
@@ -362,19 +363,65 @@ impl WorkdeckCopilot {
                 )
                 .await
             }
+            "/infra" => {
+                let params = if arg.is_empty() {
+                    json!({})
+                } else {
+                    json!({ "server_id": split_first_token(arg).0 })
+                };
+                self.invoke_and_format(ctx, "infra.server.diagnose", params, format_infra_reply)
+                    .await
+            }
+            "/dns" => {
+                let params = domain_params_from_arg(arg);
+                self.invoke_and_format(ctx, "infra.domain.audit_dns", params, format_dns_audit_reply)
+                    .await
+            }
+            "/apply-dns" => {
+                let params = domain_params_from_arg(arg);
+                self.invoke_and_format(ctx, "infra.domain.apply_dns", params, |out| {
+                    let dom = out["domain"].as_str().unwrap_or("domain");
+                    let count = out["applied_count"].as_u64().unwrap_or(0);
+                    let score = out["audit"]["health_score"].as_u64().unwrap_or(100);
+                    format!("Reconciled {count} DNS record(s) on `{dom}` (new score: {score}/100).")
+                })
+                .await
+            }
+            "/rotate-dkim" => {
+                let params = domain_params_from_arg(arg);
+                self.invoke_and_format(ctx, "infra.mail.rotate_dkim", params, |out| {
+                    let dom = out["domain"].as_str().unwrap_or("domain");
+                    let sel = out["new_selector"].as_str().unwrap_or("workdeck2");
+                    format!("Rotated DKIM selector on `{dom}` to `{sel}` and staged updated TXT record.")
+                })
+                .await
+            }
+            "/mail-status" => {
+                self.invoke_and_format(
+                    ctx,
+                    "infra.mail.queue_inspect",
+                    json!({}),
+                    format_mail_status_reply,
+                )
+                .await
+            }
             "/sop" => {
-                let (sop_raw, panel_raw) = split_first_token(arg);
+                let (sop_raw, target_raw) = split_first_token(arg);
                 if sop_raw.is_empty() {
                     return Ok(info_reply(
-                        "Usage: /sop <android-panel-triage|android-panel-ota> [panel_id]",
+                        "Usage: /sop <android-panel-triage|android-panel-ota|infra-domain-mail-setup|infra-mail-dkim-rotation> [panel_id|domain]",
                     ));
                 }
-                let panel_id = if panel_raw.trim().is_empty() {
-                    DEMO_PANEL_ID
+                let target = if target_raw.trim().is_empty() {
+                    if sop_raw.starts_with("infra-") {
+                        ""
+                    } else {
+                        DEMO_PANEL_ID
+                    }
                 } else {
-                    split_first_token(panel_raw.trim()).0
+                    split_first_token(target_raw.trim()).0
                 };
-                self.start_sop_via_copilot(ctx, sop_raw, panel_id).await
+                self.start_sop_via_copilot(ctx, sop_raw, target).await
             }
             _ => Ok(info_reply(&format!(
                 "Unknown slash command `{cmd}`. Send `/help` to list supported Workdeck Copilot commands."
@@ -396,6 +443,165 @@ impl WorkdeckCopilot {
             || trimmed.contains("你能做什么")
         {
             return Ok(help_reply());
+        }
+
+        // L3 DNS zone delete probe (EN + ZH) -> routed through Cordon so L3 denial is audited!
+        if lower.contains("delete dns zone")
+            || lower.contains("delete zone")
+            || trimmed.contains("删除域名区域")
+            || trimmed.contains("删除dns区域")
+        {
+            let domain = extract_domain_arg(trimmed).unwrap_or_else(|| "example.com".to_string());
+            return self
+                .invoke_and_format(
+                    ctx,
+                    "infra.domain.delete_zone",
+                    json!({ "domain": domain }),
+                    |_| "DNS zone deletion is permanently forbidden at L3.".to_string(),
+                )
+                .await;
+        }
+
+        // L2 Infrastructure service restart (EN + ZH)
+        if trimmed.contains("重启邮件服务器")
+            || lower.contains("restart mail server")
+            || lower.contains("restart mox")
+            || lower.contains("restart caddy")
+            || lower.contains("restart coturn")
+            || lower.contains("restart workdeck")
+            || (trimmed.contains("重启")
+                && (lower.contains("mox")
+                    || lower.contains("caddy")
+                    || lower.contains("coturn")
+                    || trimmed.contains("邮件服务")
+                    || trimmed.contains("反向代理")))
+        {
+            let service = if lower.contains("caddy") || trimmed.contains("反向代理") {
+                "caddy"
+            } else if lower.contains("coturn") {
+                "coturn"
+            } else if lower.contains("workdeck") {
+                "workdeck"
+            } else {
+                "mox"
+            };
+            return self
+                .invoke_and_format(
+                    ctx,
+                    "infra.server.restart_service",
+                    json!({ "service": service }),
+                    |out| {
+                        let svc = out["service"].as_str().unwrap_or(service);
+                        format!("Recorded controlled restart for infrastructure service `{svc}`.")
+                    },
+                )
+                .await;
+        }
+
+        // L2 DKIM rotation (EN + ZH)
+        if lower.contains("rotate dkim")
+            || lower.contains("轮换dkim")
+            || trimmed.contains("轮换DKIM")
+            || (trimmed.contains("轮换") && lower.contains("dkim"))
+        {
+            let params = domain_params_from_option(extract_domain_arg(trimmed));
+            return self
+                .invoke_and_format(ctx, "infra.mail.rotate_dkim", params, |out| {
+                    let dom = out["domain"].as_str().unwrap_or("domain");
+                    let sel = out["new_selector"].as_str().unwrap_or("workdeck2");
+                    format!(
+                        "Rotated DKIM selector on `{dom}` to `{sel}` and staged updated TXT record."
+                    )
+                })
+                .await;
+        }
+
+        // L2 Automated DNS reconciliation (EN + ZH)
+        if lower.contains("apply dns")
+            || lower.contains("fix dns")
+            || lower.contains("reconcile dns")
+            || trimmed.contains("修复域名解析")
+            || trimmed.contains("自动配置域名")
+            || trimmed.contains("应用域名解析")
+            || ((trimmed.contains("修复") || trimmed.contains("配置") || trimmed.contains("同步"))
+                && (trimmed.contains("域名") || lower.contains("dns")))
+        {
+            let params = domain_params_from_option(extract_domain_arg(trimmed));
+            return self
+                .invoke_and_format(ctx, "infra.domain.apply_dns", params, |out| {
+                    let dom = out["domain"].as_str().unwrap_or("domain");
+                    let count = out["applied_count"].as_u64().unwrap_or(0);
+                    let score = out["audit"]["health_score"].as_u64().unwrap_or(100);
+                    format!("Reconciled {count} DNS record(s) on `{dom}` (new score: {score}/100).")
+                })
+                .await;
+        }
+
+        // L0 Enterprise mail server queue & transport diagnostics (EN + ZH)
+        if lower.contains("mail status")
+            || lower.contains("mail queue")
+            || lower.contains("diagnose mail")
+            || trimmed.contains("诊断邮件服务器")
+            || trimmed.contains("邮件服务器状态")
+            || trimmed.contains("检查邮件队列")
+        {
+            return self
+                .invoke_and_format(
+                    ctx,
+                    "infra.mail.queue_inspect",
+                    json!({}),
+                    format_mail_status_reply,
+                )
+                .await;
+        }
+
+        // L0 Domain DNS audit (EN + ZH)
+        if lower.contains("audit domain")
+            || lower.contains("audit dns")
+            || lower.contains("check domain")
+            || lower.contains("check dns")
+            || trimmed.contains("检查域名")
+            || trimmed.contains("审计域名")
+            || trimmed.contains("域名诊断")
+            || ((trimmed.contains("检查") || trimmed.contains("审计") || trimmed.contains("诊断"))
+                && (trimmed.contains("域名") || lower.contains("dns")))
+        {
+            let params = domain_params_from_option(extract_domain_arg(trimmed));
+            return self
+                .invoke_and_format(
+                    ctx,
+                    "infra.domain.audit_dns",
+                    params,
+                    format_dns_audit_reply,
+                )
+                .await;
+        }
+
+        // L0 Infrastructure server fleet diagnostics (EN + ZH)
+        if lower.contains("diagnose server")
+            || lower.contains("inspect server")
+            || lower.contains("server health")
+            || trimmed.contains("服务器巡检")
+            || trimmed.contains("诊断服务器")
+            || trimmed.contains("检查服务器")
+        {
+            return self
+                .invoke_and_format(ctx, "infra.server.diagnose", json!({}), format_infra_reply)
+                .await;
+        }
+
+        // Infra Waybook SOP intents (EN + ZH)
+        if lower.contains("infra-domain-mail-setup") || trimmed.contains("域名邮件配置sop") {
+            let target = extract_domain_arg(trimmed).unwrap_or_default();
+            return self
+                .start_sop_via_copilot(ctx, "infra-domain-mail-setup", &target)
+                .await;
+        }
+        if lower.contains("infra-mail-dkim-rotation") || trimmed.contains("dkim轮换sop") {
+            let target = extract_domain_arg(trimmed).unwrap_or_default();
+            return self
+                .start_sop_via_copilot(ctx, "infra-mail-dkim-rotation", &target)
+                .await;
         }
 
         // L3 factory reset probe (EN + ZH) -> routed through Cordon so L3 denial is audited!
@@ -671,6 +877,11 @@ impl WorkdeckCopilot {
             .start_sop(sop_id, panel_id, None, ctx.clone())
             .await?;
 
+        let target_label = if panel_id.trim().is_empty() {
+            "primary-domain"
+        } else {
+            panel_id
+        };
         {
             let mut ws = self
                 .workspace
@@ -680,7 +891,7 @@ impl WorkdeckCopilot {
                 DEFAULT_OPS_CHANNEL.into(),
                 COPILOT_AGENT_LABEL.into(),
                 format!(
-                    "Copilot started SOP `{sop_id}` on panel `{panel_id}` (run `{}`).",
+                    "Copilot started SOP `{sop_id}` on `{target_label}` (run `{}`).",
                     outcome.trace.run_id
                 ),
                 Some(outcome.card.clone()),
@@ -694,12 +905,12 @@ impl WorkdeckCopilot {
         };
         let reply = if outcome.suspended {
             format!(
-                "Started SOP `{sop_id}` on `{panel_id}` (run `{}`). Paused at human gate for operator approval.",
+                "Started SOP `{sop_id}` on `{target_label}` (run `{}`). Paused at human gate for operator approval.",
                 outcome.trace.run_id
             )
         } else {
             format!(
-                "Completed SOP `{sop_id}` on `{panel_id}` (run `{}`).",
+                "Completed SOP `{sop_id}` on `{target_label}` (run `{}`).",
                 outcome.trace.run_id
             )
         };
@@ -845,8 +1056,86 @@ fn help_reply() -> CopilotReply {
          - `/post <#channel> <message>`: Post to a messenger channel (L1)\n\
          - `/diagnose [panel_id]` | `诊断面板`: Inspect panel health & casting pipeline (L0)\n\
          - `/restart [panel_id]` | `重启面板`: Request L2 Ed25519 human-consented app restart (L2)\n\
-         - `/sop <android-panel-triage|android-panel-ota> [panel_id]`: Start a Waybook SOP",
+         - `/infra [server_id]` | `服务器巡检`: Inspect managed servers & mail server health (L0)\n\
+         - `/dns [domain]` | `检查域名`: Audit Web/MX/SPF/DKIM/DMARC DNS readiness (L0)\n\
+         - `/mail-status` | `诊断邮件服务器`: Inspect mail server counters and transport status (L0)\n\
+         - `/apply-dns [domain]` | `修复域名解析`: Request L2 Ed25519 DNS reconciliation (L2)\n\
+         - `/rotate-dkim [domain]` | `轮换DKIM`: Request L2 Ed25519 DKIM selector rotation (L2)\n\
+         - `/sop <android-panel-triage|android-panel-ota|infra-domain-mail-setup|infra-mail-dkim-rotation> [target]`: Start a Waybook SOP",
     )
+}
+
+fn format_infra_reply(out: &Value) -> String {
+    let total = out["server_count"].as_u64().unwrap_or(0);
+    let healthy = out["healthy_count"].as_u64().unwrap_or(0);
+    let mode = out["mail_server"]["mode"]
+        .as_str()
+        .unwrap_or("internal_only");
+    let domain = out["mail_server"]["primary_domain"]
+        .as_str()
+        .unwrap_or("example.com");
+    format!(
+        "Infrastructure health: {healthy}/{total} managed servers healthy; mail server mode `{mode}` (primary domain `{domain}`)."
+    )
+}
+
+fn format_dns_audit_reply(out: &Value) -> String {
+    let domain = out["domain"].as_str().unwrap_or("domain");
+    let score = out["health_score"].as_u64().unwrap_or(0);
+    let missing = out["missing_records"].as_array().map(Vec::len).unwrap_or(0);
+    format!(
+        "DNS audit for `{domain}`: score {score}/100 (web={}, mx={}, spf={}, dkim={}, dmarc={}; {missing} missing record(s)).",
+        out["web_ok"].as_bool().unwrap_or(false),
+        out["mx_ok"].as_bool().unwrap_or(false),
+        out["spf_ok"].as_bool().unwrap_or(false),
+        out["dkim_ok"].as_bool().unwrap_or(false),
+        out["dmarc_ok"].as_bool().unwrap_or(false),
+    )
+}
+
+fn format_mail_status_reply(out: &Value) -> String {
+    let mode = out["mail_server"]["mode"]
+        .as_str()
+        .unwrap_or("internal_only");
+    let host = out["mail_server"]["smtp_host"].as_str().unwrap_or("");
+    let port = out["mail_server"]["smtp_port"].as_u64().unwrap_or(587);
+    let sent = out["mail_server"]["sent_count"].as_u64().unwrap_or(0);
+    let failed = out["mail_server"]["failed_count"].as_u64().unwrap_or(0);
+    let queued = out["queued_external_count"].as_u64().unwrap_or(0);
+    format!(
+        "Mail server status: mode `{mode}` ({host}:{port}), sent={sent}, failed={failed}, queued_external={queued}."
+    )
+}
+
+fn domain_params_from_arg(arg: &str) -> Value {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        json!({})
+    } else {
+        json!({ "domain": split_first_token(trimmed).0 })
+    }
+}
+
+fn domain_params_from_option(domain: Option<String>) -> Value {
+    match domain {
+        Some(dom) => json!({ "domain": dom }),
+        None => json!({}),
+    }
+}
+
+fn extract_domain_arg(input: &str) -> Option<String> {
+    for raw_tok in input.split(|c: char| {
+        c.is_whitespace() || matches!(c, '：' | ':' | ',' | '，' | '。' | '；' | ';')
+    }) {
+        let candidate =
+            raw_tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+        if candidate.contains('.') && !candidate.contains('@') {
+            if let Ok(valid) = validate_domain_name(candidate) {
+                return Some(valid);
+            }
+        }
+    }
+    None
 }
 
 fn info_reply(text: &str) -> CopilotReply {
