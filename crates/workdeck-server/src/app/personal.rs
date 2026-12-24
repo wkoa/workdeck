@@ -27,6 +27,16 @@ const ESTIMATE: &str = "ops.batch.assess";
 const DELEGATE: &str = "personal.run.delegate";
 const ACTIONS: &[(&str, &str, RiskTier)] = &[
     (
+        "personal.round.open",
+        "Set a private operating goal, tasks and limits",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.round.close",
+        "Confirm an internal review and freeze outcomes",
+        RiskTier::L2HumanConsent,
+    ),
+    (
         SUGGEST,
         "Suggest a next step for one selected note using a local model",
         RiskTier::L0ReadOnly,
@@ -253,7 +263,7 @@ impl ActionHandler for PrivateAction {
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
             return Ok(
-                json!({"desk":desk,"outcomes":outcomes,"inbox_replay":desk.inbox.replay(&desk.events),
+                json!({"desk":desk,"outcomes":outcomes,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),

@@ -513,3 +513,142 @@ fn failed_bootstrap_can_be_retried_without_losing_the_owner() -> Result {
     assert!(state.prefer_personal(&owner.id)?);
     Ok(())
 }
+
+fn open_round(s: &WorkdeckState, tasks: Vec<Uuid>) -> Result<Uuid> {
+    submit(
+        s,
+        Command::Round {
+            input: RoundCommand::Open {
+                goal: "Review a release".into(),
+                tasks,
+                attempts: 1,
+                minutes: 30,
+            },
+        },
+    )
+}
+fn close_round(s: &WorkdeckState, id: Uuid) -> Result<Uuid> {
+    submit(
+        s,
+        Command::Round {
+            input: RoundCommand::Close {
+                id,
+                actual_minutes: None,
+                lesson: "Verify all evidence".into(),
+                next: "Compare new inputs".into(),
+            },
+        },
+    )
+}
+
+#[test]
+fn round_limits_survive_retry_carry_and_restore() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let opc = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let other = plan(&s, open(&s)?)?;
+    let a = plan(&s, opc)?;
+    let b = plan(&s, opc)?;
+    let c = plan(&s, opc)?;
+    assert!(open_round(&s, vec![a, a]).is_err());
+    assert!(open_round(&s, vec![other]).is_err());
+    let round = open_round(&s, vec![a, b])?;
+    assert!(open_round(&s, vec![c]).is_err());
+    assert!(start(&s, c).is_err());
+    start(&s, other)?;
+    let mutation = Mutation {
+        request_id: Uuid::new_v4(),
+        expected_revision: s.personal_desk(OWNER)?.revision,
+        command: Command::Start {
+            task_id: a,
+            mode: ExecutionMode::Rules,
+            model: None,
+        },
+    };
+    assert!(s
+        .submit_personal(OWNER, mutation.clone(), |_| Err(WorkdeckError::Internal(
+            "disk".into()
+        )))
+        .is_err());
+    let (receipt, _) = s.submit_personal(OWNER, mutation.clone(), |_| Ok(()))?;
+    assert_eq!(
+        s.submit_personal(OWNER, mutation, |_| Ok(()))?,
+        (receipt.clone(), true)
+    );
+    assert!(start(&s, b).is_err());
+    let desk = s.personal_desk(OWNER)?;
+    assert_eq!(desk.rounds[0].attempts.used, 1);
+    let task = desk
+        .project_for_run(receipt.target)?
+        .tasks
+        .iter()
+        .find(|t| t.id == a)
+        .ok_or("a")?;
+    accept(&s, &task.runs[0])?;
+    close_round(&s, round)?;
+    assert!(close_round(&s, round).is_err());
+    let closed = s.personal_desk(OWNER)?.rounds[0]
+        .closed
+        .clone()
+        .ok_or("review")?;
+    assert_eq!(closed.accepted, [a]);
+    assert_eq!(closed.carry, [b]);
+    assert!(closed.actual_minutes.is_none());
+    assert!(open_round(&s, vec![a]).is_err());
+    let two = open_round(&s, vec![b, c])?;
+    submit(&s, Command::Cancel { task_id: c })?;
+    accept(&s, &start(&s, b)?)?;
+    close_round(&s, two)?;
+    let fresh = WorkdeckState::new(WorkdeckConfig::default())?;
+    fresh.restore_snapshot(s.export_snapshot()?)?;
+    let d = fresh.personal_desk(OWNER)?;
+    assert_eq!(d.rounds[0].closed.as_ref(), Some(&closed));
+    assert_eq!(d.rounds[1].closed.as_ref().ok_or("review")?.cancelled, [c]);
+    assert_eq!(
+        d.capabilities()?
+            .iter()
+            .find(|n| n.key == "adapt")
+            .ok_or("missing")?
+            .observed,
+        1
+    );
+    assert!(fresh.personal_desk("user-bob")?.rounds.is_empty());
+    let mut invalid = serde_json::to_value(s.export_snapshot()?)?;
+    invalid["personal"]["owners"][OWNER]["rounds"][0]["attempts"]["used"] = serde_json::json!(0);
+    assert!(fresh
+        .restore_snapshot(serde_json::from_value(invalid)?)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn round_does_not_unlock_from_unreviewed_or_cancelled_work() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let task = plan(&s, p)?;
+    let r = open_round(&s, vec![task])?;
+    submit(
+        &s,
+        Command::Start {
+            task_id: task,
+            mode: ExecutionMode::Cli,
+            model: None,
+        },
+    )?;
+    assert!(close_round(&s, r).is_err());
+    submit(&s, Command::Cancel { task_id: task })?;
+    close_round(&s, r)?;
+    let d = s.personal_desk(OWNER)?;
+    assert_eq!(d.rounds[0].attempts.used, 1);
+    assert!(d.capabilities()?.iter().all(|x| x.observed == 0));
+    Ok(())
+}

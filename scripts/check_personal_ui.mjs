@@ -212,12 +212,27 @@ try {
   assert(!(await page.locator('#pd-dialog').innerText()).includes('带雨伞'));
   await page.keyboard.press('Escape');
   await click('准备自营发布核查');
+  await click('规划回合');
+  await page.fill('#round-runs', '1');
+  await click('开始本轮');
+  await visible('执行次数 0 / 1');
+  await fit();
   await click('用本地规则生成');
   await visible('已验收 0 / 1');
   await click('验收草稿');
   await page.check('#pd-check');
   await click('确认验收');
   await visible('已验收 1 / 1');
+  await visible('执行次数 1 / 1');
+  await click('结束并复盘');
+  await page.fill('#round-actual', '35');
+  await page.fill('#round-lesson', '核对历史证据');
+  await page.fill('#round-next', '下一轮复测新的材料');
+  await click('核对结算');
+  await click('确认结算');
+  await visible('下一轮复测新的材料');
+  await click('复盘 · 已验证');
+  await page.keyboard.press('Escape');
   await fit();
   if (process.env.WORKDECK_TEST_LOCAL === '1') {
     await note('周末提醒我检查离线收件箱。');
@@ -231,6 +246,9 @@ try {
   }
   await page.reload();
   await visible('已验收 1 / 1');
+  await click('回合历史');
+  assert((await page.locator('#pd-dialog').innerText()).includes('35 / 30'));
+  await page.keyboard.press('Escape');
   await visible('撤回最近规则');
   await click('撤回最近规则');
   await click('确认撤回');

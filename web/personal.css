@@ -592,3 +592,112 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
   block-size: 0.65rem;
   accent-color: var(--l0-fg, #13816b);
 }
+.pd-round-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  margin-block-end: var(--pd-gap);
+  border: var(--pd-line);
+  background: var(--bg-surface);
+  border-radius: 1.1rem;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+.pd-round-work,
+.pd-tech-box,
+.pd-tech {
+  display: grid;
+  gap: 0.78rem;
+  min-width: 0;
+  align-content: start;
+}
+.pd-round-work,
+.pd-tech-box {
+  padding: 1.4rem;
+}
+.pd-tech-box {
+  background: color-mix(in srgb, var(--bg-surface) 94%, #13816b);
+  border-inline-start: var(--pd-line);
+}
+.pd-round-work h2,
+.pd-tech-box h2 {
+  margin: 0;
+}
+.pd-trail {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  flex-wrap: wrap;
+}
+.pd-trail strong {
+  font-size: 0.84rem;
+  min-width: 2.5rem;
+  color: var(--text-secondary);
+}
+.pd-mission,
+.pd-node {
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  line-height: 1.45;
+}
+.pd-node {
+  border: 1px solid var(--border-strong);
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.65rem;
+  font-size: 0.86rem;
+  font-weight: 620;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+.pd-locked,
+.pd-edge {
+  color: var(--text-secondary);
+}
+.pd-locked {
+  border-style: dashed;
+}
+.pd-proven {
+  background: #136855;
+  color: #fff;
+  border-color: #136855;
+}
+.pd-available {
+  color: var(--text-primary);
+  border-color: #328bca;
+}
+.pd-mission {
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 0.35rem 0;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.22rem;
+  text-align: start;
+}
+.pd-node:hover,
+.pd-node:focus-visible,
+.pd-mission:focus-visible {
+  outline: 2px solid #5493d6;
+  outline-offset: 2px;
+}
+@container desk (max-width: 62rem) {
+  .pd-round-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-tech-box {
+    border-inline-start: none;
+    border-block-start: var(--pd-line);
+  }
+  .pd-round-work,
+  .pd-tech-box {
+    padding: 1rem;
+  }
+  .pd-trail {
+    gap: 0.28rem;
+  }
+  .pd-node {
+    padding: 0.45rem 0.5rem;
+  }
+}

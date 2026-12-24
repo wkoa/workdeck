@@ -8,6 +8,8 @@ Designed so **teams of any size — from a 5-person startup to a 500-person orga
 
 ## Local assistant pilot
 
+[Run an OPC-001 operating round (V3.2)](docs/AGENT-NATIVE-V32.md). Choose up to five internal assignments, cap execution attempts, review evidence and carry unfinished work into the next round. Milestone status never grants authority.
+
 [Try the V3.1 local inbox and self-operation workflow](docs/AGENT-NATIVE-V31.md).
 Save first, optionally ask a single-owner loopback inference service for a suggestion, and review a correction on independent examples before enabling it. The inbox works without a model. The personal offline switch does not isolate other office integrations.
 

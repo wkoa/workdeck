@@ -665,6 +665,22 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         info(b.acceptance),
       ),
     );
+    const round = currentRound();
+    if (
+      round &&
+      project()?.id === view.desk.inbox.opc &&
+      (!round.tasks.includes(task.id) || round.attempts.used >= round.attempts.limit)
+    ) {
+      sheet.append(
+        info(
+          !round.tasks.includes(task.id)
+            ? tr('本轮未选这项委派。结算后可加入下一轮。', 'Not in this round. Select it next round.')
+            : tr('已达本轮执行上限。请先复盘。', 'Attempt limit reached. Review the round first.'),
+        ),
+        row(button(tr('取消委派', 'Cancel task'), () => cancelTask(task), 'ghost')),
+      );
+      return sheet;
+    }
     const controls = row(
       button(
         run ? tr('生成下一稿', 'Run again') : tr('用本地规则生成', 'Run offline'),
@@ -1885,6 +1901,318 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     return section;
   }
 
+  const currentRound = () => {
+    const recent = last(view.desk.rounds);
+    return recent && !recent.closed ? recent : null;
+  };
+
+  function roundEditor(own) {
+    const previous = last(view.desk.rounds)?.closed;
+    const eligible = own.tasks.filter((t) => !t.cancelled && !['done', 'in_progress'].includes(t.status));
+    const carry = new Set(previous?.carry || []);
+    const goal = input('round-goal', previous?.next?.slice(0, 160) || eligible[0]?.brief.title, 160);
+    const runs = input('round-runs', '3', 2),
+      minutes = input('round-minutes', '30', 5);
+    const choices = el(
+      'fieldset',
+      'pd-stack pd-source-set',
+      el('legend', '', tr('本轮任务 · 选 1 至 5 项', 'Select 1–5 assignments')),
+    );
+    const controls = eligible.map((t, i) => {
+      const [label, check] = checkbox(
+        'round-' + t.id,
+        (carry.has(t.id) ? tr('结转 · ', 'Carry · ') : '') + t.brief.title,
+        carry.size ? carry.has(t.id) : i === 0,
+      );
+      choices.append(label);
+      return [t.id, check];
+    });
+    for (const [control, max] of [
+      [runs, 30],
+      [minutes, 10080],
+    ]) {
+      control.type = 'number';
+      control.min = 1;
+      control.max = max;
+    }
+    const name = tr('规划经营回合', 'Plan round');
+    const [editor, save] = form(name, tr('开始本轮', 'Start round'), async () => {
+      const tasks = controls.filter(([, c]) => c.checked).map(([id]) => id);
+      if (!tasks.length || tasks.length > 5)
+        throw new Error(tr('请选 1 至 5 项任务。', 'Pick 1–5 assignments.'));
+      await commit({
+        kind: 'round',
+        input: {
+          type: 'open',
+          goal: goal.value,
+          tasks,
+          attempts: Number(runs.value),
+          minutes: Number(minutes.value),
+        },
+      });
+    });
+    editor.append(
+      field(tr('这轮要交付什么', 'Goal'), goal),
+      choices,
+      box(
+        'pd-switch',
+        field(tr('执行次数上限', 'Attempt limit'), runs),
+        field(tr('本人计划分钟', 'Planned minutes'), minutes),
+      ),
+      info(
+        tr(
+          '仅限制所选自营委派的新执行，退回重做也计次。人工时间由你在结算时填写。',
+          'Limits new internal runs including retries. Log actual review time at close.',
+        ),
+      ),
+      row(save),
+    );
+    modal(name, editor);
+  }
+
+  function settleRound(r, tasks) {
+    const actual = input('round-actual', '', 5);
+    actual.type = 'number';
+    actual.min = 0;
+    actual.max = 10080;
+    actual.required = false;
+    const lesson = input('round-lesson', '', 500, true),
+      next = input('round-next', '', 300);
+    const name = tr('回合复盘', 'Round review');
+    const [editor, save] = form(name, tr('核对结算', 'Check results'), async () => {
+      const minutes = actual.value === '' ? null : Number(actual.value);
+      const infoText = [
+        r.goal,
+        ...tasks.map((t) => resultLabel(t) + ' · ' + t.brief.title),
+        tr('实际分钟 ', 'Actual minutes ') + (minutes ?? tr('未记录', 'Unknown')),
+        lesson.value,
+        next.value,
+      ].join(' / ');
+      await approve(
+        {
+          kind: 'round',
+          input: { type: 'close', id: r.id, actual_minutes: minutes, lesson: lesson.value, next: next.value },
+        },
+        tr('确认本轮结果', 'Confirm round results'),
+        infoText,
+        tr('确认结算', 'Close round'),
+      );
+    });
+    editor.append(
+      el('strong', '', r.goal),
+      ...tasks.map((t) => split(el('span', '', t.brief.title), tag(resultLabel(t)))),
+      info(
+        tr(
+          '结转只保留未完事项，不会批准草稿、执行操作或继承授权。',
+          'Carrying work forward never accepts a draft, starts a run or renews authority.',
+        ),
+      ),
+      field(tr('本人实际分钟 · 可留空', 'Actual minutes · optional'), actual),
+      field(tr('什么做得好，哪里需要改变？', 'What worked or needs to change?'), lesson),
+      field(tr('下一轮目标', 'Next goal'), next),
+      row(save),
+    );
+    modal(name, editor);
+  }
+
+  function resultLabel(t) {
+    return t.cancelled
+      ? tr('已取消', 'Cancelled')
+      : t.status === 'done'
+        ? tr('已验收', 'Accepted')
+        : tr('结转', 'Carry');
+  }
+
+  function roundLog(own) {
+    const closed = view.desk.rounds.filter((r) => r.closed);
+    const parts = closed.map((r, index) => {
+      const c = r.closed;
+      const outcome = (key, title) => [
+        title,
+        ...c[key].map((id) => '• ' + own.tasks.find((t) => t.id === id).brief.title),
+      ];
+      return [
+        tr('第 ' + (index + 1) + ' 轮', 'Round ' + (index + 1)) + ' · ' + r.goal,
+        tr('执行 ', 'Runs ') + r.attempts.used + ' / ' + r.attempts.limit,
+        tr('人工分钟 ', 'Minutes ') + (c.actual_minutes ?? tr('未记录', 'Unknown')) + ' / ' + r.minutes,
+        ...outcome('accepted', tr('验收', 'Accepted')),
+        ...outcome('carry', tr('结转', 'Carry')),
+        ...outcome('cancelled', tr('取消', 'Cancelled')),
+        tr('观察 · ', 'Lesson · ') + c.lesson,
+        tr('下轮 · ', 'Next · ') + c.next,
+      ].join('\n');
+    });
+    modal(
+      tr('回合历史', 'Round history'),
+      button(tr('导出复盘', 'Export reviews'), () => download(parts.join('\n\n'), 'OPC-001-rounds')),
+      ...parts.reverse().map((s) => el('pre', 'pd-inbox-body', s)),
+    );
+  }
+
+  function operationsBoard(own) {
+    const d = view.desk,
+      active = currentRound(),
+      prior = [...d.rounds].reverse().find((x) => x.closed);
+    const lang = (a, b) => tr(a, b);
+    const nodes = {
+      capture: [lang('采集', 'Capture'), lang('保存一条标记为自营的记录。', 'File a note in OPC-001.')],
+      classify: [
+        lang('分类改进', 'Label rule'),
+        lang(
+          '用两条不同的自营材料复盘并确认分类规则。',
+          'Confirm a label rule with two distinct internal samples.',
+        ),
+      ],
+      plan: [lang('委派', 'Plan'), lang('准备一项自营委派。', 'Prepare an internal assignment.')],
+      deliver: [lang('交付', 'Deliver'), lang('亲自验收一份自营稿件。', 'Accept an internal draft.')],
+      review: [lang('复盘', 'Review'), lang('结算含已验收任务的回合。', 'Close a round with accepted work.')],
+      refine: [
+        lang('流程改进', 'Improve'),
+        lang('回放后由本人确认启用一条项目规则。', 'Review and enable a project rule.'),
+      ],
+      adapt: [
+        lang('持续复用', 'Reuse'),
+        lang(
+          '在两个回合验收不同材料，保留有效项目规则。',
+          'Accept different material in two rounds with an active rule.',
+        ),
+      ],
+    };
+    const state = {
+      proven: tr('已验证', 'Proven'),
+      available: tr('待验证', 'Available'),
+      locked: tr('待前置', 'Locked'),
+    };
+    const tree = box('pd-tech');
+    const showNode = (x) => {
+      const missing = x.missing.map((k) => nodes[k][0]).join(' · ');
+      const explanation = nodes[x.key][1];
+      modal(
+        nodes[x.key][0],
+        tag(state[x.phase]),
+        el('p', '', explanation),
+        info(tr('有效证据 ', 'Evidence ') + x.observed + ' / ' + x.target),
+        missing ? info(tr('前置能力 · ', 'Requires · ') + missing) : null,
+        info(
+          tr(
+            '能力由当前证据推导，撤回后会回退。不会自动增加权限。',
+            'Readiness follows current evidence and grants no permissions.',
+          ),
+        ),
+      );
+    };
+    const branches = [
+      ['capture', 'classify'],
+      ['plan', 'deliver', 'review'],
+      ['refine', 'adapt'],
+    ];
+    const labels = [tr('记录', 'Intake'), tr('交付', 'Delivery'), tr('改进', 'Learning')];
+    for (const [i, keys] of branches.entries()) {
+      const trail = box('pd-trail', el('strong', '', labels[i]));
+      keys.forEach((key, j) => {
+        const x = view.capabilities.find((n) => n.key === key);
+        const b = button(
+          (x.phase === 'proven' ? '✓ ' : x.phase === 'locked' ? '○ ' : '◐ ') + nodes[key][0],
+          () => showNode(x),
+        );
+        b.className = 'pd-node pd-' + x.phase;
+        b.setAttribute('aria-label', nodes[key][0] + ' · ' + state[x.phase]);
+        b.title = nodes[key][1];
+        if (j) trail.append(el('span', 'pd-edge', '→'));
+        trail.append(b);
+      });
+      tree.append(trail);
+    }
+    const count = view.capabilities.filter((x) => x.phase === 'proven').length;
+    const boxTree = box(
+      'pd-tech-box',
+      split(
+        heading(tr('科技树', 'Capability tree')),
+        tag(count + ' / ' + view.capabilities.length + tr(' 已验证', ' proven'), 'green'),
+      ),
+      tree,
+      info(
+        tr(
+          '流程改进依赖交付，持续复用还需复盘。点节点查看依据。',
+          'Improvement requires delivery. Reuse also needs review. Select a node for evidence.',
+        ),
+      ),
+    );
+    const controls = row();
+    if (prior) controls.append(button(tr('回合历史', 'History'), () => roundLog(own)));
+    const title = active
+      ? tr('第 ' + d.rounds.length + ' 轮', 'Round ' + d.rounds.length)
+      : tr('下一轮', 'Next round');
+    const work = box('pd-round-work', split(tag('OPC-001 · ' + title, 'blue'), controls));
+    if (active) {
+      const tasks = active.tasks.map((k) => own.tasks.find((t) => t.id === k));
+      const r = active.attempts;
+      const meter = el('progress', 'pd-target');
+      meter.max = r.limit;
+      meter.value = r.used;
+      meter.setAttribute('aria-label', tr('本轮已用执行次数', 'Attempts used'));
+      work.append(
+        heading(active.goal),
+        split(
+          info(tr('执行次数 ', 'Attempts ') + r.used + ' / ' + r.limit),
+          info(tr('计划投入 ', 'Planned ') + active.minutes + tr(' 分钟', ' min')),
+        ),
+        meter,
+      );
+      for (const task of tasks) {
+        const link = button(task.brief.title, () => {
+          selectedProject = own.id;
+          selectedTask = task.id;
+          render();
+          id('pd-project')?.scrollIntoView({ block: 'center' });
+        });
+        link.className = 'pd-mission';
+        work.append(split(link, tag(taskStatus(task), task.status === 'done' ? 'green' : '')));
+      }
+      if (r.used >= r.limit)
+        work.append(
+          info(tr('执行次数已用完。仍可验收或结转。', 'No attempts left. Review or carry tasks forward.')),
+        );
+      const settle = button(tr('结束并复盘', 'Review round'), () => settleRound(active, tasks), 'primary');
+      settle.disabled = tasks.some((t) => t.status === 'in_progress');
+      if (settle.disabled)
+        work.append(info(tr('请等待运行结束或取消执行。', 'Wait for the active run or cancel it.')));
+      work.append(row(settle));
+    } else {
+      const available = own.tasks.filter((t) => !t.cancelled && !['done', 'in_progress'].includes(t.status));
+      work.append(heading(prior?.closed.next || tr('为这轮选一个交付目标', 'Choose a delivery goal')));
+      if (prior)
+        work.append(
+          info(
+            tr('上轮验收 ', 'Last accepted ') +
+              prior.closed.accepted.length +
+              tr(' · 结转 ', ' · Carried ') +
+              prior.closed.carry.length,
+          ),
+        );
+      if (available.length)
+        work.append(row(button(tr('规划回合', 'Plan round'), () => roundEditor(own), 'primary')));
+      else
+        work.append(
+          info(
+            tr(
+              '在自营项目下新建委派，或准备发布核查后再开始。',
+              'Prepare an internal brief to start a round.',
+            ),
+          ),
+          row(
+            button(tr('新建自营委派', 'New internal brief'), () => {
+              selectedProject = own.id;
+              selectedTask = null;
+              render();
+              composer(null);
+            }),
+          ),
+        );
+    }
+    return box('pd-round-board', work, boxTree);
+  }
+
   function operatingPanel() {
     const data = view.desk.inbox;
     const panel = card(split(heading(tr('Workdeck 自营', 'Workdeck operations')), tag('OPC-001', 'blue')));
@@ -2151,6 +2479,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         columns,
       );
     else root.replaceChildren(columns);
+    const own = d.projects.find((item) => item.id === d.inbox.opc);
+    if (own && own.id === p?.id) root.prepend(operationsBoard(own));
   }
 
   return { open, pause, reset, translate: render };

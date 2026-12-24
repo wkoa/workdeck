@@ -544,3 +544,72 @@ async fn offline_inbox_is_private_persistent_and_needs_consent_to_forget() -> Te
     assert_eq!(personal(&again, &c).await?["desk"], view["desk"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn round_settlement_needs_fresh_consent_and_survives_restart() -> TestResult {
+    let dir = TempDataDir::new("round-review")?;
+    let server = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&server, true).await?;
+    let project = ok(
+        &server,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"open_opc"}}),
+    )
+    .await?;
+    let prior = personal(&server, &c).await?;
+    let task = ok(
+        &server,
+        &c,
+        2,
+        json!({"kind":"plan","project_id":project,"brief":prior["sample"]["zh"]}),
+    )
+    .await?;
+    let round=ok(&server,&c,3,json!({"kind":"round","input":{"type":"open","goal":"Review","minutes":30,"attempts":1,"tasks":[task]}})).await?;
+    let close = json!({"kind":"round","input":{"type":"close","id":round,"lesson":"Missing source","next":"Check source","actual_minutes":0}});
+    let prompt = send(&server, &c, 4, close.clone()).await?;
+    assert_eq!(prompt.status, 202);
+    let key = prompt.json()?["consent"]["requestId"].clone();
+    ok(
+        &server,
+        &c,
+        4,
+        json!({"kind":"start","task_id":task,"mode":"rules"}),
+    )
+    .await?;
+    let url = "/api/personal/confirm";
+    assert_ne!(
+        request(
+            &server,
+            &c,
+            "POST",
+            url,
+            Some(json!({"requestId":key,"approved":true}))
+        )
+        .await?
+        .status,
+        200
+    );
+    for allow in [false, true] {
+        assert!(personal(&server, &c).await?["desk"]["rounds"][0]["closed"].is_null());
+        let id = send(&server, &c, 5, close.clone()).await?.json()?["consent"]["requestId"].clone();
+        let result = request(
+            &server,
+            &c,
+            "POST",
+            url,
+            Some(json!({"requestId":id,"approved":allow})),
+        )
+        .await?;
+        assert_eq!(result.status, 200);
+    }
+    drop(server);
+    let restored = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let d = personal(&restored, &c).await?;
+    let r = &d["desk"]["rounds"][0];
+    assert_eq!(r["attempts"]["used"], 1);
+    assert_eq!(r["closed"]["actual_minutes"], 0);
+    assert_eq!(r["closed"]["carry"], json!([task]));
+    assert_eq!(r["closed"]["accepted"], json!([]));
+    Ok(())
+}

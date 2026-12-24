@@ -4,8 +4,10 @@ mod improvement;
 mod inbox;
 pub use inbox::{Capture, Inbox, InboxCommand, Intent, Pattern, Replay};
 mod release;
+mod rounds;
 pub use improvement::{Outcomes, Proposal, ProposalState, Version};
 pub use release::{Brief, Change, Draft, Entry, Group, Language, Rule, Rules, Verification};
+pub use rounds::{Review, Round, RoundCommand};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -198,6 +200,8 @@ pub struct Event {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Desk {
     #[serde(default)]
+    pub rounds: Vec<Round>,
+    #[serde(default)]
     pub inbox: Inbox,
     pub revision: u64,
     pub preferred: bool,
@@ -231,6 +235,9 @@ pub struct Mutation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Round {
+        input: RoundCommand,
+    },
     Inbox {
         input: InboxCommand,
     },
@@ -289,6 +296,7 @@ pub enum Command {
 impl Command {
     pub fn action(&self) -> &'static str {
         match self {
+            Self::Round { input } => input.action(),
             Self::Inbox { input } => input.action(),
             Self::Prefer { .. } => "personal.layout.set",
             Self::Project { .. } => "personal.project.create",
@@ -474,6 +482,7 @@ impl Desk {
     fn apply(&mut self, owner: &str, command: Command) -> Result<Uuid> {
         let action = command.action();
         let target = match command {
+            Command::Round { input } => self.round(input)?,
             Command::Inbox { input } => self.intake(owner, input)?,
             Command::Prefer { personal } => {
                 self.preferred = personal;
@@ -517,6 +526,7 @@ impl Desk {
                 mode,
                 model,
             } => {
+                self.reserve_attempt(task_id)?;
                 let project = self.for_task_mut(task_id)?;
                 let version = project.current()?.clone();
                 project.task_mut(task_id)?.start(version, mode, model)?
@@ -672,7 +682,7 @@ impl Desk {
                 }
             }
         }
-        Ok(())
+        self.validate_rounds(&mut ids)
     }
 }
 
