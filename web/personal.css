@@ -745,3 +745,49 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
 .pd-expectation-list .pd-split > span:first-child {
   flex: 1 1 9rem;
 }
+
+/* Read-only evidence: retain provenance and uncertainty alongside observations. */
+.pd-observation-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.65rem;
+  min-inline-size: 0;
+}
+.pd-evidence-preview {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding: 0.85rem;
+  border: var(--pd-line);
+  border-radius: 0.65rem;
+  overflow-wrap: anywhere;
+}
+.pd-evidence-preview > .pd-tag {
+  justify-self: start;
+}
+.pd-evidence-preview :is(h3, p, ul) {
+  margin-block: 0;
+}
+.pd-observation-difference {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The entire private action surface waits during one admitted command. */
+#view-today .pd-busy-notice:not([hidden]) {
+  margin-block: 0.55rem;
+  padding: 0.64rem 0.85rem;
+  border: var(--pd-line);
+  border-inline-start: 0.25rem solid var(--accent);
+  border-radius: 0.5rem;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+#pd-content[aria-busy='true'] :is(button, input, textarea, select):disabled,
+#pd-actions[aria-busy='true'] button:disabled,
+#pd-dialog[aria-busy='true'] :is(button, input, textarea, select):disabled {
+  cursor: wait;
+  opacity: 0.68;
+}

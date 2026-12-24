@@ -8,6 +8,8 @@ Designed so **teams of any size — from a 5-person startup to a 500-person orga
 
 ## Local assistant pilot
 
+[Compare recorded observations and preview governed improvements (V4)](docs/AGENT-NATIVE-V4-EVIDENCE-PREVIEWS.md): no activation, billing, or claim of causal savings.
+
 [Preview private intent and reconcile a frozen work inventory (V4)](docs/AGENT-NATIVE-V4-EXPECTATIONS.md). Missing time or authority remains unresolved; omitted registered work is visible even if not selected for a round.
 
 [Try the governed OPC-001 round (V4 pilot)](docs/AGENT-NATIVE-V4-GOVERNED-ROUND.md): approve a frozen internal goal and its budget, compare every expected source with the actual draft, and record human acceptance separately from execution.

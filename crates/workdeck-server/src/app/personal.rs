@@ -23,10 +23,22 @@ pub(super) struct PersonalService {
 const OBSERVATIONS: &str = "personal.rsi.workflows";
 const READ: &str = "personal.desk.read";
 const PREVIEW: &str = "personal.inbox.preview";
+const COMPARE: &str = "personal.round.compare";
+const IMPROVEMENT: &str = "personal.round.improvement_preview";
 const CATALOG: &str = "personal.magpie.models";
 const ESTIMATE: &str = "ops.batch.assess";
 const DELEGATE: &str = "personal.run.delegate";
 const ACTIONS: &[(&str, &str, RiskTier)] = &[
+    (
+        COMPARE,
+        "Read comparable recorded round observations",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        IMPROVEMENT,
+        "Read the governed improvement review preview",
+        RiskTier::L0ReadOnly,
+    ),
     (
         PREVIEW,
         "Preview intent candidates without executing or changing notes",
@@ -284,12 +296,35 @@ impl ActionHandler for PrivateAction {
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
             return Ok(
-                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
+                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),
               "demo":self.core.is_demo(),"persistent":self.store.is_some()}),
             );
+        }
+        if action == COMPARE {
+            let selection: CompareSelection =
+                serde_json::from_value(params).map_err(|_| "invalid round selection")?;
+            let desk = self.core.personal_desk(owner).map_err(failure)?;
+            return Ok(json!(desk
+                .compare_rounds(selection.before_id, selection.after_id, self.core.is_demo())
+                .map_err(failure)?));
+        }
+        if action == IMPROVEMENT {
+            let selection: ImprovementSelection =
+                serde_json::from_value(params).map_err(|_| "invalid preview selection")?;
+            let preview = match selection {
+                ImprovementSelection::Actual { round_id } => self
+                    .core
+                    .personal_desk(owner)
+                    .map_err(failure)?
+                    .actual_improvement_preview(round_id, self.core.is_demo()),
+                ImprovementSelection::Fixture {} => {
+                    workdeck_core::personal::fixture_improvement_preview()
+                }
+            };
+            return Ok(json!(preview.map_err(failure)?));
         }
         if action == PREVIEW {
             let selection: PreviewSelection =
@@ -480,4 +515,31 @@ pub(super) async fn plan_preview(
     Json(value): Json<PreviewSelection>,
 ) -> Response {
     invoke(state, headers, PREVIEW, json!(value)).await
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompareSelection {
+    before_id: uuid::Uuid,
+    after_id: uuid::Uuid,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum ImprovementSelection {
+    Actual { round_id: uuid::Uuid },
+    Fixture {},
+}
+pub(super) async fn compare_rounds(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<CompareSelection>,
+) -> Response {
+    invoke(state, headers, COMPARE, json!(value)).await
+}
+pub(super) async fn improvement_preview(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<ImprovementSelection>,
+) -> Response {
+    invoke(state, headers, IMPROVEMENT, json!(value)).await
 }

@@ -89,6 +89,11 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
   const context = id('pd-context');
   const status = id('pd-status');
   const dialog = id('pd-dialog');
+  const busyNotice = id('pd-busy-status') || el('p', 'pd-busy-notice');
+  busyNotice.id = 'pd-busy-status';
+  busyNotice.hidden = true;
+  busyNotice.setAttribute('role', 'status');
+  status.before(busyNotice);
   const tr = (zh, en) => (language() === 'zh' ? zh : en);
   const ruleLabel = (rule) =>
     ({
@@ -119,6 +124,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
   let generation = 0,
     loadSeq = 0,
     busy = false;
+  const busyLocks = new Set();
   const project = () => view?.desk.projects.find((p) => p.id === selectedProject);
   const activeTask = () => project()?.tasks.find((t) => t.id === selectedTask);
 
@@ -138,14 +144,45 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     return e.message || tr('操作未完成。', 'Action incomplete.');
   }
 
+  // A pending action is never queued implicitly. Other controls visibly wait;
+  // only controls we locked are restored, keeping independent constraints intact.
+  function syncBusyUI() {
+    const waiting = tr('正在处理，请等待当前操作完成后再继续。', 'Working. Wait for the current action to finish before continuing.');
+    const modalNotice = id('pd-form-busy');
+    busyNotice.hidden = !busy || dialog.open;
+    busyNotice.textContent = busyNotice.hidden ? '' : waiting;
+    if (modalNotice) {
+      modalNotice.hidden = !busy;
+      modalNotice.textContent = busy ? waiting : '';
+    }
+    for (const area of [root, actions, dialog]) {
+      area.setAttribute('aria-busy', String(busy));
+      if (!busy) continue;
+      for (const c of area.querySelectorAll('button,input,select,textarea')) {
+        if (!c.disabled) {
+          busyLocks.add(c);
+          c.disabled = true;
+        }
+      }
+    }
+    if (!busy) {
+      for (const c of busyLocks) c.disabled = false;
+      busyLocks.clear();
+    }
+  }
+
   async function guard(control, run) {
-    if (busy || !isActive()) return;
+    if (!isActive()) return;
+    if (busy) {
+      syncBusyUI();
+      return;
+    }
     const token = generation;
     busy = true;
-    control.disabled = true;
     status.textContent = '';
     const issue = id('pd-form-error');
     if (issue) issue.textContent = '';
+    syncBusyUI();
     try {
       await run();
     } catch (e) {
@@ -158,8 +195,14 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       outlet.textContent = message(e);
       outlet.className = 'pd-error';
     } finally {
-      if (token === generation) busy = false;
-      control.disabled = false;
+      if (token === generation) {
+        busy = false;
+        syncBusyUI();
+        // A just-opened dialog may have lost its autofocus while controls
+        // were disabled. Do not focus an affirmative action automatically.
+        if (dialog.open && !dialog.contains(document.activeElement))
+          dialog.querySelector('.pd-modal > .pd-split button')?.focus();
+      }
     }
   }
 
@@ -178,7 +221,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     save.type = 'submit';
     node.addEventListener('submit', (event) => {
       event.preventDefault();
-      guard(save, () => apply(new FormData(node)));
+      const data = new FormData(node); // Snapshot before the guard disables inputs.
+      guard(save, () => apply(data));
     });
     return [node, save];
   }
@@ -190,11 +234,16 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     close.addEventListener('click', () => {
       if (!busy) dialog.close();
     });
+    const waiting = el('p', 'pd-busy-notice');
+    waiting.id = 'pd-form-busy';
+    waiting.hidden = true;
+    waiting.setAttribute('role', 'status');
     const error = el('p', 'pd-error');
     error.id = 'pd-form-error';
     error.setAttribute('role', 'alert');
-    dialog.replaceChildren(box('pd-stack pd-modal', split(h, close), error, ...body));
+    dialog.replaceChildren(box('pd-stack pd-modal', split(h, close), waiting, error, ...body));
     if (!dialog.open) dialog.showModal();
+    syncBusyUI();
   }
   dialog.addEventListener('cancel', (event) => {
     if (busy) event.preventDefault();
@@ -205,6 +254,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     if (requestId)
       api('/api/personal/confirm', { method: 'POST', body: { requestId, approved: false } }).catch(() => {});
     if (!dialog.open) dialog.replaceChildren();
+    syncBusyUI();
   });
 
   function reset() {
@@ -219,6 +269,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     view = selectedProject = selectedTask = null;
     root.replaceChildren();
     actions.replaceChildren();
+    syncBusyUI();
     context.textContent = status.textContent = '';
     id('nav-badge-today').hidden = true;
     document.body.classList.remove('pd-personal');
@@ -1873,6 +1924,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
             } finally {
               if (pendingInference === controller) pendingInference = null;
               ask.disabled = false;
+              if (busy) syncBusyUI();
             }
           });
           tools.append(ask);
@@ -2386,6 +2438,242 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
         : tr('结转', 'Carry');
   }
 
+  const evidenceAvailable = () => view?.evidence_previews === true;
+  const previewEvidenceKind = (kind) => kind === 'synthetic_fixture_only' ?
+    tr('合成示例 · 不是实际业务证据', 'Synthetic fixture · Not operational evidence') :
+    tr('当前空间登记记录 · 不是外部业务证据', 'Workspace records · Not external business evidence');
+  const pairGapName = (code) =>
+    ({
+      duplicate_round: tr('同一回合不能成对比较', 'The same round cannot be compared with itself'),
+      reverse_order: tr('后一轮的结算修订必须晚于前一轮', 'The after round must close later than the before round'),
+      not_single_attested_delivery: tr('两轮均需分别签收一个独立交付', 'Each round needs one individually attested delivery'),
+      not_distinct_material: tr('素材并非不同的独立交付', 'Material is not a distinct delivery'),
+      frame_mismatch: tr('比较边界、量表或条件不一致', 'Comparison frame, rubric or conditions differ'),
+      invalid_metadata: tr('比较元数据无效', 'Invalid comparison metadata'),
+      duplicate_observation: tr('重复观察', 'Duplicate observation'),
+      incomplete_quality: tr('核验记录不完整', 'Incomplete quality evidence'),
+      quality_regression: tr('质量退步', 'Quality regression'),
+      unverified_quality: tr('质量仍待核', 'Quality unverified'),
+      unknown_value: tr('未记录数值', 'Value unknown'),
+      basis_or_method_mismatch: tr('记录来源或计量办法不一致', 'Basis or method mismatch'),
+      missing_receipt: tr('缺少记录凭据', 'Missing measurement receipt'),
+      duplicate_receipt: tr('重复凭据', 'Duplicate receipt'),
+      delta_out_of_range: tr('差值超出可表达范围', 'Difference out of range'),
+    })[code] || String(code);
+  const basisName = (basis) =>
+    ({
+      measured: tr('记录量', 'Recorded measurement'),
+      self_reported: tr('本人填报', 'Self-reported'),
+      estimated: tr('估算', 'Estimated'),
+    })[basis] || String(basis);
+
+  async function readEvidence(path, body) {
+    const epoch = generation, owner = actor(), revision = view.desk.revision;
+    const result = await api(path, { method: 'POST', body });
+    if (!isActive() || epoch !== generation || owner !== actor()) return null;
+    if (result?.read_only !== true || result.action_taken !== false ||
+      !['workspace_records', 'synthetic_fixture_only'].includes(result.evidence_kind) ||
+      view.desk.revision !== revision) {
+      throw new Error(tr('无法确认只读结果或空间版本已改变。请刷新。', 'Cannot confirm a read-only response or the desk changed. Refresh.'));
+    }
+    return result;
+  }
+
+  function readingCard(r, title) {
+    return box('pd-evidence-preview',
+      el('h3', '', title),
+      el('strong', '', r.goal),
+      info(tr('回合：', 'Round: ') + r.round_id + ' · ' + tr('结算修订 r', 'Closed revision r') + r.closed_revision),
+      tag(r.fully_attested ? tr('单项治理交付已签收', 'Single governed delivery attested') :
+        tr('不满足单项签收条件', 'Single-attestation condition not met'), r.fully_attested ? 'green' : 'amber'),
+      info(tr('已启动次数（登记）：', 'Starts (recorded): ') + r.attempts_used),
+      info(tr('实际分钟（本人填报）：', 'Actual minutes (self-reported): ') +
+        (r.actual_minutes ?? tr('未知', 'Unknown'))),
+      info(tr('货币成本：未知（未计量）', 'Monetary cost: unknown (unmetered)')),
+    );
+  }
+
+  function metricCard(title, metric, dimension) {
+    const section = box('pd-evidence-preview', el('strong', '', title));
+    if (!metric?.result) {
+      section.append(tag(tr('不可比较', 'Not comparable'), 'amber'),
+        info(metric?.gap ? pairGapName(metric.gap) : tr('缺记录', 'Evidence missing')));
+      return section;
+    }
+    const r = metric.result;
+    section.append(
+      tag(tr('可作描述性对照', 'Comparable for description'), 'blue'),
+      info(tr('前值 / 后值：', 'Before / after: ') + r.before + ' / ' + r.after + ' ' + dimension),
+      el('p', 'pd-observation-difference', tr('前值减后值：', 'Before minus after: ') + r.before_minus_after + ' ' + dimension),
+      info(tr('记录依据：', 'Reading basis: ') + basisName(r.basis)),
+      details(tr('比较办法与凭据', 'Method and receipts'),
+        info(tr('统一办法：', 'Matched method: ') + (({
+          registered_start_events: tr('已登记启动事件', 'Registered start events'),
+          owner_round_minutes: tr('本人结算填报分钟', 'Owner-reported round minutes'),
+        })[r.method] || r.method)),
+        info(tr('群体：', 'Population: ') +
+          (r.population === 'fixture' ? tr('合成示例', 'Fixture') : tr('登记记录', 'Operational records'))),
+        info(tr('前凭据：', 'Before receipt: ') + r.before_receipt),
+        info(tr('后凭据：', 'After receipt: ') + r.after_receipt),
+      ),
+    );
+    return section;
+  }
+
+  async function compareRounds(before, after) {
+    const value = await readEvidence('/api/personal/compare-rounds', { before_id: before, after_id: after });
+    if (!value) return;
+    if (value.before.round_id !== before || value.after.round_id !== after ||
+        (value.scope_gap && (value.starts?.result || value.minutes?.result)) ||
+        value.monetary?.result)
+      throw new Error(tr('返回的回合或比较判据与预期不符。', 'Returned rounds or comparison conditions do not match the preview.'));
+    modal(
+      tr('可比观察 · 只读', 'Paired observations · Read-only'),
+      tag(previewEvidenceKind(value.evidence_kind), 'blue'),
+      info(tr('差异是登记值的描述，不是可归因节省或账单。次数与本人填报分钟不是实测费用。', 'Differences are descriptive records, not causal savings or a bill. Starts and self-reported minutes are not measured charges.')),
+      ...(value.scope_gap ? [box('pd-warning',
+        el('strong', '', tr('本次范围不可比较', 'Comparison scope blocked')), info(pairGapName(value.scope_gap)))] : []),
+      box('pd-observation-grid',
+        readingCard(value.before, tr('前一轮', 'Before round')),
+        readingCard(value.after, tr('后一轮', 'After round'))),
+      metricCard(tr('已启动次数', 'Attempts started'), value.starts, tr('次', 'starts')),
+      metricCard(tr('本人填报分钟', 'Self-reported minutes'), value.minutes, tr('分钟', 'minutes')),
+      box('pd-evidence-preview', el('strong', '', tr('货币成本', 'Monetary cost')),
+        tag(tr('未知 · 不可比较', 'Unknown · Not comparable'), 'amber'),
+        info(tr('没有费用计量，不把未知当作零，也不计算收费或节省金额。', 'No cost measurement. Unknown is not zero; no billing or monetary savings are calculated.'))),
+      row(button(tr('返回治理证据预览', 'Back to evidence previews'), evidenceMenu)),
+    );
+  }
+
+  const replayStateName = (state) =>
+    ({
+      insufficient_evidence: tr('证据不足', 'Insufficient evidence'),
+      eligible_for_human_review_only: tr('仅可进入本人审查', 'Eligible for human review only'),
+      rejected: tr('已拒绝', 'Rejected'),
+    })[state] || String(state);
+  const replayBlockerName = (code) =>
+    ({
+      synthetic_fixture_only: tr('仅合成示例，不能用于正式启用', 'Synthetic fixture only; cannot authorize live activation'),
+      independent_dataset_not_approved: tr('未批准独立冻结回放数据及留样', 'Independent frozen replay data and holdouts not approved'),
+      allowed_edit_not_approved: tr('未批准允许的候选变更', 'Candidate edit not approved'),
+      separate_review_required: tr('需要独立的后续本人决定', 'Separate human decision required'),
+      contract_drift: tr('冻结治理契约发生漂移', 'Frozen governance contract drift'),
+      invalid_freeze: tr('冻结基线无效', 'Invalid frozen baseline'),
+      edit_not_allowed: tr('变更不在准许范围内', 'Edit not allowed'),
+      missing_history: tr('缺历史样本', 'Historical samples missing'),
+      non_independent_samples: tr('样本不独立', 'Non-independent samples'),
+      unknown_or_duplicate_case: tr('未知或重复样本', 'Unknown or duplicate case'),
+      missing_observation: tr('缺观察', 'Observation missing'),
+      input_mismatch: tr('输入版本不一致', 'Input mismatch'),
+      evidence_unavailable: tr('证据不可用', 'Evidence unavailable'),
+      evidence_out_of_scope: tr('证据超出范围', 'Evidence outside scope'),
+      replay_failed: tr('回放失败', 'Replay failed'),
+      invalid_rubric: tr('量表无效', 'Invalid rubric'),
+      incomplete_or_duplicate_case: tr('样本缺失或重复', 'Incomplete or duplicate case'),
+      missing_check: tr('缺必查项', 'Check missing'),
+      required_failure: tr('必查项失败', 'Required check failed'),
+      regression: tr('历史结果退步', 'Regression'),
+      no_correction_gain: tr('未改善纠正样本', 'No correction gain'),
+      no_holdout_gain: tr('未改善独立留样', 'No holdout gain'),
+    })[code] || String(code);
+
+  function replayComparison(comparison) {
+    if (!comparison) return info(tr('无已核实成对回放结果，不能补造。', 'No verified paired replay results; none fabricated.'));
+    const kind = {
+      correction: tr('纠正样本', 'Correction'),
+      holdout: tr('独立留样', 'Holdout'),
+      history: tr('历史样本', 'History'),
+    };
+    const checkName = (key) => ({
+      bounded: tr('范围约束', 'Bounded scope'),
+      quality: tr('质量目标', 'Quality objective'),
+    })[key] || key;
+    return box('pd-evidence-preview',
+      el('strong', '', tr('冻结量表成对核对', 'Paired checks on frozen rubric')),
+      info(tr('通过检查数：', 'Checks passed: ') + comparison.passed_before + ' → ' +
+        comparison.passed_after + ' / ' + comparison.checks),
+      el('ul', 'pd-obligation-list',
+        ...comparison.cases.map((c) => {
+          const changes = Object.keys(c.before).filter((key) => c.before[key] !== c.after[key]);
+          return el('li', '', (kind[c.partition] || c.partition) + ' · ' + c.id +
+            ' · ' + (changes.length ? changes.map((key) => (c.after[key] ? '+ ' : '− ') + checkName(key)).join(' / ') :
+              tr('未变', 'Unchanged')));
+        })),
+      ...comparison.blockers.map((reason) => info(replayBlockerName(reason))),
+    );
+  }
+
+  async function improvementPreview(mode, roundId = null) {
+    const command = mode === 'fixture' ? { mode } : { mode, round_id: roundId };
+    const value = await readEvidence('/api/personal/improvement-preview', command);
+    if (!value) return;
+    if ((mode === 'actual' && value.round_id !== roundId) ||
+        (mode === 'fixture' && (value.round_id != null || value.evidence_kind !== 'synthetic_fixture_only')))
+      throw new Error(tr('返回的复盘依据不符。', 'Returned replay evidence does not match the selection.'));
+    modal(
+      tr('改进预览 · 只读', 'Improvement preview · Read-only'),
+      tag(previewEvidenceKind(value.evidence_kind), 'blue'),
+      tag(replayStateName(value.state), value.state === 'eligible_for_human_review_only' ? 'blue' : 'amber'),
+      mode === 'fixture' ?
+        info(tr('使用固定合成纠正样本、独立留样及历史案例，不读取真实业务样本。', 'Uses fixed synthetic correction, holdout and history cases; no real business samples are read.')) :
+        info(tr('回合：', 'Round: ') + value.round_id + ' · ' +
+          tr('目标修订 r', 'Goal revision r') + (value.goal_revision ?? tr('未知', 'Unknown'))),
+      ...(mode === 'fixture' && value.fixture_context ? [
+        box('pd-evidence-preview',
+          el('strong', '', tr('固定合成基线', 'Fixed synthetic baseline')),
+          info(tr('目标修订 r', 'Goal revision r') + value.fixture_context.goal_revision),
+          info(tr('量表及评估修订：', 'Rubric and evaluation revision: ') +
+            value.fixture_context.rubric + ' · r' + value.fixture_context.evaluation_revision),
+          info(tr('冻结样本集修订 r', 'Frozen dataset revision r') + value.fixture_context.dataset_revision),
+          info(tr('有限候选变更：', 'Bounded candidate edit: ') + (({
+            presentation: tr('呈现方式', 'Presentation'),
+            classification: tr('分类', 'Classification'),
+            clarification_order: tr('澄清顺序', 'Clarification order'),
+          })[value.fixture_context.edit_kind] || value.fixture_context.edit_kind)),
+        ),
+      ] : []),
+      ...(value.blockers.length ? [box('pd-evidence-preview',
+        el('strong', '', tr('阻断原因', 'Blockers')),
+        el('ul', 'pd-obligation-list', ...value.blockers.map((reason) => el('li', '', replayBlockerName(reason)))))] : []),
+      replayComparison(value.comparison),
+      value.drift_check ? box('pd-evidence-preview',
+        el('strong', '', tr('治理漂移负例', 'Governance drift negative case')),
+        tag(replayStateName(value.drift_check.state), 'amber'),
+        info(replayBlockerName(value.drift_check.reason)),
+        info(tr('治理目标、授权、责任、限额或量表变化不能作为改进。', 'A changed governance goal, authority, accountability, cap or rubric is not an improvement.'))) : null,
+      info(tr('预览不启用规则、不改变授权、不触发任务或调用模型。只有独立本人审查才可继续讨论；合成示例不能签收真实改进。', 'Preview changes no rules or grants, triggers no tasks and calls no model. Separate human review is needed before further consideration; a fixture cannot attest a real improvement.')),
+      row(button(tr('返回治理证据预览', 'Back to evidence previews'), evidenceMenu)),
+    );
+  }
+
+  function evidenceMenu() {
+    const rounds = view.desk.rounds.filter((r) => r.closed && r.contract);
+    const options = rounds.map((r) => [r.id, r.goal + ' · r' + r.closed.revision]);
+    const before = choice('evidence-before', options, rounds.at(-2)?.id || rounds[0]?.id);
+    const after = choice('evidence-after', options, last(rounds)?.id);
+    const actual = choice('evidence-actual', options, last(rounds)?.id);
+    modal(
+      tr('治理证据预览', 'Evidence previews'),
+      info(tr('仅只读核对本人已结算治理回合与合成回放，不写规则或增加执行。', 'Read-only review of your closed governed rounds and synthetic replay. No rule changes or execution.')),
+      box('pd-evidence-preview', el('h3', '', tr('可比观察', 'Paired observations')),
+        rounds.length < 2 ?
+          info(tr('至少需要两轮不同的已结算治理回合；目前样本不足。', 'At least two distinct closed governed rounds are needed; not enough observations yet.')) :
+          box('pd-stack',
+            field(tr('前一回合', 'Before round'), before),
+            field(tr('后一回合', 'After round'), after),
+            button(tr('只读比较', 'Compare read-only'), () => compareRounds(before.value, after.value))),
+      ),
+      box('pd-evidence-preview', el('h3', '', tr('改进预览', 'Improvement preview')),
+        rounds.length ? box('pd-stack',
+          field(tr('已结算治理回合', 'Closed governed round'), actual),
+          button(tr('查看实际证据缺口', 'Inspect actual evidence gaps'), () => improvementPreview('actual', actual.value)),
+        ) : info(tr('没有已结算治理回合，不能预览实际证据。', 'No closed governed round for an actual evidence preview.')),
+        button(tr('查看合成回放示例', 'Inspect synthetic replay'), () => improvementPreview('fixture')),
+        info(tr('合成示例只演示判据与否决；不代表真实学习质量或本人验收。', 'The fixture demonstrates checks and rejection only; not real learning quality or owner acceptance.')),
+      ),
+    );
+  }
+
   function roundLog(own) {
     const closed = view.desk.rounds.filter((r) => r.closed);
     const parts = closed.map((r, index) => {
@@ -2427,7 +2715,10 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     });
     modal(
       tr('回合历史', 'Round history'),
-      button(tr('导出复盘', 'Export reviews'), () => download(parts.join('\n\n'), 'OPC-001-rounds')),
+      row(
+        button(tr('导出复盘', 'Export reviews'), () => download(parts.join('\n\n'), 'OPC-001-rounds')),
+        evidenceAvailable() ? button(tr('治理证据预览', 'Evidence previews'), evidenceMenu) : null,
+      ),
       ...parts.reverse().map((s) => el('pre', 'pd-inbox-body', s)),
     );
   }
@@ -2613,6 +2904,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
   function operatingPanel() {
     const data = view.desk.inbox;
     const panel = card(split(heading(tr('Workdeck 自营', 'Workdeck operations')), tag('OPC-001', 'blue')));
+    if (evidenceAvailable())
+      panel.append(button(tr('治理证据预览', 'Evidence previews'), evidenceMenu));
     const own = view.desk.projects.find((p) => p.id === data.opc);
     if (!own) {
       panel.append(
@@ -2881,6 +3174,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     else root.replaceChildren(columns);
     const own = d.projects.find((item) => item.id === d.inbox.opc);
     if (own && own.id === p?.id) root.prepend(operationsBoard(own));
+    syncBusyUI();
   }
 
   return { open, pause, reset, translate: render };

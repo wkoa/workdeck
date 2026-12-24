@@ -123,6 +123,7 @@ try {
   await page.fill('#auth-setup-password', randomUUID());
   await page.locator('#auth-setup-form button[type=submit]').click();
   await click('建立自营项目');
+  await page.locator('#inbox-opc').waitFor({ state: 'visible' });
   const personal = await capture('提醒我核对私有版本');
   const personalPreview = await preview(personal);
   assert(personalPreview.includes('父项目 · 无已登记引用'));

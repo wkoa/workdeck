@@ -890,3 +890,142 @@ async fn preview_and_independent_inventory_respect_owner_versions_and_cutoff() -
     assert_eq!(personal(&s, &c).await?["expectations"][id], closed);
     Ok(())
 }
+
+#[tokio::test]
+async fn read_only_evidence_views_derive_receipts_and_never_activate() -> TestResult {
+    let dir = TempDataDir::new("observation-preview")?;
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&s, true).await?;
+    let p = ok(
+        &s,
+        &c,
+        1,
+        json!({"kind":"inbox","input":{"type":"open_opc"}}),
+    )
+    .await?;
+    let mut ids = Vec::new();
+    let mut rev = 2;
+    for (prefix, minutes) in [("first", 20), ("second", 15)] {
+        let mut brief = personal(&s, &c).await?["sample"]["en"].clone();
+        for row in brief["changes"].as_array_mut().ok_or("sources")? {
+            row["text"] = json!(format!("{prefix} {}", row["text"].as_str().ok_or("text")?));
+        }
+        let task = ok(
+            &s,
+            &c,
+            rev,
+            json!({"kind":"plan","project_id":p,"brief":brief}),
+        )
+        .await?;
+        rev += 1;
+        let key=prompt_key(&s,&c,rev,json!({"kind":"round","input":{"type":"open_governed","goal":"Compare recorded work","tasks":[task],"attempts":2,"minutes":30}})).await?;
+        let round = consent_result(&s, &c, key, true).await?.json()?["target"].clone();
+        rev += 1;
+        let run = ok(
+            &s,
+            &c,
+            rev,
+            json!({"kind":"start","task_id":task,"mode":"rules"}),
+        )
+        .await?;
+        rev += 1;
+        let view = personal(&s, &c).await?;
+        let artifact = view["governance"][round.as_str().ok_or("round")?][0]["artifact_id"].clone();
+        let key=prompt_key(&s,&c,rev,json!({"kind":"round","input":{"type":"verify","id":round,"run_id":run,"artifact_id":artifact,"note":"Reviewed structural sources"}})).await?;
+        assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+        rev += 1;
+        let key=prompt_key(&s,&c,rev,json!({"kind":"round","input":{"type":"close","id":round,"actual_minutes":minutes,"lesson":"Reviewed records","next":"Continue"}})).await?;
+        assert_eq!(consent_result(&s, &c, key, true).await?.status, 200);
+        rev += 1;
+        ids.push(round);
+    }
+    let prior = personal(&s, &c).await?;
+    let compare = "/api/personal/compare-rounds";
+    let improve = "/api/personal/improvement-preview";
+    let select = json!({"before_id":ids[0],"after_id":ids[1]});
+    assert_eq!(
+        request(&s, "", "POST", compare, Some(select.clone()))
+            .await?
+            .status,
+        401
+    );
+    let pair = request(&s, &c, "POST", compare, Some(select.clone()))
+        .await?
+        .json()?;
+    assert_eq!(pair["minutes"]["result"]["basis"], "self_reported");
+    assert_eq!(pair["minutes"]["result"]["before_minus_after"], 5);
+    assert_eq!(pair["starts"]["result"]["basis"], "measured");
+    assert_eq!(pair["monetary"]["gap"], "unknown_value");
+    assert_eq!(pair["action_taken"], false);
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            compare,
+            Some(json!({"before_id":ids[0],"after_id":Uuid::new_v4()}))
+        )
+        .await?
+        .status,
+        404
+    );
+    let mut counterfeit = select.clone();
+    counterfeit["actual_minutes"] = json!(0);
+    assert_eq!(
+        request(&s, &c, "POST", compare, Some(counterfeit))
+            .await?
+            .status,
+        422
+    );
+    let actual = request(
+        &s,
+        &c,
+        "POST",
+        improve,
+        Some(json!({"mode":"actual","round_id":ids[0]})),
+    )
+    .await?
+    .json()?;
+    assert_eq!(actual["state"], "insufficient_evidence");
+    let fixture = request(&s, &c, "POST", improve, Some(json!({"mode":"fixture"})))
+        .await?
+        .json()?;
+    assert_eq!(fixture["state"], "eligible_for_human_review_only");
+    assert_eq!(fixture["evidence_kind"], "synthetic_fixture_only");
+    assert_eq!(fixture["drift_check"]["state"], "rejected");
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            improve,
+            Some(json!({"mode":"fixture","contract":{"authorizer":"fake"}}))
+        )
+        .await?
+        .status,
+        422
+    );
+    assert_eq!(
+        request(
+            &s,
+            &c,
+            "POST",
+            improve,
+            Some(json!({"mode":"activate","round_id":ids[0]}))
+        )
+        .await?
+        .status,
+        422
+    );
+    assert_eq!(personal(&s, &c).await?, prior);
+    drop(s);
+    let s = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(
+        request(&s, &c, "POST", compare, Some(select))
+            .await?
+            .json()?,
+        pair
+    );
+    assert_eq!(personal(&s, &c).await?, prior);
+    Ok(())
+}

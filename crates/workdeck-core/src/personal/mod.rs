@@ -1,5 +1,7 @@
 //! Private project work, separate from organization-wide tasks and search.
 //! Commands are applied to a disposable candidate, saved and only then published.
+mod evidence;
+pub use evidence::{fixture_improvement_preview, ImprovementPreview, RoundComparison};
 mod expectations;
 pub use expectations::{Expectation, ExpectationReport, ExpectationStatus, ExpectedTask};
 mod governed;

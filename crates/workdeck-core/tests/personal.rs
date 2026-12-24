@@ -1066,3 +1066,112 @@ fn accounted_round_inventory_includes_omitted_work_and_freezes_cutoff() -> Resul
         .is_err());
     Ok(())
 }
+
+#[test]
+fn recorded_pair_and_rsi_preview_are_read_only_without_savings_claims() -> Result {
+    let s = WorkdeckState::with_demo_seed()?;
+    let p = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let deliver =
+        |prefix: &str, minutes: Option<u32>, retry: bool, criteria: Option<&str>| -> Result<Uuid> {
+            let mut brief = Brief::sample(Language::En);
+            for source in &mut brief.changes {
+                source.text = format!("{prefix} {}", source.text);
+            }
+            if let Some(c) = criteria {
+                brief.acceptance = c.into();
+            }
+            let task = submit(
+                &s,
+                Command::Plan {
+                    project_id: p,
+                    brief,
+                },
+            )?;
+            let round = govern(&s, vec![task], 2)?;
+            let mut run = start(&s, task)?;
+            if retry {
+                return_plain(&s, &run)?;
+                run = start(&s, task)?;
+            }
+            attest(&s, round, &run)?;
+            submit(
+                &s,
+                Command::Round {
+                    input: RoundCommand::Close {
+                        id: round,
+                        actual_minutes: minutes,
+                        lesson: "Recorded review".into(),
+                        next: "Check later".into(),
+                    },
+                },
+            )?;
+            Ok(round)
+        };
+    let a = deliver("alpha", Some(20), true, None)?;
+    let b = deliver("beta", Some(15), false, None)?;
+    let c = deliver("gamma", None, false, None)?;
+    let same = deliver("alpha ", Some(1), false, None)?;
+    let other = deliver("epsilon", Some(1), false, Some("Different rubric"))?;
+    let before = s.export_snapshot()?;
+    let d = s.personal_desk(OWNER)?;
+    let ab = d.compare_rounds(a, b, false)?;
+    assert!(ab.read_only && !ab.action_taken && ab.scope_gap.is_none());
+    let count = ab.starts.result.ok_or("starts")?;
+    assert_eq!(count.before_minus_after, 1);
+    assert_eq!(
+        count.basis,
+        waybook_eval::paired_observations::Basis::Measured
+    );
+    let minutes = ab.minutes.result.ok_or("minutes")?;
+    assert_eq!(minutes.before_minus_after, 5);
+    assert_eq!(
+        minutes.basis,
+        waybook_eval::paired_observations::Basis::SelfReported
+    );
+    assert_eq!(ab.monetary.gap.as_deref(), Some("unknown_value"));
+    assert_eq!(
+        d.compare_rounds(b, c, false)?.minutes.gap.as_deref(),
+        Some("unknown_value")
+    );
+    assert_eq!(
+        d.compare_rounds(a, a, false)?.scope_gap,
+        Some("duplicate_round")
+    );
+    assert_eq!(
+        d.compare_rounds(b, a, false)?.scope_gap,
+        Some("reverse_order")
+    );
+    assert_eq!(
+        d.compare_rounds(a, same, false)?.scope_gap,
+        Some("not_distinct_material")
+    );
+    assert_eq!(
+        d.compare_rounds(a, other, false)?.scope_gap,
+        Some("frame_mismatch")
+    );
+    let fixture = d.compare_rounds(a, b, true)?;
+    assert_eq!(fixture.evidence_kind, "synthetic_fixture_only");
+    let actual = d.actual_improvement_preview(a, false)?;
+    assert_eq!(
+        actual.state,
+        waybook_eval::governed_replay::State::InsufficientEvidence
+    );
+    assert!(actual.comparison.is_none());
+    let demo = fixture_improvement_preview()?;
+    assert_eq!(demo.evidence_kind, "synthetic_fixture_only");
+    assert_eq!(
+        demo.state,
+        waybook_eval::governed_replay::State::EligibleForHumanReviewOnly
+    );
+    assert_eq!(
+        demo.drift_check.ok_or("drift")?.state,
+        waybook_eval::governed_replay::State::Rejected
+    );
+    assert_eq!(s.export_snapshot()?, before);
+    Ok(())
+}
