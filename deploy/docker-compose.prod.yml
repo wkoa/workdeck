@@ -51,7 +51,24 @@ services:
       - "-c"
       - "/etc/coturn/turnserver.conf"
 
+  # Optional self-hosted MIT-licensed enterprise mail server (Mox: SMTP/IMAP/DKIM/DMARC/ACME)
+  # Enable via: docker compose -f deploy/docker-compose.prod.yml --profile mail up -d
+  # See deploy/mox/README.md for initial quickstart, DNS records (A/MX/SPF/DKIM/DMARC), and Agent automation.
+  mox:
+    image: r.xmox.nl/mox:latest
+    profiles:
+      - mail
+    restart: unless-stopped
+    ports:
+      - "25:25"
+      - "465:465"
+      - "587:587"
+      - "993:993"
+    volumes:
+      - mox_data:/data
+
 volumes:
   workdeck_data:
   caddy_data:
   caddy_config:
+  mox_data:

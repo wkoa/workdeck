@@ -2,6 +2,24 @@
 
 All notable changes to Workdeck are documented in this file.
 
+## [0.5.0] - 2026-12-24
+
+Complete Account Registration Closure, Built-in Enterprise Mail, Shared Team Drive, Message Read Receipts, and **In-App Server/Domain/Mail Configuration with Autonomous Agent Maintenance** (`MIT OR Apache-2.0`):
+
+- **Complete Account Registration & Password Lifecycle (`workdeck-core`, `workdeck-server`, `web/`)**:
+  - Admin-configurable `RegistrationPolicyConfig` (`InviteOnly` | `DomainAllowlist` | `Open`, allowed email domains, required 6-digit email verification code, default role).
+  - Rate-limited 6-digit email verification (`POST /api/auth/register/request-code`, `POST /api/auth/register`), password reset (`POST /api/auth/password/{request-reset,reset}` with immediate bulk session revocation), and authenticated password change (`POST /api/auth/password/change`).
+- **Built-in Enterprise Mail (Webmail) + Pure-Rust Async SMTP (`mail.rs`, `smtp.rs`, `view-mail`)**:
+  - Full Webmail folders (`Inbox`, `Sent`, `Drafts`, `Starred`, `Archive`, `Trash`), attachments, RFC 5545 `.ics` calendar invites (`GET /api/calendar/events/{id}/ics` + `send_invites`), instant workspace-internal delivery, and live async SMTP outbound relay (`PlainLoopback`, `StartTls`, `ImplicitTls`, `AUTH PLAIN`, CRLF header-injection guard, RFC 5321 dot-stuffing).
+  - One-click **Mail → Kanban Task** (`workgraph://mail/<id>`) and **Mail → Forward to Channel** bridges, plus global search indexing.
+- **Shared Team Drive & Message Read Receipts (`drive.rs`, `messenger.rs`, `view-drive`)**:
+  - Scoped shared folders (`Company` / `Department` / `Personal`), 64 MiB streaming uploads into Drive, file moves, download tracking, and live per-message read receipts (`POST /api/messages/{id}/read` + `/ws/workspace` `message_read`).
+- **In-App Server, Domain & Mail Server Configuration + Autonomous Infra Agent (`infra.rs`, `infra_ops.rs`, `view-infra`)**:
+  - Manage Mail Server (`InternalOnly` / `ExternalSmtp` / `ManagedMox` + live SMTP test), Managed Domains (`A`/`MX`/`SPF`/`DKIM`/`DMARC` auto-generation & 0–100 health audit + Cloudflare/Webhook DNS sync), and Managed Servers (live TCP/TLS/HTTP probes + signed service restart hooks) directly inside Workdeck.
+  - **7 new `Cordon` `L0–L3` Infrastructure Actions** (`infra.server.diagnose`, `infra.domain.audit_dns`, `infra.mail.queue_inspect` at `L0`; `infra.domain.apply_dns`, `infra.mail.rotate_dkim`, `infra.server.restart_service` at `L2HumanConsent` Ed25519 approval; `infra.domain.delete_zone` permanently hard-denied at `L3Forbidden`) + **2 `Waybook` Living SOPs** (`infra-domain-mail-setup`, `infra-mail-dkim-rotation`) + bilingual Copilot natural language commands.
+- **Self-Hosted MIT Mox Mail Server Template (`deploy/mox/`, `deploy/docker-compose.prod.yml`)**:
+  - Added optional `--profile mail` deploying the `MIT`-licensed Mox all-in-one SMTP/IMAP/DKIM/DMARC/ACME mail server with zero copyleft dependencies.
+
 ## [0.4.0] - 2026-12-23
 
 Enterprise-scale Feishu/DingTalk integrations, zero-trust LLM Copilot, 2FA/OIDC security, streaming attachments, and real-device Android H.264/QR provisioning (`MIT OR Apache-2.0`):
