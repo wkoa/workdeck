@@ -44,7 +44,7 @@ pub struct SmtpSendResult {
 
 enum SmtpTransport {
     Plain(BufReader<TcpStream>),
-    Tls(BufReader<TlsStream<TcpStream>>),
+    Tls(Box<BufReader<TlsStream<TcpStream>>>),
 }
 
 impl SmtpTransport {
@@ -56,7 +56,7 @@ impl SmtpTransport {
             for _ in 0..MAX_SMTP_RESPONSE_LINES {
                 let line = match self {
                     Self::Plain(r) => read_bounded_line(r, MAX_SMTP_LINE_BYTES).await?,
-                    Self::Tls(r) => read_bounded_line(r, MAX_SMTP_LINE_BYTES).await?,
+                    Self::Tls(r) => read_bounded_line(r.as_mut(), MAX_SMTP_LINE_BYTES).await?,
                 };
                 if line.len() < 3 {
                     return Err(format!("malformed short SMTP response line: '{line}'"));
@@ -160,7 +160,7 @@ impl SmtpTransport {
             })?
             .map_err(|err| format!("SMTP STARTTLS handshake failed: {err}"))?;
 
-        Ok(Self::Tls(BufReader::new(tls_stream)))
+        Ok(Self::Tls(Box::new(BufReader::new(tls_stream))))
     }
 }
 
@@ -289,7 +289,7 @@ async fn connect_and_authenticate(
                         )
                     })?
                     .map_err(|err| format!("SMTP ImplicitTls handshake failed: {err}"))?;
-            let mut tr = SmtpTransport::Tls(BufReader::new(tls_stream));
+            let mut tr = SmtpTransport::Tls(Box::new(BufReader::new(tls_stream)));
             let (code, banner) = tr.read_response().await?;
             if code != 220 {
                 return Err(format!("SMTP server rejected connection with code {code}"));

@@ -89,11 +89,12 @@ const MAX_SEARCH_LIMIT: usize = 100;
 const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
 const TOTP_RECOVERY_CODE_COUNT: usize = 8;
 
-const EMBEDDED_INDEX_HTML: &str = include_str!("../../../web/index.html");
-const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!("../../../web/styles.css");
-const EMBEDDED_APP_JS: &[u8] = include_bytes!("../../../web/app.js");
-const EMBEDDED_MANIFEST_WEBMANIFEST: &[u8] = include_bytes!("../../../web/manifest.webmanifest");
-const EMBEDDED_ICON_SVG: &[u8] = include_bytes!("../../../web/icon.svg");
+const EMBEDDED_INDEX_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/web/index.html"));
+const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/styles.css"));
+const EMBEDDED_APP_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/app.js"));
+const EMBEDDED_MANIFEST_WEBMANIFEST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/web/manifest.webmanifest"));
+const EMBEDDED_ICON_SVG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/icon.svg"));
 
 /// Configuration for running `workdeck-server`.
 #[derive(Debug, Clone)]
