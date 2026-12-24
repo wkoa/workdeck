@@ -50,6 +50,8 @@ pub struct OutboundResponse {
 /// Parsed completion outcome returned by [`call_openai_compatible_chat`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum LlmChatOutcome {
+    /// The response requires a new plan before any tool can run.
+    Replan,
     /// Assistant replied directly with plain text or Markdown.
     Text(String),
     /// Assistant requested execution of a Cordon function tool (still gated by Cordon L0-L3).
@@ -431,6 +433,9 @@ fn parse_openai_chat_response(parsed: &Value) -> Result<LlmChatOutcome, String> 
 
     // 1. Standard OpenAI `tool_calls` array
     if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
+        if tool_calls.len() > 1 {
+            return Ok(LlmChatOutcome::Replan);
+        }
         if let Some(first_call) = tool_calls.first() {
             if let Some(function) = first_call.get("function") {
                 let name = function

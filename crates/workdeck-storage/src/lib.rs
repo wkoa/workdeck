@@ -50,6 +50,7 @@
 pub mod auth;
 pub mod blobs;
 pub mod error;
+mod model_binding;
 pub mod search;
 pub mod snapshot;
 pub mod totp;

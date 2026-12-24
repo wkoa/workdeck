@@ -1,6 +1,8 @@
 //! End-to-end integration tests spinning up the real `workdeck-server` HTTP + WebSocket router
 //! on `127.0.0.1:0`.
 
+mod v2;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -2208,6 +2210,8 @@ async fn e2e_17_embedded_web_assets_etag_304_and_disk_override(
     let assets = [
         ("/styles.css", "text/css; charset=utf-8"),
         ("/app.js", "application/javascript; charset=utf-8"),
+        ("/personal.js", "application/javascript; charset=utf-8"),
+        ("/personal.css", "text/css; charset=utf-8"),
         (
             "/manifest.webmanifest",
             "application/manifest+json; charset=utf-8",

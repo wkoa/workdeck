@@ -303,6 +303,26 @@ impl AtomicJsonStore {
         Ok(Some(parsed))
     }
 
+    /// Preserve the original byte stream before a schema upgrade. Repeated
+    /// starts do not overwrite an earlier restore point or follow a symlink.
+    pub fn preserve_legacy_snapshot(&self) -> Result<PathBuf, StorageError> {
+        let _lock = FileLockGuard::acquire(self.lock_path(), self.lock_timeout)?;
+        let bytes = fs::read(self.snapshot_path())?;
+        let digest = hex::encode(Sha256::digest(&bytes));
+        let backup = self.root.join(format!("state.v1-{digest}.json"));
+        match fs::symlink_metadata(&backup) {
+            Ok(meta) if meta.is_file() && fs::read(&backup)? == bytes => (),
+            Ok(_) => {
+                return Err(StorageError::CorruptSnapshot(
+                    "old snapshot backup does not match".into(),
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => atomic_write_file(&backup, &bytes)?,
+            Err(e) => return Err(e.into()),
+        }
+        Ok(backup)
+    }
+
     /// Appends a single JSON-encoded event line to `<root>/events.jsonl` and calls `sync_all()`.
     ///
     /// # Errors

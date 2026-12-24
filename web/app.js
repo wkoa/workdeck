@@ -4,6 +4,9 @@
 
 'use strict';
 
+import { createPersonalDesk } from './personal.js';
+let personalDesk;
+
 // ============================================================================
 // Constants & TPVF Binary Video Frame Codec (telepane-proto / TelepaneFrameCodec.kt)
 // ============================================================================
@@ -18,6 +21,7 @@ const TPVF_MAX_PAYLOAD_BYTES = 512 * 1024;
 const TPVF_MAX_DIMENSION_PX = 7680;
 
 const VALID_VIEWS = [
+  'today',
   'messenger',
   'mail',
   'docs',
@@ -49,6 +53,8 @@ const I18N = {
   en: {
     skipToMain: 'Skip to main workspace',
     brandTagline: 'Agent-Native Office Suite',
+    'nav.today': 'Today',
+    'auth.personal': 'Personal workspace · start with Today',
     'nav.messenger': 'Messenger',
     'nav.mail': 'Enterprise Mail',
     'nav.docs': 'Docs & Wiki',
@@ -362,10 +368,10 @@ const I18N = {
     'directory.dmBtn': 'DM',
     'auth.badge': 'Workdeck Identity',
     'auth.title': 'Sign In to Workdeck',
-    'auth.subtitle': 'Authenticate with your workspace account, bootstrap a new organization, or redeem a team invite code.',
+    'auth.subtitle': 'Sign in, create a personal or team workspace, or use an invitation.',
     'auth.tabLogin': 'Sign In',
     'auth.tabRegister': 'Join with Invite',
-    'auth.tabSetup': 'Setup Workspace',
+    'auth.tabSetup': 'New workspace',
     'auth.email': 'Email',
     'auth.password': 'Password',
     'auth.signInBtn': 'Sign In',
@@ -375,7 +381,7 @@ const I18N = {
     'auth.registerBtn': 'Join Workspace',
     'auth.orgName': 'Organization Name',
     'auth.ownerEmail': 'Owner Email',
-    'auth.setupBtn': 'Initialize Organization',
+    'auth.setupBtn': 'Create workspace',
     'auth.totpCode': '2FA Verification or Recovery Code',
     'auth.totpPlaceholder': '6-digit authenticator or recovery code',
     'auth.totpPrompt': 'Two-factor authentication is enabled on this account. Enter your 6-digit authenticator code or a recovery code.',
@@ -666,6 +672,8 @@ const I18N = {
   zh: {
     skipToMain: '跳转到主工作区',
     brandTagline: 'Agent-Native 协同办公套件',
+    'nav.today': '今天',
+    'auth.personal': '个人空间，打开后进入「今天」',
     'nav.messenger': '消息',
     'nav.mail': '企业邮箱',
     'nav.docs': '文档与知识库',
@@ -979,10 +987,10 @@ const I18N = {
     'directory.dmBtn': '私信',
     'auth.badge': 'Workdeck 身份认证',
     'auth.title': '登录 Workdeck 工作区',
-    'auth.subtitle': '使用组织账号登录、初始化全新企业工作区，或使用团队邀请码加入。',
+    'auth.subtitle': '登录，创建个人空间或团队，或使用邀请码加入。',
     'auth.tabLogin': '账号登录',
     'auth.tabRegister': '邀请码加入',
-    'auth.tabSetup': '初始化组织',
+    'auth.tabSetup': '创建空间',
     'auth.email': '邮箱',
     'auth.password': '密码',
     'auth.signInBtn': '立即登录',
@@ -992,7 +1000,7 @@ const I18N = {
     'auth.registerBtn': '加入工作区',
     'auth.orgName': '组织名称',
     'auth.ownerEmail': '所有者邮箱',
-    'auth.setupBtn': '完成组织初始化',
+    'auth.setupBtn': '创建工作空间',
     'auth.totpCode': '两步验证码或恢复码',
     'auth.totpPlaceholder': '输入 6 位动态验证码或恢复码',
     'auth.totpPrompt': '该账号已开启两步验证，请输入 6 位动态验证码或一次性恢复码。',
@@ -1733,6 +1741,7 @@ function applyI18n() {
   const langBtn = byId('lang-toggle-btn');
   if (langBtn) {
     langBtn.textContent = state.lang === 'zh' ? 'English' : '中文';
+    langBtn.setAttribute('aria-label', langBtn.textContent);
   }
 
   const navToggleBtn = byId('mobile-nav-toggle');
@@ -1762,11 +1771,12 @@ function applyI18n() {
   renderAuthOidcButton();
   renderAuthRegisterPolicyUI();
   renderTotpDialog();
+  personalDesk?.translate();
 }
 
 function initLanguageToggle() {
   const saved = window.localStorage.getItem('workdeck-lang');
-  state.lang = saved === 'zh' ? 'zh' : 'en';
+  state.lang = saved === 'zh' || (!saved && navigator.language.startsWith('zh')) ? 'zh' : 'en';
   byId('lang-toggle-btn').addEventListener('click', () => {
     state.lang = state.lang === 'zh' ? 'en' : 'zh';
     window.localStorage.setItem('workdeck-lang', state.lang);
@@ -1810,6 +1820,7 @@ async function apiRequest(path, options = {}) {
     if (resp.status === 401 && !path.startsWith('/api/auth/')) {
       state.auth.authenticated = false;
       disconnectWorkspaceWebSocket(true);
+      personalDesk?.reset();
       openAuthDialog();
     }
     const message =
@@ -1852,6 +1863,7 @@ async function streamUploadFile(file) {
     if (resp.status === 401) {
       state.auth.authenticated = false;
       disconnectWorkspaceWebSocket(true);
+      personalDesk?.reset();
       openAuthDialog();
     }
     const msg =
@@ -2471,6 +2483,8 @@ function switchView(viewId, updateHash = true) {
     viewId = 'messenger';
   }
   state.activeView = viewId;
+  if (viewId === 'today' && state.auth.authenticated) personalDesk?.open();
+  if (viewId !== 'today') personalDesk?.pause();
 
   for (const id of VALID_VIEWS) {
     const section = byId(`view-${id}`);
@@ -2772,7 +2786,7 @@ function selectAuthTab(tab) {
     login: 'auth-login-email',
     register: state.auth.registration_mode === 'invite_only' ? 'auth-reg-invite' : 'auth-reg-email',
     reset: 'auth-reset-email',
-    setup: 'auth-setup-org',
+    setup: byId('auth-personal').checked ? 'auth-setup-name' : 'auth-setup-org',
   };
   const target = byId(focusMap[tab]);
   if (target) target.focus();
@@ -2803,7 +2817,9 @@ function openAuthDialog(preferredTab = null) {
 async function loadAuthStatus() {
   try {
     const data = await apiRequest('/api/auth/status');
+    if (data.user?.id !== state.auth.user?.id || !data.authenticated) personalDesk?.reset();
     state.auth = {
+      personal: Boolean(data.personal),
       initialized: Boolean(data.initialized),
       demo: Boolean(data.demo),
       organization_name: data.organization_name || 'Workdeck',
@@ -3028,6 +3044,10 @@ function initAuthHandlers() {
     }
   });
 
+  byId('auth-personal').addEventListener('change', (event) => {
+    byId('auth-organization-field').hidden = event.target.checked;
+    byId('auth-setup-org').required = !event.target.checked;
+  });
   byId('auth-setup-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     setBanner('auth-error-banner', '');
@@ -3035,7 +3055,8 @@ function initAuthHandlers() {
       await apiRequest('/api/auth/setup', {
         method: 'POST',
         body: {
-          organization_name: byId('auth-setup-org').value.trim(),
+          personal: byId('auth-personal').checked,
+          organization_name: byId('auth-personal').checked ? '' : byId('auth-setup-org').value.trim(),
           email: byId('auth-setup-email').value.trim(),
           display_name: byId('auth-setup-name').value.trim(),
           password: byId('auth-setup-password').value,
@@ -3044,7 +3065,7 @@ function initAuthHandlers() {
       byId('auth-setup-password').value = '';
       dialog.close('setup');
       await onAuthenticatedRefresh();
-      showToast(state.lang === 'zh' ? '组织初始化完成' : 'Organization initialized.', 'ok');
+      showToast(state.lang === 'zh' ? '工作空间已创建' : 'Workspace created.', 'ok');
     } catch (err) {
       setBanner('auth-error-banner', err.message, 'danger');
     }
@@ -11732,11 +11753,16 @@ async function onAuthenticatedRefresh() {
     openAuthDialog();
     return;
   }
+  if (!window.location.hash && status.personal) switchView('today', false);
+  else if (state.activeView === 'today') personalDesk.open();
   connectWorkspaceWebSocket();
   await refreshAllData();
 }
 
 function bootstrap() {
+  personalDesk = createPersonalDesk({ api: apiRequest, language: () => state.lang,
+    actor: () => state.auth.user?.id, isActive: () => state.activeView === 'today' && state.auth.authenticated,
+    notify: showToast });
   initThemeSwitcher();
   initLanguageToggle();
   initDesktopNotifications();

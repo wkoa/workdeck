@@ -33,6 +33,7 @@ pub mod ops;
 pub mod org;
 pub mod ota;
 pub mod panel;
+pub mod personal;
 pub mod snapshot;
 pub mod sops;
 pub mod tasks;
@@ -109,8 +110,8 @@ pub use messenger::{
     DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL, MAX_MESSAGE_PAGE_LIMIT,
 };
 pub use ops::{
-    register_ops_actions, OpcOpsEngine, OpsOverview, ReceiveStockInput, DEMO_OPC_PRODUCT_SKU,
-    DEMO_OPC_PROJECT_ID,
+    register_ops_actions, InventorySource, OpcOpsEngine, OperationsSnapshot, OpsOverview,
+    ReceiveStockInput, DEMO_OPC_PRODUCT_SKU, DEMO_OPC_PROJECT_ID,
 };
 pub use org::{
     execution_context_for_user, generate_invite_code, Department, InviteToken, PublicUserView,
@@ -381,6 +382,7 @@ impl WorkspaceMetricsSnapshot {
 #[derive(Debug)]
 pub struct WorkdeckState {
     demo_mode: bool,
+    persistent: bool,
     workspace: Arc<RwLock<WorkspaceStore>>,
     runtime: Arc<PanelRuntime>,
     ops: Arc<RwLock<OpcOpsEngine>>,
@@ -404,7 +406,12 @@ impl WorkdeckState {
             ws_store.seed_demo()?;
         }
         let workspace = Arc::new(RwLock::new(ws_store));
-        let ops = Arc::new(RwLock::new(OpcOpsEngine::new(config.demo_mode)?));
+        let persistent = config.data_dir.is_some();
+        let mut ops = OpcOpsEngine::new(config.demo_mode)?;
+        if persistent {
+            ops.lock_writes();
+        }
+        let ops = Arc::new(RwLock::new(ops));
         let lan_drop = Arc::new(RwLock::new(LanDropHub::new(
             "Workdeck Workspace",
             ferry_proto::DEFAULT_PORT,
@@ -437,6 +444,7 @@ impl WorkdeckState {
 
         Ok(Self {
             demo_mode: config.demo_mode,
+            persistent,
             workspace,
             runtime,
             ops,
@@ -510,6 +518,17 @@ impl WorkdeckState {
             .write()
             .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
         guard.import_bom_csv(bom_id, product_sku, revision, csv_text)
+    }
+
+    /// Evaluate a batch without reserving stock, changing a budget or posting to the ledger.
+    pub fn ops_assess_batch(
+        &self,
+        input: &ops::BatchInput,
+    ) -> Result<ops::BatchAssessment, WorkdeckError> {
+        self.ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?
+            .assess_batch(input)
     }
 
     /// Computes MRP-lite BOM shortages against live warehouse stock bins.
@@ -625,25 +644,63 @@ impl WorkdeckState {
 
     /// Exports a complete JSON-serializable [`PersistedWorkspaceSnapshot`] for durable storage.
     pub fn export_snapshot(&self) -> Result<PersistedWorkspaceSnapshot, WorkdeckError> {
+        self.with_snapshot(Ok)
+    }
+
+    /// Hold the same read locks until publishing finishes so an older export
+    /// cannot overwrite a more recent committed version on disk.
+    pub fn with_snapshot<T>(
+        &self,
+        publish: impl FnOnce(PersistedWorkspaceSnapshot) -> Result<T, WorkdeckError>,
+    ) -> Result<T, WorkdeckError> {
         let ws = self
             .workspace
             .read()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
-        Ok(ws.to_snapshot())
+        let ops = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        let mut snap = ws.to_snapshot();
+        snap.operations = ops.snapshot()?;
+        publish(snap)
     }
 
-    /// Restores the complete workspace store atomically from a [`PersistedWorkspaceSnapshot`].
+    /// Restores all domains together. A missing operations section is never treated as zero stock.
     pub fn restore_snapshot(
         &self,
         snapshot: PersistedWorkspaceSnapshot,
     ) -> Result<(), WorkdeckError> {
+        self.install_snapshot(snapshot, |_| Ok(()))
+    }
+
+    /// Validate a candidate before storage and publish in memory only after the
+    /// host has persisted it. All callers acquire workspace before operations.
+    pub fn install_snapshot<T>(
+        &self,
+        mut snapshot: PersistedWorkspaceSnapshot,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<T, WorkdeckError>,
+    ) -> Result<T, WorkdeckError> {
+        let mut candidate = OpcOpsEngine::from_snapshot(std::mem::take(&mut snapshot.operations))?;
+        if self.persistent {
+            candidate.lock_writes();
+        }
+        snapshot.personal.interrupt()?;
         let restored = WorkspaceStore::from_snapshot(snapshot)?;
         let mut ws = self
             .workspace
             .write()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let mut ops = self
+            .ops
+            .write()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        let mut normalized = restored.to_snapshot();
+        normalized.operations = candidate.snapshot()?;
+        let result = save(&normalized)?;
         *ws = restored;
-        Ok(())
+        *ops = candidate;
+        Ok(result)
     }
 
     /// Hot-swaps the complete workspace state atomically from a [`PersistedWorkspaceSnapshot`].
@@ -1884,6 +1941,42 @@ impl WorkdeckState {
         ws.set_llm_config(config)
     }
 
+    /// Rotate a server-managed provider binding without serializing credentials
+    /// into the shared workspace. A failing save leaves the previous binding live.
+    pub fn bind_llm(
+        &self,
+        config: LlmProviderConfig,
+        binding: Option<Uuid>,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<(), WorkdeckError>,
+    ) -> Result<(PublicLlmConfigView, Option<Uuid>), WorkdeckError> {
+        validate_llm_config(&config)?;
+        if binding.is_some() != config.api_key.is_some() {
+            return Err(WorkdeckError::InvalidInput(
+                "invalid local model binding".into(),
+            ));
+        }
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let ops = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        let mut candidate = ws.to_snapshot();
+        candidate.llm_config = LlmProviderConfig {
+            api_key: None,
+            ..config.clone()
+        };
+        candidate.llm_binding = binding;
+        candidate.operations = ops.snapshot()?;
+        save(&candidate)?;
+        let old = ws.llm_binding;
+        let public = ws.set_llm_config(config)?;
+        ws.llm_binding = binding;
+        Ok((public, old))
+    }
+
     /// Returns the internal [`OidcProviderConfig`] for server-side OIDC exchanges.
     pub fn oidc_config(&self) -> Result<OidcProviderConfig, WorkdeckError> {
         let ws = self
@@ -2176,6 +2269,18 @@ impl WorkdeckState {
             .write()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
         ws.move_drive_file(file_id, target_folder_id)
+    }
+
+    /// Edit one file without replacing other domains from a stale snapshot.
+    pub fn describe_drive_file(
+        &self,
+        id: &str,
+        description: String,
+    ) -> Result<DriveFile, WorkdeckError> {
+        self.workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?
+            .describe_drive_file(id, description)
     }
 
     /// Deletes a Shared Team Drive file entry.
@@ -2514,6 +2619,11 @@ impl WorkdeckState {
     /// Verifies every link in the Cordon SHA-256 audit hash chain.
     pub fn verify_audit_chain(&self) -> Result<bool, WorkdeckError> {
         Ok(self.bridge.verify_audit_chain()?)
+    }
+
+    /// Evaluate completed runs of the currently installed SOP versions.
+    pub fn sop_observations(&self) -> Result<Vec<sops::WorkflowObservation>, WorkdeckError> {
+        self.sops.observations()
     }
 
     /// Lists all registered executable Waybook SOP summaries.
@@ -4222,6 +4332,22 @@ mod tests {
         // 6. Mail-to-Task & Mail-to-Channel bridges
         let task = state.mail_to_task("user-bob", &bob_inbox[0].id)?;
         assert_eq!(task.title, "Final Q2 Release Plan");
+        assert_eq!(task.linked_entities[0].kind, EntityKind::Mail);
+        let mut old = state.export_snapshot()?;
+        let migrated = WorkdeckState::new(WorkdeckConfig::default())?;
+        let src = old
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == task.id)
+            .ok_or("test task")?;
+        src.linked_entities[0].kind = EntityKind::Message;
+        migrated.restore_snapshot(old)?;
+        let reloaded = migrated.list_tasks(None)?;
+        let recovered = reloaded
+            .iter()
+            .find(|t| t.id == task.id)
+            .ok_or("missing task")?;
+        assert_eq!(recovered.linked_entities, task.linked_entities);
         assert!(task
             .description
             .contains(&format!("workgraph://mail/{}", bob_inbox[0].id)));

@@ -1,0 +1,6 @@
+[
+  {"id":"magpie","candidate":"0.1.7408","host":"single_owner_loopback","endpoint":"http://127.0.0.1:3425/v1","input":"selected_brief","gate":"one_use_human_consent","fallback":"offline_replan","status":"fixture"},
+  {"id":"bifrost","candidate":"HTTP 2.9.2","host":"workspace_server","endpoint":"https://gateway.example.com/v1","input":"approved_project_only","gate":"team_budget_and_project_policy","fallback":"pause","status":"planned"},
+  {"id":"acp","candidate":"v1 / Rust SDK 5.10.0","host":"paired_workstation","endpoint":"stdio","input":"selected_sources","gate":"capability_and_tool_consent","fallback":"reconcile_before_reassigning","status":"planned"},
+  {"id":"erpnext","candidate":"15.129.4","host":"workspace_server","endpoint":"https://erp.example.com/api/resource","input":"authorized_inventory_view","gate":"read_only_then_authorized_draft","fallback":"stale_read_only","status":"planned"}
+]

@@ -1,0 +1,362 @@
+//! Principal-local commands. This registry has no MCP or Copilot projection.
+//! It shares the audit log, but does not broadcast private content or put an
+//! approval card into an organization-wide channel.
+use super::*;
+use async_trait::async_trait;
+use cordon_core::{
+    ActionDescriptor, ActionHandler, ActionRegistry, ConsentAuthority, ExecutionContext, RiskTier,
+};
+use cordon_tauri_bridge::{ConsentDecisionRequest, InvokeOutcome, TauriCordonBridge};
+use workdeck_core::personal::{Brief, Command, ExecutionMode, Language, Mutation};
+
+mod executors;
+use executors::Workers;
+
+#[derive(Debug, Clone)]
+pub(super) struct PersonalService {
+    bridge: Arc<TauriCordonBridge>,
+    workers: Workers,
+}
+
+const OBSERVATIONS: &str = "personal.rsi.workflows";
+const READ: &str = "personal.desk.read";
+const CATALOG: &str = "personal.magpie.models";
+const ESTIMATE: &str = "ops.batch.assess";
+const DELEGATE: &str = "personal.run.delegate";
+const ACTIONS: &[(&str, &str, RiskTier)] = &[
+    (
+        "personal.rsi.observe",
+        "Automatically compare bounded changes after future accepted drafts",
+        RiskTier::L2HumanConsent,
+    ),
+    (
+        "personal.rsi.pause",
+        "Stop offline suggestions for this project",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (READ, "Read your private desk", RiskTier::L0ReadOnly),
+    (
+        OBSERVATIONS,
+        "Review workflow outcomes without running tools",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        ESTIMATE,
+        "Estimate material shortages without committing spend",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        CATALOG,
+        "List models on the configured local gateway",
+        RiskTier::L0ReadOnly,
+    ),
+    (
+        "personal.layout.set",
+        "Change your opening view",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.project.create",
+        "Create a private project",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.delegation.plan",
+        "Stage a brief for review",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.delegation.edit",
+        "Revise your brief",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.run.start",
+        "Prepare a private draft offline",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.run.cancel",
+        "Cancel an unfinished assignment",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.review.return",
+        "Return a draft for revision",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.review.accept",
+        "Accept a specific private draft without publishing it",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.rsi.replay",
+        "Compare a project rule in an offline replay",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.rsi.dismiss",
+        "Dismiss an optional rule",
+        RiskTier::L1ReversibleDraft,
+    ),
+    (
+        "personal.rsi.enable",
+        "Apply this evaluated rule to future project drafts",
+        RiskTier::L2HumanConsent,
+    ),
+    (
+        "personal.rsi.rollback",
+        "Restore the chosen project rules as a new version",
+        RiskTier::L2HumanConsent,
+    ),
+    (
+        DELEGATE,
+        "Send selected material to the chosen executor for this attempt only",
+        RiskTier::L2HumanConsent,
+    ),
+];
+
+impl PersonalService {
+    pub fn new(
+        core: Arc<WorkdeckState>,
+        store: Option<Arc<AtomicJsonStore>>,
+        local: bool,
+    ) -> Result<Self, WorkdeckError> {
+        let authority = Arc::new(ConsentAuthority::generate());
+        let mut registry = ActionRegistry::new(authority.clone(), core.audit_log().clone());
+        let workers = Workers::new(local);
+        for &(name, label, tier) in ACTIONS {
+            let scope = if name == OBSERVATIONS {
+                "office:admin"
+            } else if tier == RiskTier::L0ReadOnly {
+                "office:read"
+            } else {
+                "office:write"
+            };
+            let descriptor = ActionDescriptor {
+                name: name.into(),
+                description: label.into(),
+                risk_tier: tier,
+                required_scopes: vec![scope.into()],
+                input_schema: json!({"type":"object"}),
+            };
+            registry.register(Arc::new(PrivateAction {
+                descriptor,
+                core: core.clone(),
+                store: store.clone(),
+                workers: workers.clone(),
+            }))?;
+        }
+        Ok(Self {
+            bridge: Arc::new(TauriCordonBridge::try_new(Arc::new(registry), authority)?),
+            workers,
+        })
+    }
+
+    pub fn stop_all(&self) {
+        self.workers.stop_all();
+    }
+}
+
+pub(super) fn save(
+    store: Option<&AtomicJsonStore>,
+    snap: &PersistedWorkspaceSnapshot,
+) -> Result<(), WorkdeckError> {
+    if let Some(db) = store {
+        db.save_snapshot(snap).map_err(storage_init_error)?;
+    }
+    Ok(())
+}
+
+struct PrivateAction {
+    descriptor: ActionDescriptor,
+    core: Arc<WorkdeckState>,
+    store: Option<Arc<AtomicJsonStore>>,
+    workers: Workers,
+}
+
+fn failure(e: WorkdeckError) -> String {
+    match e {
+        WorkdeckError::Conflict(message) => format!("conflict:{message}"),
+        WorkdeckError::NotFound(_) => "missing".into(),
+        WorkdeckError::Internal(_) => "storage".into(),
+        WorkdeckError::Forbidden(_) => "forbidden".into(),
+        WorkdeckError::InvalidInput(msg) => msg,
+        _ => "invalid parameters".into(),
+    }
+}
+
+#[async_trait]
+impl ActionHandler for PrivateAction {
+    fn descriptor(&self) -> ActionDescriptor {
+        self.descriptor.clone()
+    }
+    async fn execute(&self, ctx: &ExecutionContext, params: Value) -> Result<Value, String> {
+        if ctx.agent.is_some() {
+            return Err("forbidden".into());
+        }
+        let owner = &ctx.principal.id;
+        let action = self.descriptor.name.as_str();
+        if action == OBSERVATIONS {
+            return Ok(json!({"workflows":self.core.sop_observations().map_err(failure)?}));
+        }
+        if action == READ {
+            let desk = self.core.personal_desk(owner).map_err(failure)?;
+            let outcomes: BTreeMap<_, _> =
+                desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
+            return Ok(json!({"desk":desk,"outcomes":outcomes,
+              "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
+              "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
+              "connections":self.workers.options(&self.core,owner),
+              "demo":self.core.is_demo(),"persistent":self.store.is_some()}));
+        }
+        if action == ESTIMATE {
+            let input = serde_json::from_value(params).map_err(|_| "invalid batch")?;
+            return Ok(json!(self
+                .core
+                .ops_assess_batch(&input)
+                .map_err(failure)?));
+        }
+        if action == CATALOG {
+            return self.workers.models(&self.core, owner).await;
+        }
+        let m: Mutation = serde_json::from_value(params).map_err(|_| "invalid mutation")?;
+        if m.command.action() != action {
+            return Err("forbidden".into());
+        }
+        let cancel = match &m.command {
+            Command::Start { mode, .. } if *mode != ExecutionMode::Rules => {
+                self.workers.authorize(&self.core, owner, *mode)?;
+                None
+            }
+            Command::Cancel { task_id } => Some(*task_id),
+            _ => None,
+        };
+        let (receipt, replay) = self
+            .core
+            .submit_personal(owner, m, |snapshot| save(self.store.as_deref(), snapshot))
+            .map_err(failure)?;
+        if !replay {
+            if let Some(id) = cancel {
+                self.workers.stop(owner, id)
+            }
+            if action == DELEGATE {
+                self.workers.launch(
+                    self.core.clone(),
+                    self.store.clone(),
+                    owner.clone(),
+                    receipt.target,
+                )?;
+            }
+        }
+        Ok(json!({"target":receipt.target,"revision":receipt.revision,"replayed":replay}))
+    }
+}
+
+fn context(state: &ServerState, headers: &HeaderMap) -> Result<ExecutionContext, Response> {
+    let auth = require_auth(state, headers)?;
+    let mut ctx = auth.execution_context(None);
+    // Email can change, and is not the stable workspace owner key.
+    ctx.principal.id = auth.user.id;
+    Ok(ctx)
+}
+
+fn mapped(e: BridgeError) -> Response {
+    if let BridgeError::Cordon(CordonError::ExecutionFailed(s)) = &e {
+        if let Some(msg) = s.strip_prefix("conflict:") {
+            return api_error(StatusCode::CONFLICT, "conflict", msg);
+        }
+        match s.as_str() {
+            "missing" => {
+                return api_error(StatusCode::NOT_FOUND, "not_found", "private task not found")
+            }
+            "forbidden" => {
+                return api_error(
+                    StatusCode::FORBIDDEN,
+                    "personal_forbidden",
+                    "not available to this account",
+                )
+            }
+            "storage" => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "storage_error",
+                    "could not save changes",
+                )
+            }
+            _ => {}
+        }
+    }
+    map_workdeck_error(e.into())
+}
+
+fn private_json(value: Value) -> Response {
+    ([(header::CACHE_CONTROL, "private, no-store")], Json(value)).into_response()
+}
+
+async fn invoke(state: ServerState, headers: HeaderMap, action: &str, params: Value) -> Response {
+    let ctx = match context(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .personal
+        .bridge
+        .invoke(&ctx, action.to_owned(), params)
+        .await
+    {
+        Ok(InvokeOutcome::Completed { output, .. }) => private_json(output),
+        Ok(InvokeOutcome::ConsentRequired { prompt }) => {
+            let mut resp = private_json(json!({"consent":prompt}));
+            *resp.status_mut() = StatusCode::ACCEPTED;
+            resp
+        }
+        Err(e) => mapped(e),
+    }
+}
+
+pub(super) async fn desk(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    invoke(state, headers, READ, json!({})).await
+}
+pub(super) async fn batch(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(value): Json<Value>,
+) -> Response {
+    invoke(state, headers, ESTIMATE, value).await
+}
+pub(super) async fn discover(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(_): Json<Value>,
+) -> Response {
+    invoke(state, headers, CATALOG, json!({})).await
+}
+pub(super) async fn command(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(m): Json<Mutation>,
+) -> Response {
+    let action = m.command.action();
+    invoke(state, headers, action, json!(m)).await
+}
+pub(super) async fn confirm(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(decision): Json<ConsentDecisionRequest>,
+) -> Response {
+    let ctx = match context(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state.personal.bridge.resolve_consent(&ctx, decision).await {
+        Ok(Some(result)) => private_json(result.output),
+        Ok(None) => private_json(json!({"declined":true})),
+        Err(e) => mapped(e),
+    }
+}
+
+pub(super) async fn workflows(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    invoke(state, headers, OBSERVATIONS, json!({})).await
+}

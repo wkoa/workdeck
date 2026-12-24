@@ -425,6 +425,22 @@ impl DriveStore {
         Ok(file.clone())
     }
 
+    /// Update only the description. Reinstalling a whole workspace snapshot
+    /// here would incorrectly interrupt unrelated running jobs.
+    pub(crate) fn describe(
+        &mut self,
+        id: &str,
+        description: String,
+    ) -> Result<DriveFile, WorkdeckError> {
+        let entry = self
+            .files
+            .iter_mut()
+            .find(|f| f.id == id)
+            .ok_or_else(|| WorkdeckError::NotFound("drive file".into()))?;
+        entry.description = description;
+        Ok(entry.clone())
+    }
+
     /// Permanently deletes a [`DriveFile`] metadata record.
     pub fn delete_file(&mut self, file_id: &str) -> Result<DriveFile, WorkdeckError> {
         let pos = self

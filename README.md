@@ -6,6 +6,19 @@ Designed so **teams of any size — from a 5-person startup to a 500-person orga
 
 ---
 
+## Personal workspace pilot
+
+Open [Today](http://127.0.0.1:8787/#today) after starting a local demo.
+Try a source-linked release draft, return it for revision, compare a project
+rule against a holdout, and explicitly approve or roll it back. This branch
+pins a companion Trestle revision. Before it is published, use a sibling
+`Trestle` checkout and run
+`python3 scripts/cargo_sibling.py run --locked -p workdeck-server -- --demo`.
+
+Read the [developer and pilot guide](docs/AGENT-NATIVE-V2.md) before
+upgrading a data directory. Historical snapshots with no inventory section
+are reported as unverified. Persistent operations writes remain disabled.
+
 ## What Workdeck Includes Out of the Box
 
 | Suite Pillar | Capabilities Implemented |

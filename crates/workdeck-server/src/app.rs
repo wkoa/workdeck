@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod personal;
+
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
@@ -139,6 +141,7 @@ pub struct ServerState {
     pub meetings: Arc<MeetingSignalingHub>,
     /// External Model Context Protocol (MCP) JSON-RPC 2.0 server (`POST /api/mcp`).
     pub mcp: Arc<McpServer>,
+    personal: personal::PersonalService,
     /// Optional crash-safe atomic JSON snapshot store (`--data-dir`).
     pub snapshot_store: Option<Arc<AtomicJsonStore>>,
     /// Content-addressed attachment blob store (disk-backed or in-memory).
@@ -205,11 +208,38 @@ impl ServerState {
         };
 
         if let Some(ref store) = snapshot_store {
-            if let Some(snap) = store
+            if let Some(mut snap) = store
                 .load_snapshot::<PersistedWorkspaceSnapshot>()
                 .map_err(storage_init_error)?
             {
-                core.restore_snapshot(snap)?;
+                let legacy = snap.schema_version == 1;
+                if legacy {
+                    store
+                        .preserve_legacy_snapshot()
+                        .map_err(storage_init_error)?;
+                }
+                let inline = snap.llm_config.api_key.is_some();
+                if let Some(key) = snap.llm_config.api_key.as_deref() {
+                    snap.llm_binding = Some(
+                        store
+                            .create_model_binding(&snap.llm_config.base_url, key)
+                            .map_err(storage_init_error)?,
+                    );
+                } else if let Some(id) = snap.llm_binding {
+                    snap.llm_config.api_key = store
+                        .model_binding(id, &snap.llm_config.base_url)
+                        .map_err(storage_init_error)?;
+                    if snap.llm_config.api_key.is_none() {
+                        snap.llm_binding = None;
+                        snap.llm_config.enabled = false;
+                    }
+                }
+                core.install_snapshot(snap, |clean| {
+                    if inline || legacy {
+                        store.save_snapshot(clean).map_err(storage_init_error)?;
+                    }
+                    Ok(())
+                })?;
             }
         }
 
@@ -218,6 +248,11 @@ impl ServerState {
         }
 
         let mcp = Arc::new(build_mcp_server(Arc::clone(&core))?);
+        let personal = personal::PersonalService::new(
+            core.clone(),
+            snapshot_store.clone(),
+            config.bind_addr.ip().is_loopback() && !config.demo,
+        )?;
 
         Ok(Self {
             core,
@@ -225,6 +260,7 @@ impl ServerState {
             realtime: Arc::new(WorkspaceRealtimeHub::new()),
             meetings: Arc::new(MeetingSignalingHub::new()),
             mcp,
+            personal,
             snapshot_store,
             blobs,
             sessions,
@@ -249,10 +285,8 @@ impl ServerState {
     /// Atomically persists the complete workspace snapshot to disk when `data_dir` is configured.
     pub fn persist_snapshot(&self) -> Result<(), WorkdeckError> {
         if let Some(ref store) = self.snapshot_store {
-            let snap = self.core.export_snapshot()?;
-            store.save_snapshot(&snap).map_err(|err| {
-                WorkdeckError::Internal(format!("failed to persist workspace snapshot: {err}"))
-            })?;
+            self.core
+                .with_snapshot(|snap| store.save_snapshot(&snap).map_err(storage_init_error))?;
         }
         Ok(())
     }
@@ -291,6 +325,8 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/index.html", get(serve_index))
         .route("/styles.css", get(serve_styles))
         .route("/app.js", get(serve_app_js))
+        .route("/personal.js", get(serve_personal_js))
+        .route("/personal.css", get(serve_personal_css))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/icon.svg", get(serve_icon_svg))
         .route("/favicon.ico", get(serve_favicon))
@@ -483,6 +519,12 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/copilot/status", get(api_copilot_status))
         .route("/api/copilot/chat", post(api_copilot_chat))
         .route("/api/mcp", post(api_mcp_rpc))
+        .route("/api/personal", get(personal::desk))
+        .route("/api/personal/workflows", get(personal::workflows))
+        .route("/api/personal/commands", post(personal::command))
+        .route("/api/personal/confirm", post(personal::confirm))
+        .route("/api/personal/magpie", post(personal::discover))
+        .route("/api/personal/batch", post(personal::batch))
         // Conference Panel Operations, Provisioning Bundle, Cordon L0-L3, Waybook SOPs, Weir OTA
         .route("/api/panels", get(api_list_panels))
         .route(
@@ -755,6 +797,27 @@ async fn serve_app_js(State(state): State<ServerState>, headers: HeaderMap) -> R
         "app.js",
         "application/javascript; charset=utf-8",
         EMBEDDED_APP_JS,
+    )
+    .await
+}
+
+async fn serve_personal_js(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "personal.js",
+        "application/javascript; charset=utf-8",
+        include_bytes!(concat!(env!("OUT_DIR"), "/web/personal.js")),
+    )
+    .await
+}
+async fn serve_personal_css(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "personal.css",
+        "text/css; charset=utf-8",
+        include_bytes!(concat!(env!("OUT_DIR"), "/web/personal.css")),
     )
     .await
 }
@@ -1144,6 +1207,7 @@ async fn api_auth_status(State(state): State<ServerState>, headers: HeaderMap) -
         "demo": demo,
         "organization_name": organization_name,
         "authenticated": user.is_some(),
+        "personal": user.as_ref().is_some_and(|u|state.core.prefer_personal(&u.id).unwrap_or(false)),
         "user": user,
         "demo_users": demo_users,
         "oidc_enabled": oidc.enabled,
@@ -1160,6 +1224,9 @@ async fn api_auth_status(State(state): State<ServerState>, headers: HeaderMap) -
 
 #[derive(Debug, Deserialize)]
 struct AuthSetupRequest {
+    #[serde(default)]
+    personal: bool,
+    #[serde(default)]
     organization_name: String,
     email: String,
     display_name: String,
@@ -1192,19 +1259,21 @@ async fn api_auth_setup(
         Err(err) => return map_storage_error(err),
     };
 
-    let owner = match state.core.bootstrap_organization(
-        req.organization_name,
+    let owner = match state.core.bootstrap_with_preferences(
+        if req.personal && req.organization_name.trim().is_empty() {
+            req.display_name.clone()
+        } else {
+            req.organization_name
+        },
         req.email,
         req.display_name,
         password_hash,
+        req.personal,
+        |snap| personal::save(state.snapshot_store.as_deref(), snap),
     ) {
-        Ok(u) => u,
-        Err(err) => return map_workdeck_error(err),
+        Ok(owner) => owner,
+        Err(e) => return map_workdeck_error(e),
     };
-
-    if let Err(err) = state.persist_snapshot() {
-        return map_workdeck_error(err);
-    }
 
     let token = match state.issue_session(&owner.id) {
         Ok(t) => t,
@@ -2999,7 +3068,8 @@ async fn api_admin_restore(
         );
     }
 
-    let snapshot: PersistedWorkspaceSnapshot = match serde_json::from_str(&bundle.snapshot_json) {
+    let mut snapshot: PersistedWorkspaceSnapshot = match serde_json::from_str(&bundle.snapshot_json)
+    {
         Ok(s) => s,
         Err(err) => {
             return api_error(
@@ -3010,23 +3080,46 @@ async fn api_admin_restore(
         }
     };
 
-    if let Err(err) = state.core.restore_from_snapshot(snapshot) {
-        return map_workdeck_error(err);
+    // Portable restores never grant use of an old provider credential,
+    // even when imported on the original host. Explicit rebinding is required.
+    let needs_model_rebind =
+        snapshot.llm_binding.take().is_some() || snapshot.llm_config.api_key.is_some();
+    snapshot.llm_config.api_key = None;
+    if needs_model_rebind {
+        snapshot.llm_config.enabled = false;
     }
-
-    let stats = if let Some(ref store) = state.snapshot_store {
-        let exported = match state.core.export_snapshot() {
-            Ok(s) => s,
-            Err(err) => return map_workdeck_error(err),
-        };
-        match store.compact_snapshot(&exported) {
-            Ok(st) => st,
-            Err(err) => return map_storage_error(err),
+    // A legacy upload cannot replace known inventory in a running installation.
+    // Operators can inspect it in an isolated directory without losing live history.
+    if matches!(
+        snapshot.operations,
+        workdeck_core::OperationsSnapshot::Unverified
+    ) {
+        match state.core.ops_overview("USD") {
+            Ok(current) if current.ledger_entry_count > 0 || !current.stock_on_hand.is_empty() => {
+                return api_error(
+                    StatusCode::CONFLICT,
+                    "missing_operations",
+                    "this backup has no inventory history; restore it in a separate data directory",
+                )
+            }
+            Err(e) => return map_workdeck_error(e),
+            _ => (),
         }
-    } else {
-        empty_storage_stats()
-    };
+    }
+    let stats =
+        match state
+            .core
+            .install_snapshot(snapshot, |candidate| match &state.snapshot_store {
+                Some(store) => store
+                    .compact_snapshot(candidate)
+                    .map_err(storage_init_error),
+                None => Ok(empty_storage_stats()),
+            }) {
+            Ok(stats) => stats,
+            Err(e) => return map_workdeck_error(e),
+        };
 
+    state.personal.stop_all();
     state.realtime.broadcast_event(&json!({
         "type": "workspace_restored",
         "restored_by": auth.user.id,
@@ -3035,6 +3128,7 @@ async fn api_admin_restore(
 
     Json(json!({
         "restored": true,
+        "model_rebind_required": needs_model_rebind,
         "persistent": state.snapshot_store.is_some(),
         "stats": stats,
     }))
@@ -3051,18 +3145,17 @@ async fn api_admin_compact(State(state): State<ServerState>, headers: HeaderMap)
     }
 
     if let Some(ref store) = state.snapshot_store {
-        let snap = match state.core.export_snapshot() {
-            Ok(s) => s,
-            Err(err) => return map_workdeck_error(err),
-        };
-        match store.compact_snapshot(&snap) {
+        match state
+            .core
+            .with_snapshot(|snap| store.compact_snapshot(&snap).map_err(storage_init_error))
+        {
             Ok(stats) => Json(json!({
                 "persistent": true,
                 "compacted": true,
                 "stats": stats,
             }))
             .into_response(),
-            Err(err) => map_storage_error(err),
+            Err(err) => map_workdeck_error(err),
         }
     } else {
         Json(json!({
@@ -3163,40 +3256,68 @@ async fn api_admin_put_llm(
         Err(err) => return map_workdeck_error(err),
     };
 
+    let base_url = req.base_url.unwrap_or_else(|| existing.base_url.clone());
+    let replacement = req
+        .api_key
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let api_key = if req.clear_api_key {
         None
-    } else if let Some(raw_key) = req.api_key {
-        let trimmed = raw_key.trim();
-        if trimmed.is_empty() {
-            existing.api_key
-        } else {
-            Some(trimmed.to_string())
-        }
-    } else {
+    } else if replacement.is_some() {
+        replacement
+    } else if existing.base_url == base_url {
         existing.api_key
+    } else if existing.api_key.is_some() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "model_rebind_required",
+            "changing model endpoint requires a new credential or explicit clear",
+        );
+    } else {
+        None
     };
 
     let updated = LlmProviderConfig {
         enabled: req.enabled.unwrap_or(existing.enabled),
         provider_name: req.provider_name.unwrap_or(existing.provider_name),
-        base_url: req.base_url.unwrap_or(existing.base_url),
+        base_url,
         model: req.model.unwrap_or(existing.model),
         api_key,
         temperature: req.temperature.unwrap_or(existing.temperature),
         max_tokens: req.max_tokens.unwrap_or(existing.max_tokens),
     };
 
-    match state.core.set_llm_config(updated) {
-        Ok(view) => {
-            if let Err(err) = state.persist_snapshot() {
-                return map_workdeck_error(err);
+    if let Err(err) = workdeck_core::validate_llm_config(&updated) {
+        return map_workdeck_error(err);
+    }
+    let binding = match (&updated.api_key, &state.snapshot_store) {
+        (Some(secret), Some(store)) => {
+            match store.create_model_binding(&updated.base_url, secret) {
+                Ok(id) => Some(id),
+                Err(e) => return map_storage_error(e),
+            }
+        }
+        (Some(_), None) => Some(Uuid::new_v4()),
+        (None, _) => None,
+    };
+    match state.core.bind_llm(updated, binding, |candidate| {
+        personal::save(state.snapshot_store.as_deref(), candidate)
+    }) {
+        Ok((view, previous)) => {
+            if let (Some(id), Some(store)) = (previous, &state.snapshot_store) {
+                let _ = store.retire_model_binding(id);
             }
             let mut resp = Json(view).into_response();
             resp.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp
         }
-        Err(err) => map_workdeck_error(err),
+        Err(err) => {
+            if let (Some(id), Some(store)) = (binding, &state.snapshot_store) {
+                let _ = store.retire_model_binding(id);
+            }
+            map_workdeck_error(err)
+        }
     }
 }
 
@@ -3232,6 +3353,11 @@ async fn api_admin_test_llm(State(state): State<ServerState>, headers: HeaderMap
             "latency_ms": latency_ms,
         }))
         .into_response(),
+        Ok(LlmChatOutcome::Replan) => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "multiple_tools",
+            "request a single tool at a time",
+        ),
         Ok(LlmChatOutcome::ToolCall { name, .. }) => Json(json!({
             "ok": true,
             "provider_name": cfg.provider_name,
@@ -4773,17 +4899,10 @@ async fn api_update_drive_file(
     if let Some(new_desc) = req.description {
         let trimmed_desc = new_desc.trim().to_string();
         if trimmed_desc != updated.description {
-            let mut snap = match state.core.export_snapshot() {
-                Ok(s) => s,
-                Err(err) => return map_workdeck_error(err),
+            updated = match state.core.describe_drive_file(&id, trimmed_desc) {
+                Ok(v) => v,
+                Err(e) => return map_workdeck_error(e),
             };
-            if let Some(file_entry) = snap.drive_files.iter_mut().find(|f| f.id == id) {
-                file_entry.description = trimmed_desc;
-                updated = file_entry.clone();
-            }
-            if let Err(err) = state.core.restore_snapshot(snap) {
-                return map_workdeck_error(err);
-            }
         }
     }
 
@@ -6499,6 +6618,13 @@ async fn api_copilot_chat(
                 },
                 "llm",
             ),
+            Ok(LlmChatOutcome::Replan) => {
+                return api_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "multiple_tools",
+                    "Multiple proposed tools. Nothing executed. Replan one step at a time.",
+                )
+            }
             Ok(LlmChatOutcome::ToolCall { name, arguments }) => {
                 match state
                     .core

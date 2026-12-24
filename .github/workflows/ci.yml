@@ -35,6 +35,7 @@ jobs:
       - name: Validate Web & Desktop launcher JS syntax
         run: |
           node --check web/app.js
+          node --check web/personal.js
           node --check desktop-tauri/launcher/app.js
 
   rust:

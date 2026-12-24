@@ -6,6 +6,17 @@ No external PostgreSQL, Redis, RabbitMQ, or proprietary media server is required
 
 ---
 
+## Agent-native pilot branch
+
+See [the local guide](AGENT-NATIVE-V2.md) for pinned development builds,
+the personal workspace, consent, versioned feedback, and migration checks.
+Exercise restores on a copy before changing an existing deployment. New
+snapshots include the operations archive and private task records. Old
+snapshots cannot recover stock history that was never persisted. Portable
+workspace exports exclude the locally bound model credential. They may
+still contain sensitive data and do not include file blobs, host-side
+bindings or the full workflow trace directory.
+
 ## Option 1: Instant Single-Binary Trial (`--demo`, 30 Seconds)
 
 Try every feature locally with pre-seeded channels, collaborative docs, Kanban tasks, multi-stage OA approvals, calendar room bookings, AI Copilot, Waybook SOPs, and an in-process simulated Android conference panel (`panel-room-301`):

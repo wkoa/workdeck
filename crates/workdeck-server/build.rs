@@ -11,6 +11,8 @@ const WEB_FILES: &[(&str, &str)] = &[
         "index.html",
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Workdeck</title></head><body><main><h1>Workdeck Server</h1><p>Start with <code>--web-dir ./web</code> or use a full Workdeck release binary.</p></main><script nonce=\"{{CSP_NONCE}}\"></script></body></html>\n",
     ),
+    ("personal.js", "export function createPersonalDesk() {return {open(){},reset(){},pause(){},translate(){}}}"),
+    ("personal.css", "/* Optional personal layout */"),
     ("styles.css", "body{font-family:system-ui,sans-serif;margin:2rem}\n"),
     ("app.js", "// Workdeck minimal fallback console.\n"),
     (

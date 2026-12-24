@@ -9,6 +9,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/personal.css">
   <script type="module" nonce="{{CSP_NONCE}}" src="/app.js"></script>
 </head>
 <body>
@@ -34,6 +35,13 @@
       </div>
 
       <nav class="rail-nav" aria-label="Workspace modules">
+        <button type="button" class="nav-item" data-view="today" aria-current="false">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10 12 3l9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/><path d="m8 13 3 3 5-6"/>
+          </svg>
+          <span class="nav-label" data-i18n="nav.today">Today</span>
+          <span class="nav-badge" id="nav-badge-today" hidden>0</span>
+        </button>
         <button type="button" class="nav-item" data-view="messenger" aria-current="false">
           <span class="nav-icon" aria-hidden="true">&#128172;</span>
           <span class="nav-label" data-i18n="nav.messenger">Messenger</span>
@@ -205,6 +213,18 @@
 
       <!-- MAIN WORKSPACE STAGE -->
       <main id="main-content" class="workspace-main">
+        <section class="workspace-view" id="view-today" aria-labelledby="today-heading" hidden>
+          <div class="pd-title">
+            <div>
+              <h1 id="today-heading" data-i18n="nav.today">Today</h1>
+              <p id="pd-context"></p>
+            </div>
+            <div id="pd-actions" class="pd-row"></div>
+          </div>
+          <p id="pd-status" role="status" aria-live="polite"></p>
+          <div id="pd-content"></div>
+          <dialog id="pd-dialog" aria-labelledby="pd-dialog-title"></dialog>
+        </section>
         <!-- ===============================================================
              VIEW 1: MESSENGER (Channels, DMs, Threads, Reactions, Files)
              =============================================================== -->
@@ -2192,10 +2212,14 @@
       </form>
 
       <!-- INITIAL ORGANIZATION SETUP WIZARD -->
-      <form id="auth-setup-form" class="stack-sm" hidden>
-        <div class="field">
+      <form id="auth-setup-form" method="post" action="/api/auth/setup" class="stack-sm" aria-label="Workspace setup" hidden>
+        <div class="pd-row">
+          <input type="checkbox" name="personal" id="auth-personal" checked>
+          <label for="auth-personal" data-i18n="auth.personal">Personal workspace</label>
+        </div>
+        <div class="field" id="auth-organization-field" hidden>
           <label for="auth-setup-org" data-i18n="auth.orgName">Organization Name</label>
-          <input id="auth-setup-org" name="organization_name" type="text" required autocomplete="organization" placeholder="Acme Robotics">
+          <input id="auth-setup-org" name="organization_name" type="text" autocomplete="organization" placeholder="Acme Robotics">
         </div>
         <div class="form-row-2">
           <div class="field">

@@ -22,10 +22,10 @@ use crate::webhooks::{IncomingWebhook, OutgoingWebhook, WebhookDeliveryRecord};
 use crate::workspace::{DocComment, DocRevisionRecord, DocSpace};
 
 /// Current serialization format version for [`PersistedWorkspaceSnapshot`].
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 
 fn default_schema_version() -> u32 {
-    SNAPSHOT_SCHEMA_VERSION
+    1 // Before v2, snapshots could omit the version and operations entirely.
 }
 
 fn default_org_name() -> String {
@@ -41,6 +41,12 @@ pub struct PersistedWorkspaceSnapshot {
     /// Snapshot schema format version (currently [`SNAPSHOT_SCHEMA_VERSION`]).
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    /// Legacy exports carry no evidence of stock or journal history.
+    #[serde(default)]
+    pub operations: crate::ops::OperationsSnapshot,
+    /// Private project data is excluded from shared task and document indexes.
+    #[serde(default)]
+    pub personal: crate::personal::PersonalState,
     /// Human-readable organization display name.
     #[serde(default = "default_org_name")]
     pub organization_name: String,
@@ -101,6 +107,9 @@ pub struct PersistedWorkspaceSnapshot {
     /// Pluggable OpenAI-compatible LLM provider configuration.
     #[serde(default)]
     pub llm_config: LlmProviderConfig,
+    /// Opaque reference resolved only during local startup, never on backup import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_binding: Option<uuid::Uuid>,
     /// Enterprise OpenID Connect (OIDC) SSO configuration.
     #[serde(default)]
     pub oidc_config: OidcProviderConfig,
@@ -125,6 +134,8 @@ impl Default for PersistedWorkspaceSnapshot {
     fn default() -> Self {
         Self {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
+            operations: Default::default(),
+            personal: Default::default(),
             organization_name: default_org_name(),
             initialized: false,
             departments: Vec::new(),
@@ -145,6 +156,7 @@ impl Default for PersistedWorkspaceSnapshot {
             outgoing_webhooks: Vec::new(),
             webhook_deliveries: Vec::new(),
             llm_config: LlmProviderConfig::default(),
+            llm_binding: None,
             oidc_config: OidcProviderConfig::default(),
             mail_messages: Vec::new(),
             drive_folders: Vec::new(),

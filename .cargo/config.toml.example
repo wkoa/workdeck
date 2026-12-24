@@ -1,17 +1,25 @@
 # Optional local co-development override when developing `workdeck` alongside a sibling
-# `../trestle` checkout. Copy to `.cargo/config.toml` (git-ignored if desired) to test
+# `../Trestle` checkout. Copy to `.cargo/config.toml` (git-ignored if desired) to test
 # uncommitted Trestle changes locally without modifying `Cargo.toml`.
 
 [patch."https://github.com/wkoa/trestle.git"]
-cordon-core = { path = "../trestle/projects/cordon/cordon-core" }
-cordon-tauri-bridge = { path = "../trestle/projects/cordon/cordon-tauri-bridge" }
-waybook-spec = { path = "../trestle/projects/waybook/waybook-spec" }
-waybook-runtime = { path = "../trestle/projects/waybook/waybook-runtime" }
-waybook-store = { path = "../trestle/projects/waybook/waybook-store" }
-waybook-cordon = { path = "../trestle/projects/waybook/waybook-cordon" }
-weir-manifest = { path = "../trestle/projects/weir/weir-manifest" }
-weir-policy = { path = "../trestle/projects/weir/weir-policy" }
-telepane-proto = { path = "../trestle/projects/telepane/telepane-proto" }
-telepane-input = { path = "../trestle/projects/telepane/telepane-input" }
-telepane-session = { path = "../trestle/projects/telepane/telepane-session" }
-workgraph-schema = { path = "../trestle/projects/workgraph/workgraph-schema" }
+agent-runtime-core = { path = "../Trestle/projects/agent-runtime/agent-core" }
+agent-runtime-cli = { path = "../Trestle/projects/agent-runtime/agent-cli" }
+cordon-mcp = { path = "../Trestle/projects/cordon/cordon-mcp" }
+waybook-eval = { path = "../Trestle/projects/waybook/waybook-eval" }
+ferry-lan = { path = "../Trestle/projects/ferry/ferry-lan" }
+ferry-proto = { path = "../Trestle/projects/ferry/ferry-proto" }
+tallier-core = { path = "../Trestle/projects/tallier/tallier-core" }
+tallier-bom = { path = "../Trestle/projects/tallier/tallier-bom" }
+cordon-core = { path = "../Trestle/projects/cordon/cordon-core" }
+cordon-tauri-bridge = { path = "../Trestle/projects/cordon/cordon-tauri-bridge" }
+waybook-spec = { path = "../Trestle/projects/waybook/waybook-spec" }
+waybook-runtime = { path = "../Trestle/projects/waybook/waybook-runtime" }
+waybook-store = { path = "../Trestle/projects/waybook/waybook-store" }
+waybook-cordon = { path = "../Trestle/projects/waybook/waybook-cordon" }
+weir-manifest = { path = "../Trestle/projects/weir/weir-manifest" }
+weir-policy = { path = "../Trestle/projects/weir/weir-policy" }
+telepane-proto = { path = "../Trestle/projects/telepane/telepane-proto" }
+telepane-input = { path = "../Trestle/projects/telepane/telepane-input" }
+telepane-session = { path = "../Trestle/projects/telepane/telepane-session" }
+workgraph-schema = { path = "../Trestle/projects/workgraph/workgraph-schema" }

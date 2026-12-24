@@ -1,0 +1,1686 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// The server owns workflow state. Never cache a user's materials in browser storage.
+const id = (name) => document.getElementById(name);
+
+function el(tag, className, ...content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  for (const child of content) {
+    if (child != null) node.append(child);
+  }
+  return node;
+}
+const box = (name, ...children) => el('div', name, ...children);
+const row = (...children) => box('pd-row', ...children);
+const info = (text) => el('p', 'pd-info', text);
+const heading = (text) => el('h2', '', text);
+const tag = (text, tone = '') => el('span', 'pd-tag ' + tone, text);
+const card = (...children) => el('section', 'pd-card', ...children);
+const last = (list) => list[list.length - 1];
+const split = (...children) => box('pd-row pd-split', ...children);
+const label = (name, text) => {
+  const n = el('label', '', text);
+  n.htmlFor = name;
+  return n;
+};
+
+function input(name, value, max, multiline = false) {
+  const field = el(multiline ? 'textarea' : 'input');
+  field.id = field.name = name;
+  field.value = value || '';
+  field.required = true;
+  field.maxLength = max;
+  field.addEventListener('input', () => field.setCustomValidity(''));
+  return field;
+}
+
+function choice(name, items, value) {
+  const field = el('select');
+  field.name = field.id = name;
+  for (const [key, text] of items) field.add(new Option(text, key));
+  if (value) field.value = value;
+  return field;
+}
+
+function field(title, control, hint) {
+  const group = box('pd-field', label(control.id, title), control);
+  if (hint) {
+    const help = info(hint);
+    help.id = control.id + '-hint';
+    control.setAttribute('aria-describedby', help.id);
+    group.append(help);
+  }
+  return group;
+}
+
+function checkbox(name, description, checked = false) {
+  const control = el('input');
+  control.name = control.id = name;
+  control.type = 'checkbox';
+  control.checked = checked;
+  return [box('pd-check', control, label(name, description)), control];
+}
+
+function details(title, ...items) {
+  return el('details', 'pd-details', el('summary', '', title), ...items);
+}
+
+function download(text, name) {
+  const link = el('a');
+  link.download = name + '.md';
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+  link.href = url;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function key() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+export function createPersonalDesk({ api, language, actor, isActive, notify }) {
+  const root = id('pd-content');
+  const actions = id('pd-actions');
+  const context = id('pd-context');
+  const status = id('pd-status');
+  const dialog = id('pd-dialog');
+  const tr = (zh, en) => (language() === 'zh' ? zh : en);
+  const ruleLabel = (rule) =>
+    ({
+      inline_evidence: tr('在变更旁列出验证依据', 'Show verification evidence inline'),
+      risks_first: tr('优先展示待核实项', 'Show open issues first'),
+      followup_checklist: tr('为待核实项生成检查清单', 'Add follow-up checklists'),
+    })[rule];
+  const groupName = (group) =>
+    ({
+      fix: tr('修复', 'Fixes'),
+      feature: tr('新增', 'Features'),
+      pending: tr('待核实', 'Unverified'),
+    })[group];
+  const modeName = (mode) =>
+    ({
+      rules: tr('本地规则', 'Offline rules'),
+      magpie: 'Magpie',
+      cli: 'Codex CLI',
+    })[mode];
+  const verification = (s) =>
+    ({
+      passed: tr('已通过', 'Passed'),
+      failed: tr('未通过', 'Failed'),
+      missing: tr('缺证据', 'Missing evidence'),
+      conflict: tr('记录冲突', 'Conflicting records'),
+    })[s];
+  let view, selectedProject, selectedTask, timer, pendingConfirm;
+  let generation = 0,
+    loadSeq = 0,
+    busy = false;
+  const project = () => view?.desk.projects.find((p) => p.id === selectedProject);
+  const activeTask = () => project()?.tasks.find((t) => t.id === selectedTask);
+
+  function message(e) {
+    if (e.status === 409)
+      return tr('内容或版本已变化，请刷新并重新核对。', 'The version changed. Refresh and review again.');
+    if (e.status === 403)
+      return tr('当前身份或环境没有这项权限。', 'Unavailable for this account or environment.');
+    if (e.status === 410) return tr('确认已过期，请重新预览。', 'Confirmation expired. Review again.');
+    if (e.message === 'magpie_unavailable')
+      return tr('无法连接本机 Magpie。请检查应用和端口。', 'Check the local Magpie app and port.');
+    if (e.status >= 500)
+      return tr(
+        '保存失败。请刷新核对，未确认前不要重复执行。',
+        'Save failed. Refresh and check the result before retrying.',
+      );
+    return e.message || tr('操作未完成。', 'Action incomplete.');
+  }
+
+  async function guard(control, run) {
+    if (busy || !isActive()) return;
+    const token = generation;
+    busy = true;
+    control.disabled = true;
+    status.textContent = '';
+    const issue = id('pd-form-error');
+    if (issue) issue.textContent = '';
+    try {
+      await run();
+    } catch (e) {
+      if (token !== generation) return;
+      if (e.status === 409) {
+        dialog.close();
+        await load().catch(() => {});
+      }
+      const outlet = (dialog.open && id('pd-form-error')) || status;
+      outlet.textContent = message(e);
+      outlet.className = 'pd-error';
+    } finally {
+      if (token === generation) busy = false;
+      control.disabled = false;
+    }
+  }
+
+  function button(text, run, kind = 'secondary') {
+    const b = el('button', 'btn btn-' + kind, text);
+    b.type = 'button';
+    b.addEventListener('click', () => guard(b, run));
+    return b;
+  }
+  function form(title, submit, apply) {
+    const node = el('form', 'pd-stack');
+    node.method = 'post';
+    node.action = '/api/personal/commands';
+    node.setAttribute('aria-label', title);
+    const save = el('button', 'btn btn-primary', submit);
+    save.type = 'submit';
+    node.addEventListener('submit', (event) => {
+      event.preventDefault();
+      guard(save, () => apply(new FormData(node)));
+    });
+    return [node, save];
+  }
+  function modal(title, ...body) {
+    const h = heading(title);
+    h.id = 'pd-dialog-title';
+    const close = el('button', 'btn btn-secondary btn-sm', tr('关闭', 'Close'));
+    close.type = 'button';
+    close.addEventListener('click', () => {
+      if (!busy) dialog.close();
+    });
+    const error = el('p', 'pd-error');
+    error.id = 'pd-form-error';
+    error.setAttribute('role', 'alert');
+    dialog.replaceChildren(box('pd-stack pd-modal', split(h, close), error, ...body));
+    if (!dialog.open) dialog.showModal();
+  }
+  dialog.addEventListener('cancel', (event) => {
+    if (busy) event.preventDefault();
+  });
+  dialog.addEventListener('close', () => {
+    const requestId = pendingConfirm;
+    pendingConfirm = null;
+    if (requestId)
+      api('/api/personal/confirm', { method: 'POST', body: { requestId, approved: false } }).catch(() => {});
+    if (!dialog.open) dialog.replaceChildren();
+  });
+
+  function reset() {
+    generation++;
+    loadSeq++;
+    busy = false;
+    pendingConfirm = null;
+    pause();
+    view = selectedProject = selectedTask = null;
+    root.replaceChildren();
+    actions.replaceChildren();
+    context.textContent = status.textContent = '';
+    id('nav-badge-today').hidden = true;
+    document.body.classList.remove('pd-personal');
+    if (dialog.open) dialog.close();
+  }
+  function pause() {
+    clearTimeout(timer);
+    if (dialog.open) dialog.close();
+  }
+  async function load() {
+    if (!isActive()) return;
+    const seq = ++loadSeq,
+      who = actor();
+    const value = await api('/api/personal');
+    if (!isActive() || who !== actor() || seq !== loadSeq) return;
+    view = value;
+    if (!project()) {
+      const projectId = new URLSearchParams(location.search).get('project');
+      selectedProject =
+        view.desk.projects.find((p) => p.id === projectId)?.id || last(view.desk.projects)?.id;
+      const taskId = new URLSearchParams(location.search).get('task');
+      selectedTask = project()?.tasks.find((t) => t.id === taskId)?.id;
+    }
+    if (!activeTask()) {
+      const ordered = [...(project()?.tasks || [])].reverse();
+      selectedTask = (
+        ordered.find((t) => t.status === 'in_review') ||
+        ordered.find((t) => !t.cancelled && t.status !== 'done') ||
+        ordered[0]
+      )?.id;
+    }
+    render();
+    clearTimeout(timer);
+    if (view.desk.projects.some((p) => p.tasks.some((t) => t.status === 'in_progress'))) {
+      timer = setTimeout(() => {
+        if (!busy && !dialog.open) open();
+        else timer = setTimeout(open, 1800);
+      }, 1800);
+    }
+  }
+  async function open() {
+    if (!view) {
+      status.className = 'pd-info';
+      status.textContent = tr('正在读取项目…', 'Loading projects…');
+    }
+    try {
+      await load();
+      if (!busy) status.textContent = '';
+    } catch (e) {
+      status.textContent = message(e);
+      status.className = 'pd-error';
+    }
+  }
+
+  async function submit(command) {
+    const epoch = generation;
+    const result = await api('/api/personal/commands', {
+      method: 'POST',
+      body: { request_id: key(), expected_revision: view.desk.revision, command },
+    });
+    if (epoch !== generation) throw new Error('Session changed');
+    return result;
+  }
+  async function commit(command, feedback) {
+    const result = await submit(command);
+    if (result.consent) throw new Error(tr('需人工确认。', 'Human confirmation required.'));
+    dialog.close();
+    if (command.kind === 'project') {
+      selectedProject = result.target;
+      selectedTask = null;
+    }
+    if (command.kind === 'plan') selectedTask = result.target;
+    await load();
+    if (feedback) {
+      status.className = 'pd-info';
+      status.textContent = feedback;
+    }
+  }
+  async function approve(command, title, description, action) {
+    const result = await submit(command);
+    if (!result.consent) throw new Error(tr('未收到有效确认请求。', 'Missing consent challenge.'));
+    const prompt = result.consent;
+    pendingConfirm = prompt.requestId;
+    const approveButton = button(
+      action,
+      async () => {
+        pendingConfirm = null;
+        await api('/api/personal/confirm', {
+          method: 'POST',
+          body: { requestId: prompt.requestId, approved: true },
+        });
+        dialog.close();
+        await load();
+      },
+      'primary',
+    );
+    modal(
+      title,
+      el('p', '', description),
+      info(
+        tr('本次授权有效至 ', 'Single-use permission expires at ') +
+          new Date(prompt.expiresAt).toLocaleTimeString(),
+      ),
+      row(
+        approveButton,
+        button(tr('暂不授权', 'Decline'), () => dialog.close()),
+      ),
+    );
+  }
+
+  function newProject() {
+    const name = input('pd-name', '', 90);
+    const [f, save] = form(tr('项目', 'Project'), tr('创建项目', 'Create project'), () =>
+      commit({ kind: 'project', name: name.value.trim() }),
+    );
+    f.append(field(tr('项目名称（必填）', 'Project name (required)'), name), row(save));
+    modal(tr('创建私有项目', 'New private project'), f);
+  }
+
+  function composer(task, sample = false) {
+    const p = project();
+    const initial =
+      task?.brief ||
+      (sample
+        ? view.sample[language()]
+        : {
+            ...view.sample[language()],
+            title: '',
+            goal: '',
+            changes: [],
+          });
+    const name = input('pd-project-name', tr('我的项目', 'My project'), 90);
+    const title = input('pd-artifact', initial.title, 140);
+    const goal = input('pd-goal', initial.goal, 500, true);
+    const constraints = input('pd-bounds', initial.constraints, 500);
+    const acceptance = input('pd-criteria', initial.acceptance, 500);
+    const list = box('pd-stack pd-inputs');
+    const section = el(
+      'fieldset',
+      'pd-stack pd-source-set',
+      el('legend', '', tr('变更与来源', 'Changes and evidence')),
+    );
+    let seq = 0;
+    const addEntry = (item = {}) => {
+      if (list.childElementCount >= 50)
+        throw new Error(tr('一次最多处理 50 条。', 'Up to 50 sources per brief.'));
+      const prefix = 'pd-src-' + ++seq;
+      const titleField = input(prefix + '-text', item.text, 500, true);
+      const ref = input(prefix + '-evidence', item.evidence, 500);
+      ref.required = false;
+      const code = input(prefix + '-id', item.id || 'C' + String(seq).padStart(2, '0'), 32);
+      code.pattern = '[A-Za-z0-9_\\-]+';
+      const group = choice(
+        prefix + '-group',
+        ['fix', 'feature'].map((c) => [c, groupName(c)]),
+        item.group || 'feature',
+      );
+      const state = choice(
+        prefix + '-state',
+        ['missing', 'passed', 'failed', 'conflict'].map((s) => [s, verification(s)]),
+        item.verification,
+      );
+      const itemRow = box('pd-source-item');
+      const remove = button(tr('移除', 'Remove'), () => itemRow.remove());
+      itemRow.append(
+        box(
+          'pd-source-cols',
+          field(tr('编号', 'ID'), code),
+          field(tr('类别', 'Type'), group),
+          field(tr('验证', 'Verification'), state),
+          remove,
+        ),
+        field(tr('变更内容', 'Change'), titleField),
+        field(tr('验证依据（可选）', 'Evidence (optional)'), ref),
+      );
+      itemRow.read = () => ({
+        id: code.value.trim(),
+        group: group.value,
+        text: titleField.value.trim(),
+        verification: state.value,
+        evidence: ref.value.trim(),
+      });
+      list.append(itemRow);
+    };
+    initial.changes.forEach(addEntry);
+    const paste = input('pd-bulk', '', 12000, true);
+    paste.required = false;
+    const bulk = box(
+      'pd-stack',
+      field(
+        tr('每行一条，未填写依据时归入待核实', 'One per line. Items without evidence stay unverified.'),
+        paste,
+      ),
+      row(
+        button(tr('加入材料', 'Add lines'), () => {
+          const changes = paste.value
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (changes.length + list.childElementCount > 50 || changes.some((s) => s.length > 500))
+            throw new Error(tr('最多 50 行，每行 500 字。', 'Limit 50 lines, 500 characters each.'));
+          changes.forEach((text) => addEntry({ text }));
+          paste.value = '';
+        }),
+        button(tr('添加单条', 'Add one'), () => addEntry()),
+      ),
+    );
+    section.append(bulk, list);
+    const [f, save] = form(
+      tr('委派单', 'Task brief'),
+      tr('保存并核对计划', 'Save and check plan'),
+      async () => {
+        const changes = [...list.children].map((node) => node.read());
+        if (paste.value.trim())
+          throw new Error(tr('请先点“加入材料”，以免漏掉输入。', 'Add the pasted lines first.'));
+        if (!changes.length) throw new Error(tr('至少加入一条变更。', 'Add at least one change.'));
+        if (new Set(changes.map((c) => c.id.toLowerCase())).size !== changes.length)
+          throw new Error(tr('请使用不同的来源编号。', 'Use a unique ID for each source.'));
+        let projectId = p?.id || project()?.id;
+        if (!projectId) {
+          const created = await submit({ kind: 'project', name: name.value.trim() });
+          projectId = selectedProject = created.target;
+          await load();
+        }
+        const brief = {
+          language: initial.language,
+          title: title.value.trim(),
+          goal: goal.value.trim(),
+          acceptance: acceptance.value.trim(),
+          constraints: constraints.value.trim(),
+          changes,
+        };
+        await commit(
+          task ? { kind: 'edit', task_id: task.id, brief } : { kind: 'plan', project_id: projectId, brief },
+        );
+      },
+    );
+    if (!p) f.append(field(tr('新项目名称', 'New project'), name));
+    f.append(
+      field(tr('交付物名称', 'Deliverable title'), title),
+      field(tr('目标', 'Goal'), goal),
+      section,
+      field(tr('限制条件', 'Constraints'), constraints),
+      field(tr('验收标准', 'Acceptance criteria'), acceptance),
+      info(
+        tr(
+          '以上字段除依据外均需填写。只生成私有草稿，由本人验收。',
+          'Required except evidence. You review a private draft.',
+        ),
+      ),
+      row(save),
+    );
+    modal(task ? tr('修改委派单', 'Edit brief') : tr('新委派', 'New assignment'), f);
+  }
+
+  async function example() {
+    if (!project()) {
+      selectedProject = (await submit({ kind: 'project', name: tr('桌面应用', 'Desktop app') })).target;
+      await load();
+    }
+    const brief = view.sample[language()];
+    await commit({ kind: 'plan', project_id: selectedProject, brief });
+  }
+
+  function sendBack(task, run) {
+    const reason = input('pd-reason', '', 500, true);
+    const available = ['inline_evidence', 'risks_first', 'followup_checklist'].filter(
+      (rule) => !run.rules.includes(rule),
+    );
+    const options = el(
+      'fieldset',
+      'pd-options',
+      el('legend', '', tr('下一稿怎样改？', 'How should the next draft change?')),
+    );
+    for (const value of [...available, '']) {
+      const radio = el('input');
+      radio.type = 'radio';
+      radio.id = 'pd-change-' + value;
+      radio.name = 'change';
+      radio.value = value;
+      radio.checked = !value;
+      options.append(
+        box(
+          'pd-check',
+          radio,
+          label(radio.id, ruleLabel(value) || tr('我会手动修改材料', 'I will edit the inputs')),
+        ),
+      );
+    }
+    const [remember, check] = checkbox(
+      'pd-replay',
+      tr('验收后用这次修改做对照试验', 'Run a comparison after I accept the next draft'),
+    );
+    check.disabled = true;
+    options.addEventListener('change', (e) => {
+      check.disabled = !e.target.value;
+      if (check.disabled) check.checked = false;
+    });
+    const [f, save] = form(
+      tr('退回修改', 'Return for changes'),
+      tr('退回修改', 'Return for changes'),
+      async (data) => {
+        await commit(
+          {
+            kind: 'return',
+            run_id: run.id,
+            artifact_id: run.artifact_id,
+            feedback: {
+              reason: reason.value.trim(),
+              change: data.get('change') || null,
+              replay_after_acceptance: check.checked,
+            },
+          },
+          tr(
+            '已保留上一稿，可以修改材料或重新生成。',
+            'Previous draft preserved. Edit the brief or run again.',
+          ),
+        );
+      },
+    );
+    f.append(
+      field(tr('退回原因（必填）', 'Reason (required)'), reason),
+      options,
+      remember,
+      info(
+        tr(
+          '默认只改本次。即使回放通过，也需要你再次确认才会用于后续委派。',
+          'One-off by default. Successful replays still need your approval before future use.',
+        ),
+      ),
+      row(save),
+    );
+    modal(task.brief.title, f);
+  }
+
+  function approveDraft(run) {
+    const pending = run.draft.entries.filter((e) => e.group === 'pending').length;
+    const [group, checked] = checkbox(
+      'pd-check',
+      tr('已逐条核对来源和验收标准', 'I checked the evidence and acceptance criteria'),
+    );
+    checked.required = true;
+    const [f, save] = form(tr('验收', 'Review'), tr('确认验收', 'Accept draft'), () =>
+      commit(
+        {
+          kind: 'accept',
+          run_id: run.id,
+          artifact_id: run.artifact_id,
+          confirmed: checked.checked,
+        },
+        tr('已验收，文档仍为私有。', 'Accepted. Your document is still private.'),
+      ),
+    );
+    f.append(
+      el('p', '', run.input.acceptance),
+      info(
+        tr(
+          '其中 ' + pending + ' 条仍为待核实。本操作不会对外发布，也不启用新规则。',
+          pending + ' unresolved. This does not publish anything or enable rules.',
+        ),
+      ),
+      group,
+      row(save),
+    );
+    modal(tr('验收第 ' + run.number + ' 稿', 'Review draft ' + run.number), f);
+  }
+
+  function preview(task) {
+    const run = last(task.runs);
+    const sheet = card(
+      split(
+        tag(taskStatus(task), task.cancelled ? '' : 'blue'),
+        info(tr('本人验收 · 仅项目内可见', 'Owner review · Private')),
+      ),
+      heading(task.brief.title),
+      el('p', '', task.brief.goal),
+    );
+    if (run?.feedback) {
+      sheet.append(
+        box(
+          'pd-note',
+          el('strong', '', tr('退回原因', 'Returned because')),
+          el('p', '', run.feedback.reason),
+          run.feedback.change ? info(ruleLabel(run.feedback.change)) : null,
+        ),
+      );
+    }
+    if (run?.status === 'failed')
+      sheet.append(
+        box(
+          'pd-warning',
+          tr(
+            '执行未完成。请核对连接或使用本地规则。',
+            'Run incomplete. Check the connection or use local rules.',
+          ),
+          info(run.note),
+        ),
+      );
+    if (task.cancelled) {
+      sheet.append(
+        info(tr('委派已停止，之前的结果保留在历史中。', 'Stopped. Prior results are available in history.')),
+      );
+      return sheet;
+    }
+    if (task.status === 'in_progress') {
+      sheet.append(
+        info(
+          tr('正在等待执行器，返回后仍需人工核对。', 'Waiting for the executor. Review is still required.'),
+        ),
+        button(tr('取消执行', 'Cancel run'), () => cancelTask(task)),
+      );
+      return sheet;
+    }
+    const b = task.brief;
+    const steps = el(
+      'ol',
+      'pd-steps',
+      el(
+        'li',
+        '',
+        tr('核对 ' + b.changes.length + ' 条变更与依据。', 'Check ' + b.changes.length + ' sources.'),
+      ),
+      el(
+        'li',
+        '',
+        tr(
+          '按修复和新增归类。缺证据、冲突、失败项单列。',
+          'Separate verified fixes and features from open issues.',
+        ),
+      ),
+      el(
+        'li',
+        '',
+        tr('生成 Markdown 草稿，等待本人验收。', 'Prepare a private Markdown draft for your review.'),
+      ),
+    );
+    sheet.append(
+      steps,
+      details(
+        tr('查看所选材料与边界', 'Sources and limits'),
+        ...b.changes.map((c) => sourceRow(c)),
+        info(b.constraints),
+        info(b.acceptance),
+      ),
+    );
+    const controls = row(
+      button(
+        run ? tr('生成下一稿', 'Run again') : tr('用本地规则生成', 'Run offline'),
+        () => commit({ kind: 'start', task_id: task.id, mode: 'rules' }),
+        'primary',
+      ),
+      button(tr('修改委派单', 'Edit brief'), () => composer(task)),
+      button(tr('取消委派', 'Cancel task'), () => cancelTask(task), 'ghost'),
+    );
+    sheet.append(controls);
+    if (view.connections.magpie || view.connections.cli) {
+      const tools = row();
+      if (view.connections.magpie)
+        tools.append(
+          button(tr('选择 Magpie 模型', 'Choose Magpie model'), async () => {
+            const data = await api('/api/personal/magpie', { method: 'POST', body: {} });
+            if (!data.models.length) throw new Error(tr('网关中没有可用模型。', 'No active models.'));
+            const model = choice(
+              'pd-model',
+              data.models.map((m) => [m, m]),
+            );
+            modal(
+              'Magpie ' + data.version,
+              field(tr('模型', 'Model'), model),
+              row(
+                button(
+                  tr('核对发送范围', 'Review data sharing'),
+                  () => external(task, 'magpie', model.value),
+                  'primary',
+                ),
+              ),
+            );
+          }),
+        );
+      if (view.connections.cli)
+        tools.append(button(tr('让 Codex 只读复核', 'Check with Codex'), () => external(task, 'cli', null)));
+      sheet.append(
+        details(
+          tr('可选的外部复核', 'Optional external review'),
+          info(
+            tr(
+              '外部意见会与已核实正文分开。需逐次授权。',
+              'Notes stay separate from the draft. Each call needs approval.',
+            ),
+          ),
+          tools,
+        ),
+      );
+    }
+    return sheet;
+  }
+
+  function external(task, mode, model) {
+    const target = model || modeName(mode);
+    return approve(
+      { kind: 'start', task_id: task.id, mode, model },
+      tr('确认一次外部复核', 'Approve one external review'),
+      tr(
+        '将本次委派单和 ' +
+          task.brief.changes.length +
+          ' 条材料发送给 ' +
+          target +
+          '。可能转发至远程服务、产生费用，当前未计量。禁止对外发布或自动验收。',
+        'Send this brief and ' +
+          task.brief.changes.length +
+          ' sources to ' +
+          target +
+          '. Data may reach a remote service. Charges are unmetered. No publishing or acceptance.',
+      ),
+      tr('允许本次发送', 'Allow once'),
+    );
+  }
+
+  function cancelTask(task) {
+    modal(
+      tr('停止这份委派？', 'Stop this assignment?'),
+      info(
+        tr(
+          '已生成的稿件会保留，之后返回的结果不会覆盖它。',
+          'Previous drafts stay available. Late results will not replace them.',
+        ),
+      ),
+      row(
+        button(
+          tr('停止委派', 'Stop assignment'),
+          () => commit({ kind: 'cancel', task_id: task.id }),
+          'danger-outline',
+        ),
+      ),
+    );
+  }
+
+  function sourceRow(c) {
+    return box(
+      'pd-source',
+      el('strong', '', c.id),
+      box('pd-lines', el('p', '', c.text), info(c.evidence || tr('未提供依据', 'No evidence'))),
+      tag(verification(c.verification), c.verification === 'passed' && c.evidence.trim() ? 'green' : 'amber'),
+    );
+  }
+
+  function deliverable(task, run) {
+    const { entries, markdown } = run.draft;
+    const pending = entries.filter((e) => e.group === 'pending').length;
+    const done = run.status === 'accepted';
+    const sheet = card(
+      split(
+        row(
+          tag(taskStatus(task), done ? 'green' : 'amber'),
+          info('D' + run.number + ' · ' + modeName(run.mode) + ' · v' + run.policy_version),
+        ),
+        button(tr('导出文稿', 'Export Markdown'), () => download(markdown, 'release-d' + run.number)),
+      ),
+      heading(run.input.title),
+      info(
+        tr(
+          entries.length +
+            ' 条来源，' +
+            (entries.length - pending) +
+            ' 条已核实，' +
+            pending +
+            ' 条待核实。展开任意一条查看依据。',
+          entries.length +
+            ' sources, ' +
+            (entries.length - pending) +
+            ' verified, ' +
+            pending +
+            ' pending. Open an entry to inspect its source.',
+        ),
+      ),
+    );
+    if (run.note)
+      sheet.append(
+        details(tr('执行器复核意见 · 需自行判断', 'Executor note · unverified'), el('p', 'pd-pre', run.note)),
+      );
+    let previous;
+    const prior = task.runs.length > 1 ? task.runs[task.runs.length - 2] : null;
+    if (prior?.feedback)
+      sheet.append(
+        box('pd-note', info(tr('上一稿反馈', 'Previous feedback')), el('p', '', prior.feedback.reason)),
+      );
+    const content = box('pd-output');
+    for (const e of entries) {
+      if (previous !== e.group)
+        content.append(el('h3', e.group === 'pending' ? 'pd-pending' : '', groupName(e.group)));
+      const c = run.input.changes.find((s) => s.id === e.source);
+      const d = details(e.source + '   ' + e.text, sourceRow(c));
+      d.classList.add('pd-evidence');
+      content.append(d);
+      if (e.proof) content.append(el('p', 'pd-extra', e.proof));
+      if (e.followup) content.append(el('p', 'pd-extra pd-pending', '□ ' + e.followup));
+      previous = e.group;
+    }
+    sheet.append(content, info(tr('验收标准 · ', 'Acceptance · ') + run.input.acceptance));
+    if (!done)
+      sheet.append(
+        row(
+          button(tr('验收草稿', 'Review draft'), () => approveDraft(run), 'primary'),
+          button(tr('退回修改', 'Return for changes'), () => sendBack(task, run)),
+          button(tr('停止', 'Stop'), () => cancelTask(task), 'ghost'),
+        ),
+      );
+    else
+      sheet.append(
+        row(
+          button(
+            tr('用同一计划再做一次', 'Reuse plan'),
+            () => commit({ kind: 'plan', project_id: project().id, brief: run.input }),
+            'primary',
+          ),
+          button(tr('查看最终文稿', 'Read final draft'), () =>
+            modal(run.input.title, el('pre', 'pd-pre', markdown)),
+          ),
+        ),
+      );
+    return sheet;
+  }
+
+  function history(task) {
+    return details(
+      tr('执行历史', 'Run history') + ' · ' + task.runs.length,
+      ...[...task.runs].reverse().map((run) => {
+        const name = {
+          accepted: tr('已验收', 'Accepted'),
+          returned: tr('已退回', 'Returned'),
+          review: tr('待验收', 'For review'),
+          failed: tr('未完成', 'Incomplete'),
+          running: tr('执行中', 'Running'),
+          cancelled: tr('已取消', 'Cancelled'),
+        }[run.status];
+        return split(
+          box(
+            'pd-lines',
+            el('strong', '', 'D' + run.number + ' · ' + name + ' · v' + run.policy_version),
+            info(new Date(run.started_at).toLocaleString()),
+            run.feedback ? info(run.feedback.reason) : null,
+          ),
+          run.draft
+            ? button(tr('查看', 'View'), () =>
+                modal(run.input.title + ' · D' + run.number, el('pre', 'pd-pre', run.draft.markdown)),
+              )
+            : null,
+        );
+      }),
+    );
+  }
+
+  function compare(p, trial) {
+    const assessment = trial.comparison;
+    const item = p.tasks.find((t) => t.runs.some((r) => r.id === trial.source_run));
+    const source = item.runs.find((r) => r.id === trial.source_run);
+    const rows = box('pd-output');
+    for (const sample of assessment.cases) {
+      const label = {
+        correction: tr('本次验收', 'Correction'),
+        holdout: tr('独立样本', 'Holdout'),
+        history: tr('已验收历史', 'History'),
+      }[sample.partition];
+      const changes = Object.keys(sample.before).filter((k) => sample.before[k] !== sample.after[k]);
+      const describe = changes.map((k) => (sample.after[k] ? '+ ' : '− ') + (ruleLabel(k) || k)).join(' / ');
+      rows.append(
+        split(el('strong', '', label), info(describe || tr('原有检查全部保持', 'Checks unchanged'))),
+      );
+    }
+    const before = box(
+      'pd-lines',
+      el('h3', '', tr('当前规则', 'Current') + ' · v' + trial.base_version),
+      el('pre', 'pd-pre', trial.previous),
+    );
+    const after = box(
+      'pd-lines',
+      el('h3', '', tr('候选规则', 'Candidate')),
+      el('pre', 'pd-pre', trial.preview),
+    );
+    const state = trial.state === 'pending';
+    const actions = row();
+    const regression = view.outcomes?.[p.id]?.observation === 'review_regression';
+    if (state && !assessment.blockers.length && !regression) {
+      actions.append(
+        button(
+          tr('启用此规则', 'Enable rule'),
+          () =>
+            approve(
+              {
+                kind: 'decide',
+                project_id: p.id,
+                proposal_id: trial.id,
+                enable: true,
+              },
+              tr('确认更新项目规则', 'Confirm project rule'),
+              tr(
+                '仅在「' +
+                  p.name +
+                  '」以后的委派中使用“' +
+                  ruleLabel(trial.rule) +
+                  '”。旧成果不变，可从版本记录回滚。',
+                'Use “' +
+                  ruleLabel(trial.rule) +
+                  '” only for future drafts in ' +
+                  p.name +
+                  '. Existing work stays unchanged. You can roll back.',
+              ),
+              tr('确认启用', 'Confirm enable'),
+            ),
+          'primary',
+        ),
+      );
+    }
+    if (state)
+      actions.append(
+        button(tr('重新回放', 'Replay again'), async () => {
+          await commit({ kind: 'reflect', run_id: trial.source_run, rule: trial.rule });
+          compare(project(), last(project().proposals));
+        }),
+        button(tr('忽略建议', 'Dismiss'), () =>
+          commit({ kind: 'decide', project_id: p.id, proposal_id: trial.id, enable: false }),
+        ),
+      );
+    modal(
+      tr('回放对照', 'Replay comparison') + ' · ' + ruleLabel(trial.rule),
+      info(
+        source.input.title +
+          ' · D' +
+          source.number +
+          ' · ' +
+          tr('所有结果都由本地生成，不会重新调用模型。', 'Offline replay. No model calls.'),
+      ),
+      box(
+        assessment.blockers.length ? 'pd-warning' : 'pd-note',
+        el(
+          'strong',
+          '',
+          tr('回放指标命中 ', 'Replay checks met ') +
+            assessment.passed_before +
+            ' / ' +
+            assessment.checks +
+            ' → ' +
+            assessment.passed_after +
+            ' / ' +
+            assessment.checks,
+        ),
+        info(
+          assessment.blockers.length
+            ? tr('回放未改善或有退步，禁止启用。', 'No verified improvement. Activation blocked.')
+            : tr(
+                '纠正样本和独立样本都有改善。每组含两项强制检查和三项可选偏好，未满足的偏好不会影响验收。',
+                'Gains on both correction and holdout. Two required checks and three optional preferences per case. Preferences never override acceptance.',
+              ),
+        ),
+      ),
+      rows,
+      regression
+        ? box(
+            'pd-warning',
+            tr(
+              '真实首审退回比例上升，暂缓启用。请先核对现有规则。',
+              'More first reviews were returned. Review the live policy before enabling another.',
+            ),
+          )
+        : null,
+      box('pd-compare', before, after),
+      actions,
+    );
+  }
+
+  function learning(p) {
+    const area = card(split(heading(tr('项目改进', 'Project improvement')), tag('RSI', 'green')));
+    if (!p) {
+      area.append(
+        info(
+          tr(
+            '完成一次验收后，系统可以找出更好的交付方式。',
+            'After the first review, compare better ways to deliver.',
+          ),
+        ),
+        el(
+          'ol',
+          'pd-steps',
+          el('li', '', tr('记录一次修改', 'Capture a correction')),
+          el('li', '', tr('用相同材料回放比较', 'Replay the same material')),
+          el('li', '', tr('由你确认，下一次才生效', 'Apply only after your approval')),
+        ),
+      );
+      return area;
+    }
+    const current = last(p.versions);
+    const all = p.tasks.flatMap((t) => t.runs);
+    const confirmed = all.filter((r) => r.status === 'accepted' && r.policy_version === current.version);
+    const returned = all.filter((r) => r.status === 'returned' && r.policy_version === current.version);
+    const opened =
+      activeTask()?.runs.find((r) => r.status === 'accepted' && r.policy_version === current.version) ||
+      last(confirmed);
+    const pending = p.proposals.filter((t) => t.state === 'pending');
+    area.append(
+      split(
+        el('strong', '', tr('当前规则', 'Current rules') + ' · v' + current.version),
+        info(tr('只在本项目生效', 'This project only')),
+      ),
+    );
+    if (current.rules.length)
+      area.append(el('ul', 'pd-rules', ...current.rules.map((r) => el('li', '', ruleLabel(r)))));
+    else
+      area.append(
+        info(
+          tr(
+            '基础规则将缺少证据、冲突与失败项单列。',
+            'Base checks separate missing, conflicting and failed evidence.',
+          ),
+        ),
+      );
+    area.append(
+      box(
+        'pd-metrics',
+        box('pd-lines', info(tr('本版验收', 'Accepted')), el('strong', '', String(confirmed.length))),
+        box('pd-lines', info(tr('本版退回', 'Returned')), el('strong', '', String(returned.length))),
+      ),
+    );
+    const metrics = view.outcomes?.[p.id];
+    if (current.version > 1 && metrics) {
+      const counts = (sample) => sample.returned + ' / ' + (sample.accepted + sample.returned);
+      const regression = metrics.observation === 'review_regression';
+      const summary = regression
+        ? tr(
+            '首审退回比例上升，已暂停启用新规则。请检查原因或回滚。',
+            'More first drafts returned. Further activation is paused. Inspect or roll back.',
+          )
+        : metrics.observation === 'collecting'
+          ? tr('样本不足，继续观察', 'Collecting first reviews')
+          : tr('首审退回比例未上升', 'No increase in first-draft returns');
+      area.append(
+        box(
+          regression ? 'pd-warning' : 'pd-reading',
+          el('strong', '', summary),
+          info(
+            tr('首审退回 · 上版 ', 'First reviews returned · Prior ') +
+              counts(metrics.previous) +
+              tr('，本版 ', ' · Current ') +
+              counts(metrics.current),
+          ),
+          info(
+            tr(
+              '每版需至少 3 份不同材料。排除示例、重复输入和返工。',
+              'At least 3 distinct briefs per version. Samples, repeats and revisions are excluded.',
+            ),
+          ),
+        ),
+      );
+    }
+    for (const idea of pending) {
+      const counts = idea.comparison;
+      area.append(
+        box(
+          'pd-trial',
+          tag(counts.blockers.length ? tr('未通过', 'Blocked') : tr('待你决定', 'Decision needed'), 'amber'),
+          el('h3', '', ruleLabel(idea.rule)),
+          info(
+            tr(counts.cases.length + ' 组回放 · 命中指标 ', counts.cases.length + ' cases · Checks passed ') +
+              counts.passed_before +
+              ' → ' +
+              counts.passed_after,
+          ),
+          button(tr('查看回放对照', 'Compare replays'), () => compare(p, idea), 'primary'),
+        ),
+      );
+    }
+    if (!pending.length) {
+      if (opened && current.rules.length < 3) {
+        area.append(
+          info(
+            tr(
+              '用已验收的草稿试验改法。对照回放全程离线，不会自动启用。',
+              'Test improvements on an accepted draft. Offline replay never enables a rule.',
+            ),
+          ),
+          button(
+            tr('自动复盘', 'Find an improvement'),
+            async () => {
+              try {
+                await commit({ kind: 'reflect', run_id: opened.id, rule: null });
+                compare(project(), last(project().proposals));
+              } catch (err) {
+                if (err.message.includes('no further verified'))
+                  notify(tr('本次没有可验证的改善。', 'No further verified gains.'), 'info');
+                else throw err;
+              }
+            },
+            'emerald',
+          ),
+        );
+      } else
+        area.append(
+          info(
+            current.rules.length === 3
+              ? tr(
+                  '当前三条规则均已启用。继续观察验收与退回记录。',
+                  'All three rules are enabled. Monitor subsequent reviews.',
+                )
+              : tr(
+                  '验收一份使用本版规则的草稿后，即可开始复盘。',
+                  'Accept a draft using this version to start a replay.',
+                ),
+          ),
+        );
+    }
+    const watch = { kind: 'observe', project_id: p.id, enabled: !p.auto_replay };
+    area.append(
+      details(
+        tr('复盘设置', 'Replay settings') +
+          ' · ' +
+          (p.auto_replay ? tr('自动', 'Auto') : tr('手动', 'Manual')),
+        info(
+          tr(
+            '自动模式只在本人验收后离线试算。有待审核建议时暂停，不自动改动规则。',
+            'Auto mode compares offline after acceptance. It pauses while you review a suggestion. No automatic activation.',
+          ),
+        ),
+        p.auto_replay
+          ? button(tr('暂停自动复盘', 'Pause auto replay'), () => commit(watch))
+          : button(tr('开启验收后自动复盘', 'Enable auto replay'), () =>
+              approve(
+                watch,
+                tr('开启自动复盘', 'Enable automatic replays'),
+                tr(
+                  '仅在本项目验收新稿后生成改进建议。不会向外部服务发送材料，不会自行启用规则。',
+                  'Suggest changes after accepting new work in this project. No external requests or automatic activation.',
+                ),
+                tr('确认开启', 'Confirm opt-in'),
+              ),
+            ),
+      ),
+    );
+    if (p.versions.length > 1)
+      area.append(
+        details(
+          tr('版本记录与回滚', 'History and rollback'),
+          ...[...p.versions].reverse().map((v) =>
+            box(
+              'pd-log',
+              el('strong', '', 'v' + v.version + ' · ' + new Date(v.created_at).toLocaleDateString()),
+              info(v.rules.map(ruleLabel).join(' / ') || tr('基础规则', 'Base rules')),
+              v.restored_from ? info(tr('恢复自 v', 'Restored from v') + v.restored_from) : null,
+              v.version < current.version && v.rules.join() !== current.rules.join()
+                ? button(tr('恢复到 v', 'Restore v') + v.version, () =>
+                    approve(
+                      {
+                        kind: 'rollback',
+                        project_id: p.id,
+                        version: v.version,
+                      },
+                      tr('确认回滚', 'Confirm rollback'),
+                      tr(
+                        '将 v' + v.version + ' 的规则作为新版本，保留所有历史记录。',
+                        'Create a new revision using v' + v.version + ' and keep all history.',
+                      ),
+                      tr('确认回滚', 'Confirm rollback'),
+                    ),
+                  )
+                : null,
+            ),
+          ),
+        ),
+      );
+    if (p.proposals.some((t) => t.state !== 'pending'))
+      area.append(
+        details(
+          tr('历次回放', 'Past replays'),
+          ...p.proposals
+            .filter((t) => t.state !== 'pending')
+            .reverse()
+            .map((t) => button('v' + t.base_version + ' · ' + ruleLabel(t.rule), () => compare(p, t))),
+        ),
+      );
+    return area;
+  }
+
+  function money(minor) {
+    return minor == null
+      ? tr('待核价', 'Unpriced')
+      : new Intl.NumberFormat(language(), { style: 'currency', currency: 'USD' }).format(minor / 100);
+  }
+
+  function batch() {
+    const count = input('pd-units', '10', 2),
+      budget = input('pd-budget', '200', 8);
+    count.type = budget.type = 'number';
+    count.min = 1;
+    count.max = 20;
+    count.step = 1;
+    budget.min = 0;
+    budget.max = 1000000;
+    budget.step = 0.01;
+    const results = box('pd-stack');
+    results.setAttribute('aria-live', 'polite');
+    const [f, save] = form(tr('试算', 'Estimate'), tr('计算缺料', 'Calculate'), async () => {
+      const report = await api('/api/personal/batch', {
+        method: 'POST',
+        body: {
+          product_sku: 'VISION-BOX-V1',
+          target_units: count.valueAsNumber,
+          budget_minor: Math.round(100 * budget.valueAsNumber),
+          currency: 'USD',
+        },
+      });
+      const request = report.requested,
+        alt = report.affordable;
+      const detail = (items) =>
+        items.lines.map((x) => x.sku + '   ' + x.shortfall_qty + '   ' + money(x.estimated_minor));
+      const exportBatch = (items) => {
+        download(
+          [
+            tr('# 备料草稿', '# Material draft'),
+            'VISION-BOX-V1 × ' + items.target_units,
+            tr('物料 / 缺口 / 估价', 'SKU / shortfall / estimate'),
+            ...detail(items),
+            tr('合计 ', 'Total ') + money(items.total_minor),
+            tr('示例数据 · 未下单', 'Sample only · not ordered'),
+          ].join('\n\n'),
+          'materials-' + items.target_units,
+        );
+      };
+      const lines = box(
+        'pd-output',
+        split(el('strong', '', tr('补料估价', 'Estimated purchase')), heading(money(request.total_minor))),
+      );
+      for (const x of request.lines)
+        lines.append(
+          split(
+            el('strong', '', x.sku),
+            info(
+              tr(
+                '需求 ' + x.required_qty + ' · 现有 ' + x.available_qty + ' · 缺 ' + x.shortfall_qty,
+                'Need ' + x.required_qty + ' · Have ' + x.available_qty + ' · Short ' + x.shortfall_qty,
+              ),
+            ),
+            el('strong', '', money(x.estimated_minor)),
+          ),
+        );
+      const controls = row();
+      if (alt)
+        controls.append(
+          button(
+            tr('先做 ' + alt.target_units + ' 台，导出清单', 'Export list for ' + alt.target_units),
+            () => exportBatch(alt),
+            'primary',
+          ),
+        );
+      if (request.total_minor != null)
+        controls.append(
+          button(
+            report.needs_review
+              ? tr('保留原数量，导出追加申请', 'Export budget request')
+              : tr('导出清单', 'Export list'),
+            () =>
+              report.needs_review
+                ? download(
+                    [
+                      tr('# 追加申请草稿', '# Budget request'),
+                      'VISION-BOX-V1 × ' + request.target_units,
+                      ...detail(request),
+                      tr('需追加 ', 'Increase by ') + money(request.total_minor - report.budget_minor),
+                      tr('示例数据 · 未提交', 'Sample only · not submitted'),
+                    ].join('\n\n'),
+                    'budget-request',
+                  )
+                : exportBatch(request),
+            report.needs_review ? 'secondary' : 'primary',
+          ),
+        );
+      results.replaceChildren(
+        lines,
+        box(
+          report.needs_review ? 'pd-warning' : 'pd-note',
+          request.total_minor == null
+            ? tr('单价未核实，暂停金额判断。', 'Missing prices. Cannot assess the budget.')
+            : tr('预算差额 ', 'Budget remaining ') + money(report.budget_minor - request.total_minor),
+          alt
+            ? info(
+                tr(
+                  '预算内最多 ' + alt.target_units + ' 台，需 ' + money(alt.total_minor) + '。',
+                  'Within budget: ' + alt.target_units + ' units for ' + money(alt.total_minor) + '.',
+                ),
+              )
+            : null,
+        ),
+        controls,
+      );
+    });
+    f.addEventListener('input', () => results.replaceChildren());
+    f.append(
+      box(
+        'pd-compare',
+        field(tr('台数（1 至 20）', 'Units (1 to 20)'), count),
+        field(tr('补料上限（美元）', 'Budget (USD)'), budget),
+      ),
+      row(save),
+    );
+    modal(
+      tr('视觉盒 V1 · 备料试算', 'Vision Box V1 · Materials'),
+      info(
+        tr(
+          '演示库存和单价，只计算缺口。不会占用库存、创建订单或入账。',
+          'Demo data. No reservation, order or ledger change.',
+        ),
+      ),
+      f,
+      results,
+    );
+  }
+
+  function taskStatus(t) {
+    if (t.cancelled) return tr('已取消', 'Cancelled');
+    if (last(t.runs)?.status === 'failed') return tr('需接手', 'Needs help');
+    if (last(t.runs)?.status === 'returned') return tr('待修改', 'Returned');
+    return {
+      backlog: tr('待执行', 'Planned'),
+      in_progress: tr('执行中', 'Running'),
+      in_review: tr('待验收', 'In review'),
+      done: tr('已验收', 'Accepted'),
+    }[t.status];
+  }
+
+  function empty() {
+    const panel = card(
+      box(
+        'pd-lines',
+        tag(tr('发布前检查', 'Release check'), 'blue'),
+        el('h2', 'pd-lead', tr('从一份发布说明开始', 'Start with a release draft')),
+        info(
+          tr(
+            '把变更交给工作台。你核对依据，决定哪些内容能写入说明。',
+            'Hand over your changes, check the evidence and decide what is ready.',
+          ),
+        ),
+      ),
+    );
+    panel.classList.add('pd-welcome');
+    const sample = view.sample[language()];
+    const list = box('pd-demo');
+    list.append(split(el('strong', '', sample.title), tag(tr('示例', 'Sample'))));
+    for (const c of sample.changes) {
+      const ready = c.verification === 'passed';
+      list.append(
+        box(
+          'pd-demo-row',
+          el('span', 'pd-code', c.id),
+          el('span', '', c.text),
+          tag(verification(c.verification), ready ? 'green' : 'amber'),
+        ),
+      );
+    }
+    panel.append(
+      list,
+      row(
+        button(tr('用示例创建委派', 'Try the sample'), example, 'primary'),
+        button(tr('粘贴自己的材料', 'Use my changes'), () => composer(null)),
+      ),
+      info(tr('试用示例无需连接模型。', 'The sample works without a model.')),
+    );
+    return panel;
+  }
+
+  async function workflowHealth() {
+    const { workflows } = await api('/api/personal/workflows');
+    modal(
+      tr('内置流程复盘', 'Workflow review'),
+      info(
+        tr(
+          '按当前流程版本汇总。每步至少 3 次记录才比较失败和人工干预比例。常规批准不计为干预。',
+          'Current workflow versions only. Rate checks need three observations per step. Routine approvals are excluded.',
+        ),
+      ),
+      ...workflows.map((w) => {
+        const result = card(
+          split(el('strong', '', w.sop_id), tag('v' + w.version)),
+          info(
+            tr(
+              '执行 ' + w.runs + ' 次 · 干预 ' + w.interventions + ' 次（其中拒绝 ' + w.rejections + ' 次）',
+              w.runs +
+                ' runs · ' +
+                w.interventions +
+                ' interventions including ' +
+                w.rejections +
+                ' rejections',
+            ),
+          ),
+        );
+        for (const s of w.suggestions) {
+          result.append(
+            box('pd-warning', el('strong', '', s.target), el('p', '', s.rationale)),
+            details(tr('查看修订建议', 'Inspect suggestion'), el('pre', 'pd-pre', s.markdown_snippet)),
+          );
+        }
+        if (!w.suggestions.length)
+          result.append(
+            info(
+              w.runs < 3
+                ? tr('继续收集样本', 'Collecting observations')
+                : tr('当前无修订建议', 'No change suggested'),
+            ),
+          );
+        return result;
+      }),
+      info(
+        tr(
+          '这里只提供建议，无法改动正在执行的流程。',
+          'Read-only suggestions. Running workflows remain unchanged.',
+        ),
+      ),
+    );
+  }
+
+  function board() {
+    // Read-only projection of the same tasks. Status follows the accepted
+    // version and cannot be changed by dragging an item between lanes.
+    const grid = box('pd-board');
+    const lanes = [
+      ['backlog', tr('待执行', 'Planned')],
+      ['in_progress', tr('执行中', 'In progress')],
+      ['in_review', tr('待验收', 'For review')],
+      ['done', tr('已验收', 'Accepted')],
+    ];
+    for (const [key, name] of lanes) {
+      const lane = box('pd-column');
+      const entries = [];
+      for (const p of view.desk.projects)
+        for (const t of p.tasks) {
+          if (t.cancelled || t.status !== key) continue;
+          const open = button('', () => {
+            selectedProject = p.id;
+            selectedTask = t.id;
+            dialog.close();
+            render();
+            id('pd-task')?.focus();
+          });
+          open.classList.add('pd-board-item');
+          open.append(
+            el('strong', '', t.brief.title),
+            info(p.name),
+            info(taskStatus(t) + (t.runs.length ? ' · D' + last(t.runs).number : '')),
+          );
+          entries.push(open);
+        }
+      lane.append(split(el('h3', '', name), tag(String(entries.length))), ...entries.reverse());
+      if (!entries.length) lane.append(info(tr('暂无委派', 'No assignments')));
+      grid.append(lane);
+    }
+    modal(
+      tr('我的看板', 'My board'),
+      info(
+        tr(
+          '只显示自己的项目。状态由执行和验收结果更新。',
+          'Private projects only. The run and your review determine each status.',
+        ),
+      ),
+      grid,
+    );
+  }
+
+  function addTaskLink(t, p) {
+    const target = new URL(location.href);
+    target.hash = 'today';
+    target.search = '';
+    target.searchParams.set('project', p.id);
+    target.searchParams.set('task', t.id);
+    const anchor = el('a', 'pd-link', tr('此委派的链接', 'Assignment link'));
+    anchor.href = target.href;
+    return anchor;
+  }
+
+  function decisionQueue(d) {
+    const entries = [];
+    for (const p of d.projects) {
+      const jump = (task) => {
+        selectedProject = p.id;
+        selectedTask = task?.id || last(p.tasks)?.id;
+        render();
+      };
+      for (const t of p.tasks) {
+        if (t.cancelled || t.status === 'done') continue;
+        const priority = t.status === 'in_review' ? 1 : t.status === 'backlog' ? 2 : 3;
+        entries.push([
+          priority,
+          split(
+            box('pd-lines', el('strong', '', t.brief.title), info(p.name)),
+            button(taskStatus(t), () => jump(t)),
+          ),
+        ]);
+      }
+      for (const idea of p.proposals.filter((x) => x.state === 'pending')) {
+        entries.push([
+          0,
+          split(
+            box('pd-lines', el('strong', '', ruleLabel(idea.rule)), info(p.name)),
+            button(tr('查看改进', 'Review change'), () => {
+              jump(p.tasks.find((t) => t.runs.some((r) => r.id === idea.source_run)));
+              compare(p, idea);
+            }),
+          ),
+        ]);
+      }
+    }
+    if (!entries.length) return null;
+    entries.sort(([a], [b]) => a - b);
+    const queue = details(
+      tr('待处理和进行中', 'Open work') + ' · ' + entries.length,
+      ...entries.map((row) => row[1]),
+    );
+    queue.classList.add('pd-queue');
+    return queue;
+  }
+
+  function render() {
+    if (!view || !isActive()) return;
+    const d = view.desk,
+      p = project(),
+      t = activeTask(),
+      run = t && last(t.runs);
+    const count = d.projects.reduce(
+      (n, p) =>
+        n +
+        p.tasks.filter((t) => t.status === 'in_review').length +
+        p.proposals.filter((x) => x.state === 'pending').length,
+      0,
+    );
+    id('nav-badge-today').hidden = !count;
+    id('nav-badge-today').textContent = String(count);
+    document.body.classList.toggle('pd-personal', d.preferred);
+    context.textContent = view.demo
+      ? tr('演示空间 · 数据仅用于试用', 'Demo workspace · Sample use only')
+      : view.persistent
+        ? tr(
+            '个人项目 · 数据保存在当前服务器，包含在管理员备份中',
+            'Private projects · Saved on this server and included in admin backups',
+          )
+        : tr('临时空间 · 重启后数据会清除', 'Temporary workspace · Data clears on restart');
+    actions.replaceChildren(
+      button(tr('我的看板', 'My board'), board),
+      button(d.preferred ? tr('恢复消息首页', 'Open messenger first') : tr('设为首页', 'Make home'), () =>
+        commit({ kind: 'prefer', personal: !d.preferred }),
+      ),
+      button(tr('新建项目', 'New project'), newProject),
+      button(tr('新委派', 'New assignment'), () => composer(null), 'primary'),
+    );
+    const left = box('pd-stack'),
+      right = box('pd-stack');
+    if (p) {
+      const select = choice(
+        'pd-project',
+        d.projects.map((p) => [p.id, p.name]),
+        p.id,
+      );
+      select.addEventListener('change', () => {
+        selectedProject = select.value;
+        selectedTask = null;
+        open();
+      });
+      const tasks = [...p.tasks].reverse();
+      const picker = choice(
+        'pd-task',
+        tasks.map((t) => [t.id, taskStatus(t) + ' · ' + t.brief.title]),
+        t?.id,
+      );
+      picker.addEventListener('change', () => {
+        selectedTask = picker.value;
+        render();
+      });
+      const fields = box('pd-switch', field(tr('项目', 'Project'), select));
+      if (t) fields.append(field(tr('我的委派', 'Assignment'), picker));
+      left.append(fields);
+    }
+    if (!t) left.append(empty());
+    else {
+      left.append(
+        !t.cancelled && run?.draft && ['review', 'accepted'].includes(run.status)
+          ? deliverable(t, run)
+          : preview(t),
+      );
+      if (t.runs.length) left.append(history(t));
+      left.append(
+        split(
+          info(tr('仅本人可访问，链接不授予权限。', 'A private link grants no extra access.')),
+          addTaskLink(t, p),
+        ),
+      );
+    }
+    right.append(learning(p));
+    if (view.can_review_workflows)
+      right.append(button(tr('内置流程复盘', 'Workflow review'), workflowHealth));
+    const queue = decisionQueue(d);
+    if (queue) right.append(queue);
+    if (view.demo)
+      right.append(
+        card(
+          heading(tr('试产与备料', 'Pilot batch')),
+          info(
+            tr(
+              '视觉盒 V1 · 用库存和预算比较试产数量。',
+              'Compare quantities against the available stock and budget.',
+            ),
+          ),
+          row(button(tr('备料试算', 'Estimate materials'), batch)),
+        ),
+      );
+    const describe = (action) =>
+      ({
+        'project.create': tr('创建项目', 'Project created'),
+        'delegation.plan': tr('保存委派单', 'Brief saved'),
+        'delegation.edit': tr('修改委派单', 'Brief changed'),
+        'run.start': tr('生成内部草稿', 'Internal draft prepared'),
+        'run.delegate': tr('发起外部复核', 'External review requested'),
+        'run.cancel': tr('取消执行', 'Run cancelled'),
+        'run.delivered': tr('收到复核意见', 'Review note received'),
+        'run.failed': tr('等待接手', 'Needs attention'),
+        'review.return': tr('退回修改', 'Draft returned'),
+        'review.accept': tr('验收通过', 'Draft accepted'),
+        'rsi.observe': tr('开启自动复盘', 'Automatic replays on'),
+        'rsi.pause': tr('暂停自动复盘', 'Automatic replays paused'),
+        'rsi.replay': tr('完成对照回放', 'Replay finished'),
+        'rsi.enable': tr('启用新规则', 'Rule enabled'),
+        'rsi.dismiss': tr('忽略建议', 'Proposal dismissed'),
+        'rsi.rollback': tr('恢复历史规则', 'Prior rules restored'),
+      })[action] || action;
+    if (p)
+      right.append(
+        details(
+          tr('本项目活动', 'Project activity'),
+          ...d.events
+            .filter(
+              (event) =>
+                p.id === event.target ||
+                p.tasks.some(
+                  (task) => task.id === event.target || task.runs.some((r) => r.id === event.target),
+                ) ||
+                p.proposals.some((t) => t.id === event.target),
+            )
+            .slice(-12)
+            .reverse()
+            .map((event) =>
+              info(
+                new Date(event.at).toLocaleString() + ' · ' + describe(event.action.replace('personal.', '')),
+              ),
+            ),
+        ),
+      );
+    const columns = box('pd-columns', left, right);
+    const waiting = p?.proposals.find((x) => x.state === 'pending');
+    if (waiting)
+      root.replaceChildren(
+        split(
+          box(
+            'pd-inline-decision',
+            el('strong', '', tr('待你决定', 'Decision needed')),
+            el('span', '', ruleLabel(waiting.rule)),
+          ),
+          button(tr('查看规则差异', 'Inspect rule change'), () => compare(p, waiting), 'primary'),
+        ),
+        columns,
+      );
+    else root.replaceChildren(columns);
+  }
+
+  return { open, pause, reset, translate: render };
+}

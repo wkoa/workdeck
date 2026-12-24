@@ -31,6 +31,7 @@ uuid.workspace = true
 waybook-cordon.workspace = true
 waybook-runtime.workspace = true
 waybook-spec.workspace = true
+waybook-eval.workspace = true
 waybook-store.workspace = true
 weir-manifest.workspace = true
 weir-policy.workspace = true

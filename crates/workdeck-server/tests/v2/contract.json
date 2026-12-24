@@ -1,0 +1,215 @@
+{
+  "workdeck": "c0f5e81",
+  "trestle": "0c7597c",
+  "legacy_views": [
+    "messenger",
+    "mail",
+    "docs",
+    "drive",
+    "tasks",
+    "approvals",
+    "calendar",
+    "panels",
+    "copilot",
+    "infra",
+    "directory"
+  ],
+  "catalog": {
+    "infra.domain.apply_dns": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "infra:write"
+      ]
+    },
+    "infra.domain.audit_dns": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "infra:read"
+      ]
+    },
+    "infra.domain.delete_zone": {
+      "tier": "l3_forbidden",
+      "scopes": [
+        "infra:admin"
+      ]
+    },
+    "infra.mail.queue_inspect": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "infra:read"
+      ]
+    },
+    "infra.mail.rotate_dkim": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "infra:write"
+      ]
+    },
+    "infra.server.diagnose": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "infra:read"
+      ]
+    },
+    "infra.server.restart_service": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "infra:write"
+      ]
+    },
+    "office.channel.post": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "office:write"
+      ]
+    },
+    "office.doc.create": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "office:write"
+      ]
+    },
+    "office.meeting.schedule": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "office:write"
+      ]
+    },
+    "office.task.create": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "office:write"
+      ]
+    },
+    "office.workspace.summary": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "office:read"
+      ]
+    },
+    "ops.bom.import_csv": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "office:write"
+      ]
+    },
+    "ops.bom.plan_shortages": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "office:read"
+      ]
+    },
+    "ops.ledger.post": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "office:write"
+      ]
+    },
+    "ops.ledger.project_pnl": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "office:read"
+      ]
+    },
+    "ops.stock.receive": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "office:write"
+      ]
+    },
+    "panel.app.restart": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "panel:admin"
+      ]
+    },
+    "panel.cache.clear": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "panel:write"
+      ]
+    },
+    "panel.cast.start": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "panel:write"
+      ]
+    },
+    "panel.cast.stop": {
+      "tier": "l1_reversible_draft",
+      "scopes": [
+        "panel:write"
+      ]
+    },
+    "panel.casting.diagnose": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "panel:read"
+      ]
+    },
+    "panel.device.reboot": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "panel:admin"
+      ]
+    },
+    "panel.factory.reset": {
+      "tier": "l3_forbidden",
+      "scopes": [
+        "panel:admin"
+      ]
+    },
+    "panel.health.inspect": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "panel:read"
+      ]
+    },
+    "panel.ota.install": {
+      "tier": "l2_human_consent",
+      "scopes": [
+        "panel:admin"
+      ]
+    },
+    "panel.ota.verify": {
+      "tier": "l0_read_only",
+      "scopes": [
+        "panel:read"
+      ]
+    }
+  },
+  "procedures": {
+    "android-panel-ota": {
+      "digest": "aa6b8ae837c9dd4a771fb444ea21ea35a90e9a8bf7eaceed04ce853c7c68d24c",
+      "tools": [
+        "panel.health.inspect",
+        "panel.ota.verify",
+        "panel.ota.install"
+      ]
+    },
+    "android-panel-triage": {
+      "digest": "095dd8940869e7ea2c124607135d478996d1986f5c5a99b1a8eb5b3db7ac9fd9",
+      "tools": [
+        "panel.health.inspect",
+        "panel.casting.diagnose",
+        "panel.cache.clear",
+        "panel.app.restart"
+      ]
+    },
+    "infra-domain-mail-setup": {
+      "digest": "4b5a41ce28a2023182f8b37308627cf60fa2271fa48a7890de75ae4951d85f25",
+      "tools": [
+        "infra.domain.audit_dns",
+        "infra.mail.queue_inspect",
+        "infra.domain.apply_dns"
+      ]
+    },
+    "infra-mail-dkim-rotation": {
+      "digest": "a3848f71eb2f1f9461dfe034f9a36a1ffa139453831e11658480595bc9b8af64",
+      "tools": [
+        "infra.mail.queue_inspect",
+        "infra.mail.rotate_dkim"
+      ]
+    }
+  }
+}

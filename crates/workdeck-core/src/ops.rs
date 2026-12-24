@@ -10,8 +10,8 @@ use cordon_core::{ActionDescriptor, ActionHandler, ActionRegistry, ExecutionCont
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tallier_bom::{
-    parse_bom_csv, plan_material_shortages, BomLine, BomSpec, ShortageReport, Sku, SkuCatalog,
-    WorkOrder,
+    parse_bom_csv, plan_material_shortages, BomLine, BomSpec, ProductionArchive, ShortageReport,
+    Sku, SkuCatalog, WorkOrder,
 };
 use tallier_core::{
     Account, AccountKind, DeviceSerialRecord, JournalDraft, JournalEntry, Ledger, Posting,
@@ -26,9 +26,35 @@ pub const DEMO_OPC_PROJECT_ID: &str = "proj-vision-opc";
 /// Default demo finished hardware product SKU.
 pub const DEMO_OPC_PRODUCT_SKU: &str = "VISION-BOX-V1";
 
+/// Origin of the ledger shown to a user. Old snapshots never prove zero stock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InventorySource {
+    #[default]
+    Unverified,
+    Local,
+    Demo,
+}
+
+/// Only primary records are backed up. Server write policy cannot be overridden by a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OperationsSnapshot {
+    #[default]
+    Unverified,
+    Local {
+        archive: Box<ProductionArchive>,
+    },
+    Demo {
+        archive: Box<ProductionArchive>,
+    },
+}
+
 /// Overview snapshot returned by `GET /api/ops/overview`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpsOverview {
+    pub source: InventorySource,
+    pub writes_enabled: bool,
     /// Whether the immutable SHA-256 ledger hash chain verifies intact.
     pub ledger_chain_valid: bool,
     /// Total committed double-entry journal entries.
@@ -42,6 +68,26 @@ pub struct OpsOverview {
     /// Real-time P&L for the default demo project when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_project_pnl: Option<ProjectPnl>,
+}
+
+/// A strictly read-only what-if calculation, in integer minor units.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BatchInput {
+    pub product_sku: String,
+    pub currency: String,
+    pub target_units: i64,
+    pub budget_minor: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchAssessment {
+    pub source: InventorySource,
+    pub requested: tallier_bom::InventoryAssessment,
+    pub budget_minor: i64,
+    pub needs_review: bool,
+    pub shortfall_count: usize,
+    pub affordable: Option<tallier_bom::InventoryAssessment>,
 }
 
 /// Request payload for receiving component inventory into the double-entry ledger.
@@ -76,18 +122,108 @@ pub struct OpcOpsEngine {
     catalog: SkuCatalog,
     serials: SerialRegistry,
     work_orders: BTreeMap<String, WorkOrder>,
-    tracked_skus: Vec<String>,
+    source: InventorySource,
+    read_only: bool,
 }
 
 impl OpcOpsEngine {
     /// Creates an empty [`OpcOpsEngine`] with standard financial chart accounts registered.
     pub fn new(demo_mode: bool) -> Result<Self, WorkdeckError> {
-        let mut engine = Self::default();
+        let mut engine = Self {
+            source: if demo_mode {
+                InventorySource::Demo
+            } else {
+                InventorySource::Local
+            },
+            ..Self::default()
+        };
         engine.ensure_currency_accounts("USD")?;
         if demo_mode {
             engine.seed_demo()?;
         }
         Ok(engine)
+    }
+
+    pub(crate) fn lock_writes(&mut self) {
+        self.read_only = true;
+    }
+    fn can_write(&self) -> bool {
+        !self.read_only && self.source != InventorySource::Unverified
+    }
+    fn require_write(&self) -> Result<(), WorkdeckError> {
+        if !self.can_write() {
+            return Err(WorkdeckError::Forbidden(
+                "operations are read-only until stock and journal writes are reconciled".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn require_known_inventory(&self) -> Result<(), WorkdeckError> {
+        if self.source == InventorySource::Unverified {
+            return Err(WorkdeckError::Conflict(
+                "inventory history is unavailable in this backup; reconcile before estimating"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<OperationsSnapshot, WorkdeckError> {
+        if self.source == InventorySource::Unverified {
+            return Ok(OperationsSnapshot::Unverified);
+        }
+        let archive = Box::new(ProductionArchive::capture(
+            &self.ledger,
+            &self.catalog,
+            &self.serials,
+            self.work_orders.values(),
+        )?);
+        Ok(if self.source == InventorySource::Demo {
+            OperationsSnapshot::Demo { archive }
+        } else {
+            OperationsSnapshot::Local { archive }
+        })
+    }
+
+    pub(crate) fn from_snapshot(snapshot: OperationsSnapshot) -> Result<Self, WorkdeckError> {
+        let (source, archive) = match snapshot {
+            OperationsSnapshot::Unverified => return Ok(Self::default()),
+            OperationsSnapshot::Demo { archive } => (InventorySource::Demo, archive),
+            OperationsSnapshot::Local { archive } => (InventorySource::Local, archive),
+        };
+        let data = archive
+            .restore()
+            .map_err(|e| WorkdeckError::InvalidInput(format!("invalid operations backup: {e}")))?;
+        for acct in data.ledger.accounts() {
+            if let Some(sku) = acct.id.strip_prefix("bin:raw:") {
+                if sku.is_empty()
+                    || acct.unit != UnitCode::for_sku(sku)?
+                    || acct.kind != AccountKind::InventoryBin
+                    || acct.allow_negative
+                {
+                    return Err(WorkdeckError::InvalidInput("invalid raw stock bin".into()));
+                }
+            }
+        }
+        for sku in data.catalog.items() {
+            if data
+                .ledger
+                .account(&format!("bin:raw:{}", sku.code))
+                .is_none()
+            {
+                return Err(WorkdeckError::InvalidInput(
+                    "missing raw bin for catalog item".into(),
+                ));
+            }
+        }
+        Ok(Self {
+            ledger: data.ledger,
+            catalog: data.catalog,
+            serials: data.serials,
+            work_orders: data.work_orders,
+            source,
+            read_only: false,
+        })
     }
 
     fn ensure_currency_accounts(&mut self, currency: &str) -> Result<UnitCode, WorkdeckError> {
@@ -142,14 +278,12 @@ impl OpcOpsEngine {
                 )?)?;
             }
         }
-        if !self.tracked_skus.iter().any(|s| s == sku) {
-            self.tracked_skus.push(sku.to_string());
-        }
         Ok(())
     }
 
     /// Seeds a clean RFC 5737 / RFC 2606 hardware + algorithm OPC starter dataset.
     pub fn seed_demo(&mut self) -> Result<(), WorkdeckError> {
+        self.require_write()?;
         let usd = self.ensure_currency_accounts("USD")?;
         for (code, name, unit_cost_minor) in [
             ("MCU-F405", "ARM Cortex-M4 MCU", 450),
@@ -298,23 +432,23 @@ U1,MCU-F405,1,0
     /// Returns a live [`OpsOverview`] summarizing stock, serials, ledger chain integrity, and demo P&L.
     pub fn overview(&self, currency: &str) -> Result<OpsOverview, WorkdeckError> {
         let mut stock_on_hand = BTreeMap::new();
-        for sku in &self.tracked_skus {
-            let bal = self
-                .ledger
-                .balance_of(&format!("bin:raw:{sku}"))
-                .unwrap_or(0);
-            stock_on_hand.insert(sku.clone(), bal);
+        for account in self.ledger.accounts() {
+            if let Some(sku) = account.id.strip_prefix("bin:raw:") {
+                stock_on_hand.insert(sku.to_string(), self.ledger.balance_of(&account.id)?);
+            }
         }
         let unit = UnitCode::new(currency)?;
-        let default_project_pnl = self.ledger.project_pnl(DEMO_OPC_PROJECT_ID, &unit).ok();
-        let serials = self
-            .serials
-            .list_by_sku(DEMO_OPC_PRODUCT_SKU)
-            .into_iter()
-            .cloned()
-            .collect();
+        let default_project_pnl = if self.source == InventorySource::Demo {
+            Some(self.ledger.project_pnl(DEMO_OPC_PROJECT_ID, &unit)?)
+        } else {
+            None
+        };
+        let serials = self.serials.records().cloned().collect();
         Ok(OpsOverview {
-            ledger_chain_valid: self.ledger.verify_chain(),
+            source: self.source,
+            writes_enabled: self.can_write(),
+            ledger_chain_valid: self.source != InventorySource::Unverified
+                && self.ledger.verify_chain(),
             ledger_entry_count: self.ledger.entries().len(),
             stock_on_hand,
             work_orders: self.work_orders.values().cloned().collect(),
@@ -331,11 +465,28 @@ U1,MCU-F405,1,0
         revision: &str,
         csv_text: &str,
     ) -> Result<BomSpec, WorkdeckError> {
+        self.require_write()?;
         let spec = parse_bom_csv(bom_id, product_sku, revision, csv_text)?;
+        // A broken BOM must never make a later workspace save impossible.
+        let mut candidate = self.catalog.clone();
+        Account::new(
+            format!("bin:raw:{product_sku}"),
+            "Raw bin",
+            AccountKind::InventoryBin,
+            UnitCode::for_sku(product_sku)?,
+            false,
+        )?;
         let usd = self.ensure_currency_accounts("USD")?;
         for line in &spec.lines {
-            if self.catalog.sku(&line.component_sku).is_none() {
-                self.catalog.insert_sku(Sku {
+            Account::new(
+                format!("bin:raw:{}", line.component_sku),
+                "Raw bin",
+                AccountKind::InventoryBin,
+                UnitCode::for_sku(&line.component_sku)?,
+                false,
+            )?;
+            if candidate.sku(&line.component_sku).is_none() {
+                candidate.insert_sku(Sku {
                     code: line.component_sku.clone(),
                     name: line.component_sku.clone(),
                     footprint: None,
@@ -345,11 +496,66 @@ U1,MCU-F405,1,0
                     alternates: Vec::new(),
                 })?;
             }
+        }
+        candidate.insert_bom(spec.clone())?;
+        candidate.validate()?;
+        for line in &spec.lines {
             self.ensure_sku_bins(&line.component_sku)?;
         }
         self.ensure_sku_bins(product_sku)?;
-        self.catalog.insert_bom(spec.clone())?;
+        self.catalog = candidate;
         Ok(spec)
+    }
+
+    pub fn assess_batch(&self, input: &BatchInput) -> Result<BatchAssessment, WorkdeckError> {
+        self.require_known_inventory()?;
+        if !(1..=20).contains(&input.target_units) || input.budget_minor < 0 {
+            return Err(WorkdeckError::InvalidInput(
+                "use 1 to 20 units and a non-negative budget".into(),
+            ));
+        }
+        let currency = UnitCode::new(&input.currency)?;
+        let estimate = |qty| {
+            tallier_bom::assess_inventory(
+                &self.catalog,
+                &input.product_sku,
+                qty,
+                &currency,
+                |code| {
+                    let item = self.catalog.sku(code)?;
+                    // Legacy CSV columns did not distinguish free from unknown.
+                    let price = (item.unit_cost_minor > 0).then_some(item.unit_cost_minor);
+                    Some(tallier_bom::InventoryItem {
+                        available_qty: self.ledger.balance_of(&format!("bin:raw:{code}")).ok()?,
+                        unit_price_minor: price,
+                        currency: item.currency.clone(),
+                    })
+                },
+            )
+        };
+        let requested = estimate(input.target_units)?;
+        let mut affordable = None;
+        let needs_review = requested.total_minor.is_none_or(|n| n > input.budget_minor);
+        if needs_review && requested.total_minor.is_some() {
+            for qty in (1..input.target_units).rev() {
+                let candidate = estimate(qty)?;
+                if candidate
+                    .total_minor
+                    .is_some_and(|n| n <= input.budget_minor)
+                {
+                    affordable = Some(candidate);
+                    break;
+                }
+            }
+        }
+        Ok(BatchAssessment {
+            source: self.source,
+            budget_minor: input.budget_minor,
+            needs_review,
+            shortfall_count: requested.shortfall_count,
+            requested,
+            affordable,
+        })
     }
 
     /// Computes an MRP-lite [`ShortageReport`] against live warehouse stock bins.
@@ -359,6 +565,7 @@ U1,MCU-F405,1,0
         target_units: i64,
         currency: &str,
     ) -> Result<ShortageReport, WorkdeckError> {
+        self.require_known_inventory()?;
         let unit = UnitCode::new(currency)?;
         Ok(plan_material_shortages(
             &self.catalog,
@@ -375,6 +582,7 @@ U1,MCU-F405,1,0
         &mut self,
         input: ReceiveStockInput,
     ) -> Result<JournalEntry, WorkdeckError> {
+        self.require_write()?;
         if input.qty <= 0 {
             return Err(WorkdeckError::InvalidInput(
                 "received stock quantity must be positive".into(),
@@ -432,6 +640,7 @@ U1,MCU-F405,1,0
         &mut self,
         draft: JournalDraft,
     ) -> Result<JournalEntry, WorkdeckError> {
+        self.require_write()?;
         Ok(self.ledger.post_entry(draft, Utc::now())?)
     }
 
@@ -442,6 +651,7 @@ U1,MCU-F405,1,0
         currency: &str,
     ) -> Result<ProjectPnl, WorkdeckError> {
         let unit = UnitCode::new(currency)?;
+        self.require_known_inventory()?;
         Ok(self.ledger.project_pnl(project_id, &unit)?)
     }
 }
@@ -452,6 +662,10 @@ pub fn register_ops_actions(
     registry: &mut ActionRegistry,
     ops: Arc<RwLock<OpcOpsEngine>>,
 ) -> Result<(), WorkdeckError> {
+    let write_enabled = ops
+        .read()
+        .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?
+        .can_write();
     let handlers: Vec<Arc<dyn ActionHandler>> = vec![
         Arc::new(OpsPlanShortagesAction {
             ops: Arc::clone(&ops),
@@ -468,7 +682,9 @@ pub fn register_ops_actions(
         Arc::new(OpsLedgerPostAction { ops }),
     ];
     for handler in handlers {
-        registry.register(handler)?;
+        if write_enabled || handler.descriptor().risk_tier == RiskTier::L0ReadOnly {
+            registry.register(handler)?;
+        }
     }
     Ok(())
 }

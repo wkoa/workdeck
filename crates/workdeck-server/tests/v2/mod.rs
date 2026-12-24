@@ -1,0 +1,493 @@
+//! Tests shared by the personal workspace and migration scenarios.
+use super::*;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+async fn request(
+    server: &RunningServer,
+    cookie: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> TestResult<RawHttpResponse> {
+    http_request_with_cookie(server.addr, method, path, Some(cookie), body.as_ref()).await
+}
+
+async fn setup(server: &RunningServer, personal: bool) -> TestResult<String> {
+    let resp=request(server,"","POST","/api/auth/setup",Some(json!({
+        "organization_name":"Example Workshop","display_name":"Alice","email":"alice@example.com",
+        "password":Uuid::new_v4().to_string(),"personal":personal,
+    }))).await?;
+    assert_eq!(resp.status, 201);
+    extract_cookie_pair(&resp)
+}
+
+#[tokio::test]
+async fn legacy_upgrade_keeps_original_and_disables_live_writes() -> TestResult {
+    let dir = TempDataDir::new("v1-upgrade")?;
+    let path = dir.path().join("state.json");
+    let server = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let cookie = setup(&server, false).await?;
+    drop(server);
+    let mut prior: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    prior["schema_version"] = json!(1);
+    prior
+        .as_object_mut()
+        .ok_or("expected object")?
+        .remove("operations");
+    let original = serde_json::to_vec(&prior)?;
+    std::fs::write(&path, &original)?;
+    let server = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let status = request(&server, &cookie, "GET", "/api/ops/overview", None)
+        .await?
+        .json()?;
+    assert_eq!(status["source"], "unverified");
+    assert_eq!(status["writes_enabled"], false);
+    assert!(status["default_project_pnl"].is_null());
+    let actions = request(&server, &cookie, "GET", "/api/actions", None)
+        .await?
+        .json()?;
+    let list = actions["actions"].as_array().ok_or("actions")?;
+    assert!(list.iter().any(|v| v["name"] == "ops.bom.plan_shortages"));
+    for key in ["ops.bom.import_csv", "ops.ledger.post", "ops.stock.receive"] {
+        assert!(!list.iter().any(|v| v["name"] == key));
+    }
+    for (route, body) in [
+        (
+            "/api/ops/bom/import-csv",
+            json!({"bom_id":"b","revision":"1","product_sku":"KIT","csv_text":"SKU,Qty\nPART,1\n"}),
+        ),
+        (
+            "/api/ops/stock/receive",
+            json!({"sku":"PART","qty":10,"memo":"Test"}),
+        ),
+        (
+            "/api/ops/ledger/entries",
+            json!({"memo":"test","postings":[]}),
+        ),
+    ] {
+        assert_eq!(
+            request(&server, &cookie, "POST", route, Some(body))
+                .await?
+                .status,
+            403,
+            "{route}"
+        );
+    }
+    let exported = request(&server, &cookie, "GET", "/api/admin/export", None)
+        .await?
+        .json()?;
+    let snapshot: Value =
+        serde_json::from_str(exported["snapshot_json"].as_str().ok_or("backup")?)?;
+    assert_eq!(snapshot["schema_version"], 2);
+    assert_eq!(snapshot["operations"]["source"], "unverified");
+    let legacy: Vec<_> = std::fs::read_dir(dir.path())?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("state.v1-"))
+        .collect();
+    assert_eq!(legacy.len(), 1);
+    assert_eq!(std::fs::read(legacy[0].path())?, original);
+    drop(server);
+    let again = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(
+        request(&again, &cookie, "GET", "/api/ops/overview", None)
+            .await?
+            .json()?["source"],
+        "unverified"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn corrupted_restore_never_replaces_live_state() -> TestResult {
+    let state = workdeck_core::WorkdeckState::with_demo_seed()?;
+    let before = state.export_snapshot()?;
+    for mut bad in [
+        serde_json::to_value(&before)?,
+        serde_json::to_value(&before)?,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bad.1["organization_name"] = json!("Rejected Org");
+        if bad.0 == 0 {
+            bad.1["operations"]["archive"]["sha256"] = json!("bad-checksum");
+        } else {
+            bad.1["schema_version"] = json!(99);
+        }
+        let result = state.restore_snapshot(serde_json::from_value(bad.1)?);
+        assert!(result.is_err());
+        assert_eq!(state.export_snapshot()?, before);
+    }
+    let mut other = before.clone();
+    other.organization_name = "Not Saved".into();
+    let err = state.install_snapshot(other, |_| {
+        Err::<(), _>(workdeck_core::WorkdeckError::Internal("fixture".into()))
+    });
+    assert!(err.is_err());
+    assert_eq!(state.export_snapshot()?, before);
+    Ok(())
+}
+
+async fn personal(server: &RunningServer, cookie: &str) -> TestResult<Value> {
+    let r = request(server, cookie, "GET", "/api/personal", None).await?;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body_bytes));
+    r.json()
+}
+
+async fn send(
+    server: &RunningServer,
+    cookie: &str,
+    rev: u64,
+    cmd: Value,
+) -> TestResult<RawHttpResponse> {
+    request(
+        server,
+        cookie,
+        "POST",
+        "/api/personal/commands",
+        Some(json!({
+            "request_id":Uuid::new_v4(),"expected_revision":rev,"command":cmd
+        })),
+    )
+    .await
+}
+
+async fn ok(server: &RunningServer, cookie: &str, rev: u64, cmd: Value) -> TestResult<Value> {
+    let r = send(server, cookie, rev, cmd).await?;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body_bytes));
+    Ok(r.json()?["target"].clone())
+}
+
+#[tokio::test]
+async fn consent_is_separate_from_review_and_replays_are_persistent() -> TestResult {
+    let dir = TempDataDir::new("personal-restart")?;
+    let server = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(
+        request(&server, "", "GET", "/api/personal", None)
+            .await?
+            .status,
+        401
+    );
+    let cookie = setup(&server, true).await?;
+    let c = &cookie;
+    let meta = personal(&server, c).await?;
+    assert_eq!(meta["desk"]["preferred"], true);
+    let project = ok(
+        &server,
+        c,
+        1,
+        json!({"kind":"project","name":"Private project"}),
+    )
+    .await?;
+    let task = ok(
+        &server,
+        c,
+        2,
+        json!({"kind":"plan","project_id":project,"brief":meta["sample"]["zh"]}),
+    )
+    .await?;
+    let start = json!({"kind":"start","task_id":task,"mode":"rules"});
+    let run = ok(&server, c, 3, start.clone()).await?;
+    let next = send(&server, c, 3, start).await?;
+    assert_eq!(next.status, 409);
+    let view = personal(&server, c).await?;
+    let draft = &view["desk"]["projects"][0]["tasks"][0]["runs"][0];
+    assert_eq!(draft["status"], "review");
+    assert_eq!(
+        draft["draft"]["entries"].as_array().ok_or("entries")?.len(),
+        6
+    );
+    ok(
+        &server,
+        c,
+        4,
+        json!({"kind":"accept","run_id":run,"artifact_id":draft["artifact_id"],"confirmed":true}),
+    )
+    .await?;
+    let proposal = ok(
+        &server,
+        c,
+        5,
+        json!({"kind":"reflect","run_id":run,"rule":null}),
+    )
+    .await?;
+    let decision =
+        json!({"kind":"decide","project_id":project,"proposal_id":proposal,"enable":true});
+    let first = send(&server, c, 6, decision.clone()).await?;
+    assert_eq!(first.status, 202);
+    let pending = first.json()?["consent"]["requestId"].clone();
+    let confirm_url = "/api/personal/confirm";
+    let refuse = json!({"requestId":pending,"approved":false});
+    let r = request(&server, c, "POST", confirm_url, Some(refuse)).await?;
+    assert_eq!(r.status, 200);
+    assert_eq!(personal(&server, c).await?["desk"]["revision"], 6);
+    let second = send(&server, c, 6, decision).await?;
+    assert_eq!(second.status, 202);
+    let accept = json!({"requestId":second.json()?["consent"]["requestId"],"approved":true});
+    let r = request(&server, c, "POST", confirm_url, Some(accept.clone())).await?;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body_bytes));
+    assert_ne!(
+        request(&server, c, "POST", confirm_url, Some(accept))
+            .await?
+            .status,
+        200
+    );
+    let result = personal(&server, c).await?;
+    assert_eq!(result["desk"]["revision"], 7);
+    assert_eq!(result["desk"]["projects"][0]["versions"][1]["version"], 2);
+    let shared = request(&server, c, "GET", "/api/tasks", None)
+        .await?
+        .json()?;
+    assert!(!shared.to_string().contains("Private project"));
+    drop(server);
+    let restored = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(personal(&restored, c).await?["desk"], result["desk"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn parallel_delivery_is_idempotent_and_cross_user_reviews_are_rejected() -> TestResult {
+    let server = spawn_server_with_config(true, None).await?;
+    let mutation = json!({"request_id":Uuid::new_v4(),"expected_revision":0,"command":{"kind":"project","name":"Private pilot"}});
+    let post = || {
+        request(
+            &server,
+            "",
+            "POST",
+            "/api/personal/commands",
+            Some(mutation.clone()),
+        )
+    };
+    let (a, b) = tokio::join!(post(), post());
+    let (a, b) = (a?.json()?, b?.json()?);
+    assert_eq!(a["target"], b["target"]);
+    assert_ne!(a["replayed"], b["replayed"]);
+    assert_eq!(
+        personal(&server, "").await?["desk"]["projects"]
+            .as_array()
+            .ok_or("projects")?
+            .len(),
+        1
+    );
+    let bob = request(
+        &server,
+        "",
+        "POST",
+        "/api/auth/demo-switch",
+        Some(json!({"email":"bob@example.com"})),
+    )
+    .await?;
+    let cookie = extract_cookie_pair(&bob)?;
+    let view = personal(&server, &cookie).await?;
+    assert_eq!(view["desk"]["projects"], json!([]));
+    assert_eq!(
+        request(&server, &cookie, "GET", "/api/personal/workflows", None)
+            .await?
+            .status,
+        403
+    );
+    let admin = request(&server, "", "GET", "/api/personal/workflows", None)
+        .await?
+        .json()?;
+    assert_eq!(admin["workflows"].as_array().ok_or("reports")?.len(), 4);
+    let result = send(
+        &server,
+        &cookie,
+        0,
+        json!({"kind":"plan","project_id":a["target"],"brief":view["sample"]["en"]}),
+    )
+    .await?;
+    assert_eq!(result.status, 404);
+    let report = request(
+        &server,
+        &cookie,
+        "POST",
+        "/api/personal/batch",
+        Some(json!({
+            "product_sku":"VISION-BOX-V1","target_units":10,"budget_minor":20000,"currency":"USD"
+        })),
+    )
+    .await?
+    .json()?;
+    assert_eq!(report["requested"]["total_minor"], 20700);
+    assert_eq!(report["affordable"]["target_units"], 9);
+    assert_eq!(report["affordable"]["total_minor"], 16950);
+    assert_eq!(report["shortfall_count"], 3);
+    assert_eq!(report["needs_review"], true);
+    assert_eq!(
+        request(
+            &server,
+            &cookie,
+            "POST",
+            "/api/personal/magpie",
+            Some(json!({}))
+        )
+        .await?
+        .status,
+        403
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_binding_is_local_and_portable_restore_requires_rebinding() -> TestResult {
+    let dir = TempDataDir::new("model-ref")?;
+    let server = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    let c = setup(&server, true).await?;
+    let secret = Uuid::new_v4().to_string();
+    let file = dir.path().join("state.json");
+    let cfg = json!({"provider_name":"Fixture","base_url":"https://model.example.com/v1","model":"test","api_key":secret,"enabled":true});
+    let response = request(&server, &c, "PUT", "/api/admin/llm", Some(cfg.clone())).await?;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.json()?["has_api_key"], true);
+    assert!(!response.json()?.to_string().contains(&secret));
+    let raw = std::fs::read_to_string(&file)?;
+    assert!(!raw.contains(&secret));
+    let saved: Value = serde_json::from_str(&raw)?;
+    assert!(saved["llm_binding"].is_string());
+    assert!(saved["llm_config"].get("api_key").is_none());
+    let exported = request(&server, &c, "GET", "/api/admin/export", None)
+        .await?
+        .json()?;
+    assert!(!exported.to_string().contains(&secret));
+    drop(server);
+    let next = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert_eq!(
+        request(&next, &c, "GET", "/api/admin/llm", None)
+            .await?
+            .json()?["has_api_key"],
+        true
+    );
+    let altered = request(
+        &next,
+        &c,
+        "PUT",
+        "/api/admin/llm",
+        Some(json!({"base_url":"https://other.example.com/v1"})),
+    )
+    .await?;
+    assert_eq!(altered.status, 400);
+    let restored = request(&next, &c, "POST", "/api/admin/restore", Some(exported)).await?;
+    assert_eq!(restored.json()?["model_rebind_required"], true);
+    let cleared = request(&next, &c, "GET", "/api/admin/llm", None)
+        .await?
+        .json()?;
+    assert_eq!(cleared["enabled"], false);
+    assert_eq!(cleared["has_api_key"], false);
+    drop(next);
+    let mut legacy = saved;
+    legacy["schema_version"] = json!(1);
+    legacy["llm_config"] = cfg;
+    legacy
+        .as_object_mut()
+        .ok_or("snapshot")?
+        .remove("llm_binding");
+    std::fs::write(&file, serde_json::to_vec(&legacy)?)?;
+    let migrated = spawn_server_with_config(false, Some(dir.path().to_owned())).await?;
+    assert!(!std::fs::read_to_string(&file)?.contains(&secret));
+    assert_eq!(
+        request(&migrated, &c, "GET", "/api/admin/llm", None)
+            .await?
+            .json()?["has_api_key"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_routes_and_four_entrypoint_projections_match_the_fixture() -> TestResult {
+    use std::collections::{BTreeMap, BTreeSet};
+    let baseline: Value = serde_json::from_str(include_str!("contract.json"))?;
+    let server = spawn_server_with_config(true, None).await?;
+    let index = request(&server, "", "GET", "/", None).await?;
+    let html = String::from_utf8(index.body_bytes)?;
+    for old in baseline["legacy_views"].as_array().ok_or("view list")? {
+        let view = old.as_str().ok_or("view")?;
+        assert!(html.contains(&format!("id=\"view-{view}\"")));
+    }
+    assert!(html.contains("id=\"view-today\""));
+    let api = request(&server, "", "GET", "/api/actions", None)
+        .await?
+        .json()?;
+    let direct: BTreeMap<_, _> = api["actions"]
+        .as_array()
+        .ok_or("list")?
+        .iter()
+        .map(|d| {
+            (
+                d["name"].as_str().unwrap_or_default(),
+                json!({"tier":d["risk_tier"],"scopes":d["required_scopes"]}),
+            )
+        })
+        .collect();
+    assert_eq!(json!(direct), baseline["catalog"]);
+    let workflows = request(&server, "", "GET", "/api/sops", None)
+        .await?
+        .json()?;
+    let sops: BTreeMap<_, _> = workflows["sops"]
+        .as_array()
+        .ok_or("list")?
+        .iter()
+        .map(|s| {
+            (
+                s["id"].as_str().unwrap_or_default(),
+                json!({"digest":s["digest"],"tools":s["allowed_tools"]}),
+            )
+        })
+        .collect();
+    assert_eq!(json!(sops), baseline["procedures"]);
+    let state = workdeck_core::WorkdeckState::with_demo_seed()?;
+    let alice = state.get_user("user-alice")?.ok_or("demo user")?;
+    let ctx = workdeck_core::org::execution_context_for_user(&alice, Some("copilot".into()));
+    let tools = state.cordon_openai_tools_for(&ctx);
+    let model: BTreeSet<_> = tools
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .map(workdeck_core::decode_openai_tool_name)
+        .collect();
+    let expected: BTreeSet<_> = direct
+        .iter()
+        .filter(|(_, v)| v["tier"] != "l3_forbidden")
+        .map(|(k, _)| k.to_string())
+        .collect();
+    assert_eq!(model, expected);
+    let mcp = request(
+        &server,
+        "",
+        "POST",
+        "/api/mcp",
+        Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})),
+    )
+    .await?
+    .json()?;
+    let mcp_names: BTreeSet<_> = mcp["result"]["tools"]
+        .as_array()
+        .ok_or("tools")?
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .map(str::to_owned)
+        .collect();
+    let external = expected
+        .into_iter()
+        .filter(|name| !name.starts_with("ops."))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(mcp_names, external);
+    assert!(model.iter().all(|n| !n.starts_with("personal.")));
+    let profiles: Vec<Value> = serde_json::from_str(include_str!("connectors.json"))?;
+    let mut names = BTreeSet::new();
+    for profile in profiles {
+        let key = profile["id"].as_str().ok_or("id")?;
+        assert!(names.insert(key.to_owned()));
+        for field in ["candidate", "input", "host", "endpoint", "gate", "fallback"] {
+            assert!(profile[field].as_str().is_some_and(|s| !s.is_empty()));
+        }
+        if key == "magpie" {
+            assert_eq!(profile["host"], "single_owner_loopback");
+        } else {
+            assert_eq!(profile["status"], "planned");
+        }
+    }
+    assert_eq!(names.len(), 4);
+    Ok(())
+}

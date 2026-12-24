@@ -127,6 +127,7 @@ pub struct BacklinksView {
 /// bidirectional backlinks.
 #[derive(Debug)]
 pub struct WorkspaceStore {
+    pub(crate) personal: crate::personal::PersonalState,
     organization_name: String,
     initialized: bool,
     departments: Vec<Department>,
@@ -148,6 +149,7 @@ pub struct WorkspaceStore {
     blobs_meta: Vec<BlobMetadata>,
     webhooks: WebhookManager,
     llm_config: LlmProviderConfig,
+    pub(crate) llm_binding: Option<Uuid>,
     oidc_config: OidcProviderConfig,
     mail: MailStore,
     drive: DriveStore,
@@ -159,6 +161,7 @@ impl Default for WorkspaceStore {
     fn default() -> Self {
         Self {
             organization_name: "Workdeck Workspace".to_string(),
+            personal: Default::default(),
             initialized: false,
             departments: Vec::new(),
             users: Vec::new(),
@@ -179,6 +182,7 @@ impl Default for WorkspaceStore {
             blobs_meta: Vec::new(),
             webhooks: WebhookManager::new(),
             llm_config: LlmProviderConfig::default(),
+            llm_binding: None,
             oidc_config: OidcProviderConfig::default(),
             mail: MailStore::new(),
             drive: DriveStore::new(),
@@ -198,6 +202,8 @@ impl WorkspaceStore {
     pub fn to_snapshot(&self) -> PersistedWorkspaceSnapshot {
         PersistedWorkspaceSnapshot {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
+            operations: Default::default(),
+            personal: self.personal.clone(),
             organization_name: self.organization_name.clone(),
             initialized: self.initialized,
             departments: self.departments.clone(),
@@ -217,7 +223,15 @@ impl WorkspaceStore {
             incoming_webhooks: self.webhooks.incoming_records().to_vec(),
             outgoing_webhooks: self.webhooks.outgoing_records().to_vec(),
             webhook_deliveries: self.webhooks.delivery_records().to_vec(),
-            llm_config: self.llm_config.clone(),
+            llm_config: if self.llm_binding.is_some() {
+                LlmProviderConfig {
+                    api_key: None,
+                    ..self.llm_config.clone()
+                }
+            } else {
+                self.llm_config.clone()
+            },
+            llm_binding: self.llm_binding,
             oidc_config: self.oidc_config.clone(),
             mail_messages: self.mail.all_messages().to_vec(),
             drive_folders: self.drive.folders().to_vec(),
@@ -230,7 +244,14 @@ impl WorkspaceStore {
     /// Reconstructs a [`WorkspaceStore`] from a [`PersistedWorkspaceSnapshot`], rebuilding
     /// the [`WorkspaceGraph`] document/card indexes and bidirectional task link tables.
     pub fn from_snapshot(snapshot: PersistedWorkspaceSnapshot) -> Result<Self, WorkdeckError> {
+        if !(1..=SNAPSHOT_SCHEMA_VERSION).contains(&snapshot.schema_version) {
+            return Err(WorkdeckError::InvalidInput(
+                "unsupported workspace snapshot version".into(),
+            ));
+        }
+        snapshot.personal.validate()?;
         let mut store = Self {
+            personal: snapshot.personal,
             organization_name: snapshot.organization_name,
             initialized: snapshot.initialized,
             departments: snapshot.departments,
@@ -256,6 +277,7 @@ impl WorkspaceStore {
                 snapshot.webhook_deliveries,
             ),
             llm_config: snapshot.llm_config,
+            llm_binding: snapshot.llm_binding,
             oidc_config: snapshot.oidc_config,
             mail: MailStore::from_messages(snapshot.mail_messages),
             drive: DriveStore::from_parts(snapshot.drive_folders, snapshot.drive_files),
@@ -275,7 +297,31 @@ impl WorkspaceStore {
             }
         }
 
-        for task in snapshot.tasks {
+        // Old exports used chat-message references for mail. Only upgrade
+        // an unambiguous pair with the original source URI and reverse link.
+        let mail_links: BTreeSet<_> = store
+            .mail
+            .all_messages()
+            .iter()
+            .filter_map(|m| m.linked_task_id.as_ref().map(|t| (t.clone(), m.id.clone())))
+            .collect();
+        for mut task in snapshot.tasks {
+            if let Some(id) = task
+                .description
+                .lines()
+                .next()
+                .and_then(|s| s.strip_prefix("Source: workgraph://mail/"))
+            {
+                if mail_links.contains(&(task.id.clone(), id.to_string()))
+                    && !store.messages.iter().any(|m| m.id == id)
+                {
+                    for source in &mut task.linked_entities {
+                        if source.kind == EntityKind::Message && source.id == id {
+                            *source = EntityRef::new(EntityKind::Mail, id)?;
+                        }
+                    }
+                }
+            }
             let task_ref = task.entity_ref()?;
             let targets: BTreeSet<EntityRef> = task.linked_entities.iter().cloned().collect();
             store.update_task_edges(&task_ref, targets);
@@ -2997,6 +3043,7 @@ impl WorkspaceStore {
         config: LlmProviderConfig,
     ) -> Result<PublicLlmConfigView, WorkdeckError> {
         validate_llm_config(&config)?;
+        self.llm_binding = None;
         self.llm_config = config;
         Ok(self.llm_config.to_public_view())
     }
@@ -3175,7 +3222,7 @@ impl WorkspaceStore {
             mail.body.trim()
         );
         let mut linked_entities = Vec::new();
-        if let Ok(msg_ref) = EntityRef::new(EntityKind::Message, &mail.id) {
+        if let Ok(msg_ref) = EntityRef::new(EntityKind::Mail, &mail.id) {
             linked_entities.push(msg_ref);
         }
         let task = self.create_task(CreateTaskInput {
@@ -3324,6 +3371,14 @@ impl WorkspaceStore {
         target_folder_id: &str,
     ) -> Result<DriveFile, WorkdeckError> {
         self.drive.move_file(file_id, target_folder_id)
+    }
+
+    pub(crate) fn describe_drive_file(
+        &mut self,
+        id: &str,
+        description: String,
+    ) -> Result<DriveFile, WorkdeckError> {
+        self.drive.describe(id, description)
     }
 
     /// Permanently deletes a Shared Team Drive file entry.

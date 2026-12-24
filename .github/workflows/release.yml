@@ -53,6 +53,7 @@ jobs:
       - name: Check JS syntax
         run: |
           node --check web/app.js
+          node --check web/personal.js
           node --check desktop-tauri/launcher/app.js
 
   server:

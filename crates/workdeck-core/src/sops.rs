@@ -23,6 +23,18 @@ use workgraph_schema::{
 
 use crate::error::WorkdeckError;
 
+/// Aggregate-only observations. Raw parameters, approver names and notes
+/// remain in the original restricted trace store.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkflowObservation {
+    pub sop_id: String,
+    pub version: String,
+    pub runs: usize,
+    pub interventions: usize,
+    pub rejections: usize,
+    pub suggestions: Vec<waybook_eval::SopPatchSuggestion>,
+}
+
 /// Clean-room embedded SOP for conference panel triage and consented app restart.
 pub const ANDROID_PANEL_TRIAGE_SOP: &str = r#"---
 id: android-panel-triage
@@ -445,6 +457,42 @@ impl SopManager {
     /// Lists metadata summaries for all registered SOPs.
     pub fn list_sops(&self) -> Vec<SopSummary> {
         self.specs.values().map(SopSummary::from).collect()
+    }
+
+    /// Inspect existing executable workflows in place. Never mutate a spec
+    /// or turn a reviewer note into an instruction for a subsequent run.
+    pub fn observations(&self) -> Result<Vec<WorkflowObservation>, WorkdeckError> {
+        let tools = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(|d| d.risk_tier != CordonRiskTier::L3Forbidden)
+            .map(|d| d.name)
+            .collect();
+        self.specs
+            .values()
+            .map(|spec| {
+                let mut traces = self.load_traces(&spec.id)?;
+                for step in traces.iter_mut().flat_map(|t| &mut t.steps) {
+                    step.intervention_note = None;
+                    if let waybook_runtime::StepOutcome::RejectedByHuman { reason, .. } =
+                        &mut step.outcome
+                    {
+                        *reason = "Manual rejection".into();
+                    }
+                }
+                let report = waybook_eval::analyze_drift(spec, &traces, &tools, Default::default())
+                    .map_err(|e| WorkdeckError::Internal(e.to_string()))?;
+                Ok(WorkflowObservation {
+                    sop_id: spec.id.clone(),
+                    version: spec.version.clone(),
+                    runs: report.total_runs,
+                    interventions: report.total_interventions,
+                    rejections: report.total_rejections,
+                    suggestions: waybook_eval::propose_sop_revisions(spec, &report),
+                })
+            })
+            .collect()
     }
 
     /// Lists all currently suspended SOP run checkpoints awaiting human decision.
