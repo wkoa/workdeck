@@ -42,6 +42,15 @@ pub const PENDING_OIDC_TTL_SECS: u64 = 600;
 /// Maximum number of concurrent in-flight OIDC transactions held in memory.
 pub const MAX_PENDING_OIDC_ENTRIES: usize = 1024;
 
+/// Lifetime of a pending 6-digit email verification or password reset code (15 minutes).
+pub const PENDING_EMAIL_CODE_TTL_SECS: u64 = 15 * 60;
+
+/// Maximum number of concurrent pending email verification codes tracked in memory.
+pub const MAX_PENDING_EMAIL_CODE_ENTRIES: usize = 2048;
+
+/// Maximum failed verification attempts permitted before a pending email code is invalidated.
+pub const MAX_EMAIL_CODE_ATTEMPTS: u32 = 5;
+
 /// Demo-only password assigned to RFC 2606 seeded accounts (`alice@example.com`,
 /// `bob@example.com`, `carol@example.com`) when `--demo` mode is active.
 ///
@@ -316,16 +325,12 @@ pub fn ensure_demo_password_hashes(core: &WorkdeckState) -> Result<(), WorkdeckE
     Ok(())
 }
 
-/// Resolves the authenticated user for an HTTP or WebSocket request.
-///
-/// - If a `workdeck_session` cookie is present, verifies its HMAC-SHA256 signature,
-///   revocation state, expiration, and active user record.
-/// - If no cookie is present and `core.is_demo()` is `true`, falls back seamlessly to
-///   demo Admin `alice@example.com` so existing `--demo` clients work untouched.
-/// - Otherwise returns [`AuthFailure::MissingSession`].
-pub fn resolve_auth(
+/// Resolves the authenticated user for an HTTP or WebSocket request, also checking
+/// per-user session revocation cutoffs tracked in `registry`.
+pub fn resolve_auth_with_registry(
     core: &WorkdeckState,
     sessions: &SessionAuthority,
+    registry: Option<&UserSessionRegistry>,
     headers: &HeaderMap,
 ) -> Result<AuthenticatedUser, AuthFailure> {
     if let Some(token) = extract_session_cookie(headers) {
@@ -336,6 +341,14 @@ pub fn resolve_auth(
             }
             other => AuthFailure::InvalidSession(other.to_string()),
         })?;
+
+        if let Some(reg) = registry {
+            if reg.is_issued_before_revocation(&claims.user_id, claims.issued_at) {
+                return Err(AuthFailure::InvalidSession(
+                    "session revoked after password reset; please sign in again".to_string(),
+                ));
+            }
+        }
 
         let user = core
             .get_user(&claims.user_id)
@@ -368,6 +381,21 @@ pub fn resolve_auth(
     }
 
     Err(AuthFailure::MissingSession)
+}
+
+/// Resolves the authenticated user for an HTTP or WebSocket request.
+///
+/// - If a `workdeck_session` cookie is present, verifies its HMAC-SHA256 signature,
+///   revocation state, expiration, and active user record.
+/// - If no cookie is present and `core.is_demo()` is `true`, falls back seamlessly to
+///   demo Admin `alice@example.com` so existing `--demo` clients work untouched.
+/// - Otherwise returns [`AuthFailure::MissingSession`].
+pub fn resolve_auth(
+    core: &WorkdeckState,
+    sessions: &SessionAuthority,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedUser, AuthFailure> {
+    resolve_auth_with_registry(core, sessions, None, headers)
 }
 
 /// Extracts a named cookie value from HTTP request `Cookie` headers.
@@ -700,6 +728,306 @@ impl PendingOidcStore {
     }
 }
 
+/// Purpose classification scoping single-use 6-digit email verification codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EmailCodePurpose {
+    /// Self-registration email ownership verification code.
+    Registration,
+    /// Password reset verification code.
+    PasswordReset,
+}
+
+impl EmailCodePurpose {
+    const fn tag(&self) -> &'static str {
+        match self {
+            Self::Registration => "registration",
+            Self::PasswordReset => "password_reset",
+        }
+    }
+}
+
+/// Outcome returned when verifying a 6-digit code against [`PendingEmailCodeStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailCodeVerifyOutcome {
+    /// Code matched and was atomically consumed.
+    Verified,
+    /// No code was issued for this `(purpose, email)` or the 15-minute TTL elapsed.
+    MissingOrExpired,
+    /// Code did not match; remaining attempts before invalidation are reported.
+    InvalidCode {
+        /// Remaining verification attempts before lockout.
+        remaining_attempts: u32,
+    },
+    /// Maximum attempts (`5`) reached; the pending code has been invalidated.
+    TooManyAttempts,
+}
+
+struct PendingEmailCodeEntry {
+    code_hash: [u8; 32],
+    created_at: Instant,
+    attempts: u32,
+}
+
+/// Bounded-memory, TTL-enforced (15 min) store of SHA-256-hashed 6-digit email verification
+/// and password reset codes with strict 5-attempt lockout and redacted [`fmt::Debug`].
+pub struct PendingEmailCodeStore {
+    ttl: Duration,
+    max_entries: usize,
+    max_attempts: u32,
+    entries: Mutex<HashMap<(EmailCodePurpose, String), PendingEmailCodeEntry>>,
+}
+
+impl fmt::Debug for PendingEmailCodeStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.entries.lock().map(|m| m.len()).unwrap_or(0);
+        f.debug_struct("PendingEmailCodeStore")
+            .field("ttl_secs", &self.ttl.as_secs())
+            .field("max_entries", &self.max_entries)
+            .field("max_attempts", &self.max_attempts)
+            .field("active_entries", &count)
+            .field("entries", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Default for PendingEmailCodeStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PendingEmailCodeStore {
+    /// Creates a [`PendingEmailCodeStore`] with a 15-minute TTL, 2048-entry cap, and 5-attempt cap.
+    pub fn new() -> Self {
+        Self::with_limits(
+            Duration::from_secs(PENDING_EMAIL_CODE_TTL_SECS),
+            MAX_PENDING_EMAIL_CODE_ENTRIES,
+            MAX_EMAIL_CODE_ATTEMPTS,
+        )
+    }
+
+    /// Creates a [`PendingEmailCodeStore`] with custom TTL, capacity, and attempt limits.
+    pub fn with_limits(ttl: Duration, max_entries: usize, max_attempts: u32) -> Self {
+        Self {
+            ttl,
+            max_entries,
+            max_attempts: max_attempts.max(1),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Generates an OS-RNG 6-digit numeric code, stores only its SHA-256 digest in memory,
+    /// and returns the plaintext 6-digit code for immediate delivery.
+    pub fn issue(&self, purpose: EmailCodePurpose, email: &str) -> String {
+        self.issue_at(purpose, email, Instant::now())
+    }
+
+    /// Issues a 6-digit code anchored at an explicit monotonic timestamp `now`.
+    pub fn issue_at(&self, purpose: EmailCodePurpose, email: &str, now: Instant) -> String {
+        let normalized_email = email.trim().to_ascii_lowercase();
+        let code = generate_six_digit_os_code();
+        let code_hash = hash_email_code(purpose, &normalized_email, &code);
+
+        if let Ok(mut map) = self.entries.lock() {
+            map.retain(|_, entry| now.saturating_duration_since(entry.created_at) < self.ttl);
+            let key = (purpose, normalized_email);
+            if !map.contains_key(&key) && map.len() >= self.max_entries {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.created_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+            map.insert(
+                key,
+                PendingEmailCodeEntry {
+                    code_hash,
+                    created_at: now,
+                    attempts: 0,
+                },
+            );
+        }
+
+        code
+    }
+
+    /// Verifies `candidate_code` in constant time, enforcing TTL and max-5-attempt lockout,
+    /// and atomically consumes the entry upon match.
+    pub fn verify_and_consume(
+        &self,
+        purpose: EmailCodePurpose,
+        email: &str,
+        candidate_code: &str,
+    ) -> EmailCodeVerifyOutcome {
+        self.verify_and_consume_at(purpose, email, candidate_code, Instant::now())
+    }
+
+    /// Verifies `candidate_code` at an explicit monotonic timestamp `now`.
+    pub fn verify_and_consume_at(
+        &self,
+        purpose: EmailCodePurpose,
+        email: &str,
+        candidate_code: &str,
+        now: Instant,
+    ) -> EmailCodeVerifyOutcome {
+        let normalized_email = email.trim().to_ascii_lowercase();
+        let trimmed_code = candidate_code.trim();
+        let key = (purpose, normalized_email.clone());
+
+        let Ok(mut map) = self.entries.lock() else {
+            return EmailCodeVerifyOutcome::MissingOrExpired;
+        };
+
+        let expired = map
+            .get(&key)
+            .map(|entry| now.saturating_duration_since(entry.created_at) >= self.ttl);
+        match expired {
+            None => return EmailCodeVerifyOutcome::MissingOrExpired,
+            Some(true) => {
+                map.remove(&key);
+                return EmailCodeVerifyOutcome::MissingOrExpired;
+            }
+            Some(false) => {}
+        }
+
+        let candidate_hash = hash_email_code(purpose, &normalized_email, trimmed_code);
+        let matched = map
+            .get(&key)
+            .is_some_and(|entry| constant_time_bytes_eq(&entry.code_hash, &candidate_hash));
+
+        if matched {
+            map.remove(&key);
+            return EmailCodeVerifyOutcome::Verified;
+        }
+
+        if let Some(entry) = map.get_mut(&key) {
+            entry.attempts = entry.attempts.saturating_add(1);
+            if entry.attempts >= self.max_attempts {
+                map.remove(&key);
+                return EmailCodeVerifyOutcome::TooManyAttempts;
+            }
+            let remaining = self.max_attempts.saturating_sub(entry.attempts);
+            return EmailCodeVerifyOutcome::InvalidCode {
+                remaining_attempts: remaining,
+            };
+        }
+
+        EmailCodeVerifyOutcome::MissingOrExpired
+    }
+}
+
+fn generate_six_digit_os_code() -> String {
+    // Rejection sampling avoids modulo bias across the 0..1_000_000 range.
+    const UPPER_BOUND: u32 = 4_294_000_000;
+    let mut raw = [0u8; 4];
+    loop {
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let candidate = u32::from_be_bytes(raw);
+        if candidate < UPPER_BOUND {
+            return format!("{:06}", candidate % 1_000_000);
+        }
+    }
+}
+
+fn hash_email_code(purpose: EmailCodePurpose, normalized_email: &str, code: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"workdeck-email-code-v1:");
+    hasher.update(purpose.tag().as_bytes());
+    hasher.update(b":");
+    hasher.update(normalized_email.as_bytes());
+    hasher.update(b":");
+    hasher.update(code.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_slice());
+    out
+}
+
+fn constant_time_bytes_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+const MAX_TRACKED_SESSIONS_PER_USER: usize = 64;
+
+#[derive(Default)]
+struct UserSessionState {
+    active_by_user: HashMap<String, VecDeque<String>>,
+    revoked_before_unix: HashMap<String, i64>,
+}
+
+/// Bounded in-memory registry tracking issued session IDs per user and password-reset
+/// revocation cutoffs so password resets immediately invalidate all active user sessions.
+#[derive(Default)]
+pub struct UserSessionRegistry {
+    inner: Mutex<UserSessionState>,
+}
+
+impl fmt::Debug for UserSessionRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let user_count = self
+            .inner
+            .lock()
+            .map(|s| s.active_by_user.len())
+            .unwrap_or(0);
+        f.debug_struct("UserSessionRegistry")
+            .field("tracked_users", &user_count)
+            .field("sessions", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl UserSessionRegistry {
+    /// Creates an empty [`UserSessionRegistry`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records an active `session_id` issued for `user_id`.
+    pub fn register(&self, user_id: &str, session_id: String) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        let queue = state.active_by_user.entry(user_id.to_string()).or_default();
+        while queue.len() >= MAX_TRACKED_SESSIONS_PER_USER {
+            let _ = queue.pop_front();
+        }
+        queue.push_back(session_id);
+    }
+
+    /// Revokes every currently tracked session for `user_id` inside `sessions` and records
+    /// a `revoked_before_unix` cutoff timestamp (`now_unix`).
+    pub fn revoke_all_for_user(&self, user_id: &str, sessions: &SessionAuthority, now_unix: i64) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        if let Some(mut queue) = state.active_by_user.remove(user_id) {
+            while let Some(sid) = queue.pop_front() {
+                sessions.revoke(&sid);
+            }
+        }
+        state
+            .revoked_before_unix
+            .insert(user_id.to_string(), now_unix);
+    }
+
+    /// Returns `true` when `issued_at` is strictly older than a recorded revocation cutoff.
+    pub fn is_issued_before_revocation(&self, user_id: &str, issued_at: i64) -> bool {
+        let Ok(state) = self.inner.lock() else {
+            return false;
+        };
+        state
+            .revoked_before_unix
+            .get(user_id)
+            .is_some_and(|&cutoff| issued_at < cutoff)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::HeaderValue;
@@ -883,5 +1211,101 @@ mod tests {
             compute_pkce_s256_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
         assert_eq!(rfc_challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
         Ok(())
+    }
+
+    #[test]
+    fn pending_email_code_store_enforces_ttl_attempts_single_use_and_redaction() {
+        let store = PendingEmailCodeStore::with_limits(Duration::from_secs(900), 16, 5);
+        let t0 = Instant::now();
+
+        let reg_code = store.issue_at(EmailCodePurpose::Registration, "NewUser@Example.com", t0);
+        assert_eq!(reg_code.len(), 6);
+        assert!(reg_code.bytes().all(|b| b.is_ascii_digit()));
+
+        // Debug output must redact all codes and emails.
+        let dbg = format!("{store:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains(&reg_code));
+        assert!(!dbg.contains("newuser@example.com"));
+
+        // Purpose separation: registration code cannot satisfy PasswordReset.
+        assert_eq!(
+            store.verify_and_consume_at(
+                EmailCodePurpose::PasswordReset,
+                "newuser@example.com",
+                &reg_code,
+                t0 + Duration::from_secs(10),
+            ),
+            EmailCodeVerifyOutcome::MissingOrExpired
+        );
+
+        // Wrong code decrements remaining attempts; valid code succeeds and consumes single-use entry.
+        assert_eq!(
+            store.verify_and_consume_at(
+                EmailCodePurpose::Registration,
+                "newuser@example.com",
+                "000000",
+                t0 + Duration::from_secs(10),
+            ),
+            if reg_code == "000000" {
+                EmailCodeVerifyOutcome::Verified
+            } else {
+                EmailCodeVerifyOutcome::InvalidCode {
+                    remaining_attempts: 4,
+                }
+            }
+        );
+
+        // Re-issue for deterministic 5-attempt lockout test.
+        let reset_code = store.issue_at(EmailCodePurpose::PasswordReset, "alice@example.com", t0);
+        let wrong = if reset_code == "123456" {
+            "654321"
+        } else {
+            "123456"
+        };
+        for expected_rem in [4, 3, 2, 1] {
+            assert_eq!(
+                store.verify_and_consume_at(
+                    EmailCodePurpose::PasswordReset,
+                    "alice@example.com",
+                    wrong,
+                    t0 + Duration::from_secs(5),
+                ),
+                EmailCodeVerifyOutcome::InvalidCode {
+                    remaining_attempts: expected_rem
+                }
+            );
+        }
+        // 5th wrong attempt triggers TooManyAttempts and evicts the entry.
+        assert_eq!(
+            store.verify_and_consume_at(
+                EmailCodePurpose::PasswordReset,
+                "alice@example.com",
+                wrong,
+                t0 + Duration::from_secs(6),
+            ),
+            EmailCodeVerifyOutcome::TooManyAttempts
+        );
+        assert_eq!(
+            store.verify_and_consume_at(
+                EmailCodePurpose::PasswordReset,
+                "alice@example.com",
+                &reset_code,
+                t0 + Duration::from_secs(7),
+            ),
+            EmailCodeVerifyOutcome::MissingOrExpired
+        );
+
+        // TTL expiry after 15 minutes.
+        let expiring = store.issue_at(EmailCodePurpose::Registration, "ttl@example.com", t0);
+        assert_eq!(
+            store.verify_and_consume_at(
+                EmailCodePurpose::Registration,
+                "ttl@example.com",
+                &expiring,
+                t0 + Duration::from_secs(900),
+            ),
+            EmailCodeVerifyOutcome::MissingOrExpired
+        );
     }
 }

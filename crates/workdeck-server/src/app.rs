@@ -33,22 +33,26 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 use weir_manifest::{SemVer, SignedReleaseManifest};
 use workdeck_core::{
-    normalize_incoming_webhook_payload, paginate_messages, parse_panel_semver,
-    validate_oidc_config, ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput,
-    AttachmentRef, BlobMetadata, CalendarEventUpdate, ChannelKind, CopilotReply,
-    CreateCalendarEventInput, CreateTaskInput, LlmProviderConfig, OidcProviderConfig,
-    PanelInvokeOutcome, PersistedWorkspaceSnapshot, PostMessageInput, PublicUserView,
-    ReceiveStockInput, RsvpStatus, SubmitApprovalInput, TaskFilter, TaskPriority, TaskStatus,
-    TaskUpdate, UserRole, WorkdeckConfig, WorkdeckError, WorkdeckState, DEFAULT_OPS_CHANNEL,
-    DEMO_ANDROID_ARCH, DEMO_ANDROID_CHANNEL, DEMO_ANDROID_PACKAGE, MAX_WEBHOOK_PAYLOAD_BYTES,
-    WIRE_PROTOCOL_VERSION,
+    check_email_allowed_for_self_registration, generate_ics_invite,
+    generate_recommended_dns_records, normalize_incoming_webhook_payload, paginate_messages,
+    parse_panel_semver, validate_email_address, validate_oidc_config, AddDriveFileInput,
+    ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput, AttachmentRef, BlobMetadata,
+    CalendarEventUpdate, ChannelKind, CopilotReply, CreateCalendarEventInput, CreateTaskInput,
+    DnsRecordSpec, DriveScope, LlmProviderConfig, MailDeliveryMode, MailFolder, MailServerConfig,
+    MailServerMode, OidcProviderConfig, PanelInvokeOutcome, PersistedWorkspaceSnapshot,
+    PostMessageInput, PublicUserView, ReceiveStockInput, RegistrationMode,
+    RegistrationPolicyConfig, RsvpStatus, SendMailInput, SmtpTlsMode, SubmitApprovalInput,
+    TaskFilter, TaskPriority, TaskStatus, TaskUpdate, UpsertManagedDomainInput,
+    UpsertManagedServerInput, UserRole, WorkdeckConfig, WorkdeckError, WorkdeckState,
+    ALLOWED_MANAGED_SERVICES, DEFAULT_OPS_CHANNEL, DEMO_ANDROID_ARCH, DEMO_ANDROID_CHANNEL,
+    DEMO_ANDROID_PACKAGE, MAX_WEBHOOK_PAYLOAD_BYTES, WIRE_PROTOCOL_VERSION,
 };
 use workdeck_storage::{
     build_otpauth_uri, content_disposition_for, generate_recovery_codes, normalize_content_type,
     parse_single_byte_range, search_documents, verify_and_consume_recovery_code, verify_totp_code,
     AtomicJsonStore, BlobStore, PasswordHasher, SearchDocument, SessionAuthority, SessionSecret,
     StorageError, StorageStats, TotpSecret, VerifiedBackupBundle, MAX_BLOB_BYTES,
-    MAX_STREAM_BLOB_BYTES,
+    MAX_STREAM_BLOB_BYTES, MIN_PASSWORD_CHARS,
 };
 use workgraph_schema::{Document, DocumentPatch, EntityRef, SchemaError};
 
@@ -56,9 +60,13 @@ use crate::auth::{
     auth_rate_limit_key, build_clear_oidc_tx_cookie, build_clear_session_cookie,
     build_oidc_tx_set_cookie, build_session_set_cookie, compute_pkce_s256_challenge,
     constant_time_str_eq, ensure_demo_password_hashes, extract_cookie_by_name,
-    extract_session_cookie, generate_oidc_token, is_https_request, resolve_auth, AuthRateLimiter,
-    AuthenticatedUser, OidcTransaction, PendingOidcStore, PendingTotpStore, PendingTotpVerify,
-    OIDC_TX_COOKIE_NAME, SESSION_TTL_SECS,
+    extract_session_cookie, generate_oidc_token, is_https_request, resolve_auth_with_registry,
+    AuthRateLimiter, AuthenticatedUser, EmailCodePurpose, EmailCodeVerifyOutcome, OidcTransaction,
+    PendingEmailCodeStore, PendingOidcStore, PendingTotpStore, PendingTotpVerify,
+    UserSessionRegistry, OIDC_TX_COOKIE_NAME, SESSION_TTL_SECS,
+};
+use crate::infra_ops::{
+    probe_managed_server, push_dns_records_to_provider, trigger_server_service_hook,
 };
 use crate::mcp::build_mcp_server;
 use crate::outbound::{
@@ -69,6 +77,7 @@ use crate::realtime::{
     handle_meeting_socket, handle_workspace_socket, is_valid_meeting_id, MeetingSignalingHub,
     WorkspaceRealtimeHub,
 };
+use crate::smtp::{send_smtp_email, test_smtp_connection};
 use crate::ws::{handle_agent_socket, handle_console_socket, validate_console_origin, PanelWsHub};
 
 /// Max JSON request body size accepted by `POST /api/files` (allows 10 MiB binary base64-encoded).
@@ -141,6 +150,10 @@ pub struct ServerState {
     pub pending_totp: Arc<PendingTotpStore>,
     /// Bounded TTL store of in-flight OIDC PKCE `S256` login transactions.
     pub pending_oidc: Arc<PendingOidcStore>,
+    /// Bounded TTL store of SHA-256-hashed 6-digit registration & password reset codes.
+    pub pending_email_codes: Arc<PendingEmailCodeStore>,
+    /// Per-user session registry supporting immediate bulk session revocation on password reset.
+    pub user_sessions: Arc<UserSessionRegistry>,
     /// Static web asset directory (checked before `<exe_dir>/web` and compiled-in assets).
     pub web_dir: PathBuf,
     /// Explicitly configured allowed `Origin` header values for browser WebSockets.
@@ -217,6 +230,8 @@ impl ServerState {
             auth_rate_limiter: Arc::new(AuthRateLimiter::default()),
             pending_totp: Arc::new(PendingTotpStore::new()),
             pending_oidc: Arc::new(PendingOidcStore::new()),
+            pending_email_codes: Arc::new(PendingEmailCodeStore::new()),
+            user_sessions: Arc::new(UserSessionRegistry::new()),
             web_dir: config.web_dir.clone(),
             allowed_origins: config.allowed_origins.clone(),
             allow_local_webhooks: config.allow_local_webhooks,
@@ -239,6 +254,14 @@ impl ServerState {
             })?;
         }
         Ok(())
+    }
+
+    /// Issues a signed HMAC-SHA256 session token for `user_id` and tracks its `session_id`
+    /// in [`UserSessionRegistry`] so password resets immediately revoke all active sessions.
+    pub fn issue_session(&self, user_id: &str) -> Result<String, StorageError> {
+        let (token, claims) = self.sessions.issue(user_id, SESSION_TTL_SECS)?;
+        self.user_sessions.register(user_id, claims.session_id);
+        Ok(token)
     }
 }
 
@@ -277,7 +300,17 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/auth/status", get(api_auth_status))
         .route("/api/auth/setup", post(api_auth_setup))
         .route("/api/auth/login", post(api_auth_login))
+        .route(
+            "/api/auth/register/request-code",
+            post(api_auth_register_request_code),
+        )
         .route("/api/auth/register", post(api_auth_register))
+        .route(
+            "/api/auth/password/request-reset",
+            post(api_auth_password_request_reset),
+        )
+        .route("/api/auth/password/reset", post(api_auth_password_reset))
+        .route("/api/auth/password/change", post(api_auth_password_change))
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/demo-switch", post(api_auth_demo_switch))
         .route("/api/auth/totp/setup", post(api_totp_setup))
@@ -310,6 +343,18 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/api/admin/sso",
             get(api_admin_get_sso).put(api_admin_put_sso),
+        )
+        .route(
+            "/api/admin/registration",
+            get(api_admin_get_registration).put(api_admin_put_registration),
+        )
+        .route(
+            "/api/admin/mail-server",
+            get(api_admin_get_mail_server).put(api_admin_put_mail_server),
+        )
+        .route(
+            "/api/admin/mail-server/test",
+            post(api_admin_test_mail_server),
         )
         .route(
             "/api/admin/llm",
@@ -354,9 +399,37 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/messages/{id}/reactions",
             post(api_toggle_message_reaction),
         )
+        .route("/api/messages/{id}/read", post(api_mark_message_read))
         .route(
             "/api/messages/{id}",
             patch(api_edit_message).delete(api_delete_message),
+        )
+        // Enterprise Mail (Webmail, Drafts, Mail-to-Task & Channel Forward)
+        .route("/api/mail", get(api_list_mail))
+        .route("/api/mail/send", post(api_send_mail))
+        .route("/api/mail/drafts", post(api_save_mail_draft))
+        .route(
+            "/api/mail/{id}",
+            patch(api_update_mail).delete(api_delete_mail),
+        )
+        .route("/api/mail/{id}/to-task", post(api_mail_to_task))
+        .route(
+            "/api/mail/{id}/forward-channel",
+            post(api_mail_forward_channel),
+        )
+        // Shared Team Drive (Folders & Content-Addressed Files)
+        .route(
+            "/api/drive/folders",
+            get(api_list_drive_folders).post(api_create_drive_folder),
+        )
+        .route("/api/drive/folders/{id}", delete(api_delete_drive_folder))
+        .route(
+            "/api/drive/files",
+            get(api_list_drive_files).post(api_add_drive_file),
+        )
+        .route(
+            "/api/drive/files/{id}",
+            patch(api_update_drive_file).delete(api_delete_drive_file),
         )
         // Safe Content-Addressed File Attachments (JSON + Streaming Upload + HTTP Range 206)
         .merge(file_upload_route)
@@ -400,6 +473,7 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/calendar/events/{id}/rsvp",
             post(api_rsvp_calendar_event),
         )
+        .route("/api/calendar/events/{id}/ics", get(api_calendar_event_ics))
         .route(
             "/api/calendar/events/{id}",
             patch(api_update_calendar_event).delete(api_delete_calendar_event),
@@ -424,9 +498,42 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/audit", get(api_list_audit))
         .route("/api/audit/verify", get(api_verify_audit))
         .route("/api/sops", get(api_list_sops))
+        .route("/api/sops/run", post(api_run_global_sop))
         .route("/api/panels/{id}/sop/run", post(api_run_sop))
         .route("/api/sop/pending", get(api_list_pending_sops))
         .route("/api/sop/runs/{run_id}/resume", post(api_resume_sop))
+        // In-App Server, Domain & Mail Infrastructure Operations
+        .route(
+            "/api/infra/domains",
+            get(api_list_infra_domains).post(api_upsert_infra_domain),
+        )
+        .route("/api/infra/domains/{id}", delete(api_delete_infra_domain))
+        .route(
+            "/api/infra/domains/{id}/audit",
+            post(api_audit_infra_domain),
+        )
+        .route(
+            "/api/infra/domains/{id}/apply-dns",
+            post(api_apply_infra_domain_dns),
+        )
+        .route(
+            "/api/infra/domains/{id}/rotate-dkim",
+            post(api_rotate_infra_domain_dkim),
+        )
+        .route(
+            "/api/infra/servers",
+            get(api_list_infra_servers).post(api_upsert_infra_server),
+        )
+        .route("/api/infra/servers/{id}", delete(api_delete_infra_server))
+        .route(
+            "/api/infra/servers/{id}/probe",
+            post(api_probe_infra_server),
+        )
+        .route(
+            "/api/infra/servers/{id}/restart-service",
+            post(api_restart_infra_server_service),
+        )
+        .route("/api/infra/invoke", post(api_invoke_infra_action))
         .route("/api/ota/demo-manifest", get(api_ota_demo_manifest))
         .route("/api/ota/verify", post(api_ota_verify))
         // OPC Hardware + Algorithm Operations (Tallier Ledger, BOM/MRP, Serial Lineage)
@@ -737,8 +844,13 @@ fn api_error(status: StatusCode, code: &'static str, message: impl Into<String>)
 }
 
 fn require_auth(state: &ServerState, headers: &HeaderMap) -> Result<AuthenticatedUser, Response> {
-    resolve_auth(&state.core, &state.sessions, headers)
-        .map_err(|failure| api_error(StatusCode::UNAUTHORIZED, "unauthorized", failure.message()))
+    resolve_auth_with_registry(
+        &state.core,
+        &state.sessions,
+        Some(&state.user_sessions),
+        headers,
+    )
+    .map_err(|failure| api_error(StatusCode::UNAUTHORIZED, "unauthorized", failure.message()))
 }
 
 fn require_admin(auth: &AuthenticatedUser) -> Result<(), Response> {
@@ -1001,8 +1113,18 @@ async fn api_auth_status(State(state): State<ServerState>, headers: HeaderMap) -
         Ok(v) => v,
         Err(err) => return map_workdeck_error(err),
     };
+    let reg_policy = match state.core.registration_policy() {
+        Ok(v) => v,
+        Err(err) => return map_workdeck_error(err),
+    };
     let demo = state.core.is_demo();
-    let auth = resolve_auth(&state.core, &state.sessions, &headers).ok();
+    let auth = resolve_auth_with_registry(
+        &state.core,
+        &state.sessions,
+        Some(&state.user_sessions),
+        &headers,
+    )
+    .ok();
     let user: Option<PublicUserView> = auth.as_ref().map(|a| a.user.to_public_view());
     let demo_users: Vec<PublicUserView> = if demo {
         state
@@ -1025,6 +1147,9 @@ async fn api_auth_status(State(state): State<ServerState>, headers: HeaderMap) -
         "demo_users": demo_users,
         "oidc_enabled": oidc.enabled,
         "oidc_display_name": oidc.display_name,
+        "registration_mode": reg_policy.mode,
+        "allowed_domains": reg_policy.allowed_domains,
+        "require_email_verification": reg_policy.require_email_verification,
     }))
     .into_response();
     resp.headers_mut()
@@ -1080,8 +1205,8 @@ async fn api_auth_setup(
         return map_workdeck_error(err);
     }
 
-    let (token, _) = match state.sessions.issue(&owner.id, SESSION_TTL_SECS) {
-        Ok(pair) => pair,
+    let token = match state.issue_session(&owner.id) {
+        Ok(t) => t,
         Err(err) => return map_storage_error(err),
     };
 
@@ -1192,8 +1317,8 @@ async fn api_auth_login(
         }
     }
 
-    let (token, _) = match state.sessions.issue(&user.id, SESSION_TTL_SECS) {
-        Ok(pair) => pair,
+    let token = match state.issue_session(&user.id) {
+        Ok(t) => t,
         Err(err) => return map_storage_error(err),
     };
 
@@ -1205,9 +1330,197 @@ async fn api_auth_login(
     )
 }
 
+fn is_placeholder_example_host(host: &str) -> bool {
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "example.com" | "example.org" | "example.net"
+    ) || lower.ends_with(".example.com")
+        || lower.ends_with(".example.org")
+        || lower.ends_with(".example.net")
+}
+
+fn validate_password_length_before_consume(password: &str) -> Result<(), Response> {
+    if password.contains('\0') {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_credential",
+            "password must not contain NUL bytes",
+        ));
+    }
+    let len = password.chars().count();
+    if len < MIN_PASSWORD_CHARS {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_credential",
+            format!("password must be at least {MIN_PASSWORD_CHARS} characters"),
+        ));
+    }
+    if len > 256 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_credential",
+            "password must not exceed 256 characters",
+        ));
+    }
+    Ok(())
+}
+
+async fn dispatch_auth_code_email(
+    state: &ServerState,
+    recipient_user_id: Option<&str>,
+    recipient_email: &str,
+    subject: &str,
+    body: &str,
+) -> Result<&'static str, Response> {
+    let mail_cfg = match state.core.mail_server_config() {
+        Ok(c) => c,
+        Err(err) => return Err(map_workdeck_error(err)),
+    };
+
+    let should_try_smtp = mail_cfg.mode != MailServerMode::InternalOnly
+        && !(state.core.is_demo() && is_placeholder_example_host(&mail_cfg.smtp_host));
+
+    let delivery_mode = if should_try_smtp {
+        match send_smtp_email(
+            &mail_cfg,
+            &[recipient_email.to_string()],
+            subject,
+            body,
+            None,
+        )
+        .await
+        {
+            Ok(_) => {
+                let _ = state.core.record_mail_delivery_result(true, None);
+                "smtp"
+            }
+            Err(err) => {
+                let _ = state
+                    .core
+                    .record_mail_delivery_result(false, Some(err.clone()));
+                if state.core.is_demo() {
+                    let _ = state.core.deliver_system_mail(
+                        recipient_user_id,
+                        &mail_cfg.from_address,
+                        recipient_email,
+                        subject,
+                        body,
+                        None,
+                    );
+                    "system_outbox"
+                } else {
+                    let _ = state.persist_snapshot();
+                    return Err(api_error(
+                        StatusCode::BAD_GATEWAY,
+                        "smtp_delivery_failed",
+                        format!("failed to dispatch verification email via SMTP: {err}"),
+                    ));
+                }
+            }
+        }
+    } else {
+        let _ = state.core.deliver_system_mail(
+            recipient_user_id,
+            &mail_cfg.from_address,
+            recipient_email,
+            subject,
+            body,
+            None,
+        );
+        "system_outbox"
+    };
+
+    let _ = state.persist_snapshot();
+    Ok(delivery_mode)
+}
+
+#[derive(Debug, Deserialize)]
+struct RequestEmailCodeBody {
+    email: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RequestRegCodeResponse {
+    sent: bool,
+    delivery_mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    demo_code: Option<String>,
+}
+
+async fn api_auth_register_request_code(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<RequestEmailCodeBody>,
+) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "reg_code") {
+        return resp;
+    }
+
+    let email = match validate_email_address(&req.email) {
+        Ok(e) => e,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let policy = match state.core.registration_policy() {
+        Ok(p) => p,
+        Err(err) => return map_workdeck_error(err),
+    };
+    if let Err(err) = check_email_allowed_for_self_registration(&policy, &email) {
+        return map_workdeck_error(err);
+    }
+
+    match state.core.find_user_by_email(&email) {
+        Ok(Some(_)) => {
+            return api_error(
+                StatusCode::CONFLICT,
+                "email_already_registered",
+                "an account with this email address already exists",
+            );
+        }
+        Ok(None) => {}
+        Err(err) => return map_workdeck_error(err),
+    }
+
+    let code = state
+        .pending_email_codes
+        .issue(EmailCodePurpose::Registration, &email);
+    let subject = "Workdeck Email Verification Code";
+    let body = format!(
+        "Your Workdeck account registration verification code is: {code}\n\nThis code expires in 15 minutes."
+    );
+
+    let delivery_mode = match dispatch_auth_code_email(&state, None, &email, subject, &body).await {
+        Ok(mode) => mode,
+        Err(resp) => return resp,
+    };
+
+    let demo_code = if state.core.is_demo() {
+        Some(code)
+    } else {
+        None
+    };
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(RequestRegCodeResponse {
+            sent: true,
+            delivery_mode,
+            demo_code,
+        }),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 #[derive(Debug, Deserialize)]
 struct AuthRegisterRequest {
-    invite_code: String,
+    #[serde(default, alias = "invite_code")]
+    invite_token: Option<String>,
+    #[serde(default)]
+    verification_code: Option<String>,
     email: String,
     display_name: String,
     #[serde(default)]
@@ -1224,33 +1537,145 @@ async fn api_auth_register(
         return resp;
     }
 
-    let code_trimmed = req.invite_code.trim();
-    if code_trimmed.is_empty() {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "invite_code must not be empty",
+    let invite_trimmed = req
+        .invite_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(code_trimmed) = invite_trimmed {
+        // Validate invite existence and usability BEFORE performing PBKDF2 hashing.
+        let invites = match state.core.list_invites() {
+            Ok(v) => v,
+            Err(err) => return map_workdeck_error(err),
+        };
+        let Some(invite) = invites.iter().find(|i| i.code == code_trimmed) else {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "invite_not_found",
+                "invitation code not found",
+            );
+        };
+        if !invite.is_valid_at(Utc::now()) {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "invite_expired",
+                "invitation code is expired or has reached its maximum uses",
+            );
+        }
+
+        let password_hash = match PasswordHasher::hash_password(&req.password) {
+            Ok(h) => h,
+            Err(err) => return map_storage_error(err),
+        };
+
+        let title = req
+            .title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Workspace Member".to_string());
+
+        let user = match state.core.redeem_invite(
+            code_trimmed,
+            req.email,
+            req.display_name,
+            title,
+            password_hash,
+        ) {
+            Ok(u) => u,
+            Err(err) => return map_workdeck_error(err),
+        };
+
+        if let Err(err) = state.persist_snapshot() {
+            return map_workdeck_error(err);
+        }
+
+        let token = match state.issue_session(&user.id) {
+            Ok(t) => t,
+            Err(err) => return map_storage_error(err),
+        };
+
+        return attach_session_cookie_response(
+            StatusCode::CREATED,
+            json!({ "user": user.to_public_view() }),
+            &token,
+            &headers,
         );
     }
 
-    // Validate invite existence and usability BEFORE performing PBKDF2 hashing.
-    let invites = match state.core.list_invites() {
-        Ok(v) => v,
+    // Self-registration flow governed by RegistrationPolicyConfig (DomainAllowlist or Open).
+    let policy = match state.core.registration_policy() {
+        Ok(p) => p,
         Err(err) => return map_workdeck_error(err),
     };
-    let Some(invite) = invites.iter().find(|i| i.code == code_trimmed) else {
-        return api_error(
-            StatusCode::NOT_FOUND,
-            "invite_not_found",
-            "invitation code not found",
-        );
+    let email = match validate_email_address(&req.email) {
+        Ok(e) => e,
+        Err(err) => return map_workdeck_error(err),
     };
-    if !invite.is_valid_at(Utc::now()) {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "invite_expired",
-            "invitation code is expired or has reached its maximum uses",
-        );
+    if let Err(err) = check_email_allowed_for_self_registration(&policy, &email) {
+        return map_workdeck_error(err);
+    }
+
+    if let Err(resp) = validate_password_length_before_consume(&req.password) {
+        return resp;
+    }
+
+    match state.core.find_user_by_email(&email) {
+        Ok(Some(_)) => {
+            return api_error(
+                StatusCode::CONFLICT,
+                "email_already_registered",
+                "an account with this email address already exists",
+            );
+        }
+        Ok(None) => {}
+        Err(err) => return map_workdeck_error(err),
+    }
+
+    if policy.require_email_verification {
+        let Some(code) = req
+            .verification_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "verification_code_required",
+                "a 6-digit email verification_code is required to complete self-registration",
+            );
+        };
+
+        match state.pending_email_codes.verify_and_consume(
+            EmailCodePurpose::Registration,
+            &email,
+            code,
+        ) {
+            EmailCodeVerifyOutcome::Verified => {}
+            EmailCodeVerifyOutcome::MissingOrExpired => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "verification_code_expired",
+                    "verification code is missing or expired; request a new code",
+                );
+            }
+            EmailCodeVerifyOutcome::InvalidCode { remaining_attempts } => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_verification_code",
+                    format!(
+                        "invalid verification code ({remaining_attempts} attempt(s) remaining)"
+                    ),
+                );
+            }
+            EmailCodeVerifyOutcome::TooManyAttempts => {
+                return api_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "verification_code_locked",
+                    "too many failed verification attempts; please request a fresh code",
+                );
+            }
+        }
     }
 
     let password_hash = match PasswordHasher::hash_password(&req.password) {
@@ -1258,18 +1683,12 @@ async fn api_auth_register(
         Err(err) => return map_storage_error(err),
     };
 
-    let title = req
-        .title
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "Workspace Member".to_string());
-
-    let user = match state.core.redeem_invite(
-        code_trimmed,
-        req.email,
+    let user = match state.core.register_user_direct(
+        email,
         req.display_name,
-        title,
         password_hash,
+        policy.default_role,
+        None,
     ) {
         Ok(u) => u,
         Err(err) => return map_workdeck_error(err),
@@ -1279,8 +1698,8 @@ async fn api_auth_register(
         return map_workdeck_error(err);
     }
 
-    let (token, _) = match state.sessions.issue(&user.id, SESSION_TTL_SECS) {
-        Ok(pair) => pair,
+    let token = match state.issue_session(&user.id) {
+        Ok(t) => t,
         Err(err) => return map_storage_error(err),
     };
 
@@ -1290,6 +1709,279 @@ async fn api_auth_register(
         &token,
         &headers,
     )
+}
+
+#[derive(Debug, Serialize)]
+struct RequestPasswordResetResponse {
+    sent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    demo_code: Option<String>,
+}
+
+async fn api_auth_password_request_reset(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<RequestEmailCodeBody>,
+) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "pw_reset") {
+        return resp;
+    }
+
+    let email = match validate_email_address(&req.email) {
+        Ok(e) => e,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let user_opt = match state.core.find_user_by_email(&email) {
+        Ok(u) => u.filter(|acc| acc.active),
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let mut demo_code = None;
+    if let Some(user) = user_opt {
+        let code = state
+            .pending_email_codes
+            .issue(EmailCodePurpose::PasswordReset, &user.email);
+        let subject = "Workdeck Password Reset Code";
+        let body = format!(
+            "A password reset was requested for your Workdeck account.\nYour 6-digit verification code is: {code}\n\nThis code expires in 15 minutes."
+        );
+
+        let _ = dispatch_auth_code_email(&state, Some(&user.id), &user.email, subject, &body).await;
+        if state.core.is_demo() {
+            demo_code = Some(code);
+        }
+    }
+
+    // Always return generic `{ "sent": true }` to avoid account enumeration in production.
+    let mut resp = (
+        StatusCode::OK,
+        Json(RequestPasswordResetResponse {
+            sent: true,
+            demo_code,
+        }),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+#[derive(Debug, Deserialize)]
+struct PasswordResetConfirmRequest {
+    email: String,
+    code: String,
+    new_password: String,
+}
+
+async fn api_auth_password_reset(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<PasswordResetConfirmRequest>,
+) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "pw_reset") {
+        return resp;
+    }
+
+    let email = match validate_email_address(&req.email) {
+        Ok(e) => e,
+        Err(err) => return map_workdeck_error(err),
+    };
+    if let Err(resp) = validate_password_length_before_consume(&req.new_password) {
+        return resp;
+    }
+
+    match state.pending_email_codes.verify_and_consume(
+        EmailCodePurpose::PasswordReset,
+        &email,
+        &req.code,
+    ) {
+        EmailCodeVerifyOutcome::Verified => {}
+        EmailCodeVerifyOutcome::MissingOrExpired => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "reset_code_expired",
+                "password reset code is missing or expired; please request a new code",
+            );
+        }
+        EmailCodeVerifyOutcome::InvalidCode { remaining_attempts } => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_reset_code",
+                format!("invalid password reset code ({remaining_attempts} attempt(s) remaining)"),
+            );
+        }
+        EmailCodeVerifyOutcome::TooManyAttempts => {
+            return api_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "reset_code_locked",
+                "too many failed reset attempts; please request a new code",
+            );
+        }
+    }
+
+    let user = match state.core.find_user_by_email(&email) {
+        Ok(Some(u)) if u.active => u,
+        Ok(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_reset_request",
+                "unable to reset password for this account",
+            );
+        }
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let new_hash = match PasswordHasher::hash_password(&req.new_password) {
+        Ok(h) => h,
+        Err(err) => return map_storage_error(err),
+    };
+
+    if let Err(err) = state.core.update_user_password_hash(&user.id, new_hash) {
+        return map_workdeck_error(err);
+    }
+
+    // Revoke every existing session issued for this user for defense in depth.
+    state
+        .user_sessions
+        .revoke_all_for_user(&user.id, &state.sessions, Utc::now().timestamp());
+
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    let mut resp = (StatusCode::OK, Json(json!({ "reset": true }))).into_response();
+    let clear_cookie = build_clear_session_cookie(&headers);
+    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+#[derive(Debug, Deserialize)]
+struct PasswordChangeRequest {
+    current_password: String,
+    new_password: String,
+}
+
+async fn api_auth_password_change(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<PasswordChangeRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let current_ok =
+        PasswordHasher::verify_password(&req.current_password, &auth.user.password_hash)
+            .unwrap_or(false);
+    if !current_ok {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_current_password",
+            "current password is incorrect",
+        );
+    }
+
+    let new_hash = match PasswordHasher::hash_password(&req.new_password) {
+        Ok(h) => h,
+        Err(err) => return map_storage_error(err),
+    };
+
+    if let Err(err) = state
+        .core
+        .update_user_password_hash(&auth.user.id, new_hash)
+    {
+        return map_workdeck_error(err);
+    }
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    let mut resp = (StatusCode::OK, Json(json!({ "changed": true }))).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn api_admin_get_registration(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.registration_policy() {
+        Ok(policy) => {
+            let mut resp = Json(policy).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateRegistrationPolicyRequest {
+    #[serde(default)]
+    mode: Option<RegistrationMode>,
+    #[serde(default)]
+    allowed_domains: Option<Vec<String>>,
+    #[serde(default)]
+    require_email_verification: Option<bool>,
+    #[serde(default)]
+    default_role: Option<UserRole>,
+}
+
+async fn api_admin_put_registration(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateRegistrationPolicyRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let existing = match state.core.registration_policy() {
+        Ok(p) => p,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let updated = RegistrationPolicyConfig {
+        mode: req.mode.unwrap_or(existing.mode),
+        allowed_domains: req.allowed_domains.unwrap_or(existing.allowed_domains),
+        require_email_verification: req
+            .require_email_verification
+            .unwrap_or(existing.require_email_verification),
+        default_role: req.default_role.unwrap_or(existing.default_role),
+    };
+
+    match state.core.set_registration_policy(updated) {
+        Ok(saved) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            let mut resp = Json(saved).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
 }
 
 async fn api_auth_logout(State(state): State<ServerState>, headers: HeaderMap) -> Response {
@@ -1373,8 +2065,8 @@ async fn api_auth_demo_switch(
         Err(err) => return map_workdeck_error(err),
     };
 
-    let (token, _) = match state.sessions.issue(&user.id, SESSION_TTL_SECS) {
-        Ok(pair) => pair,
+    let token = match state.issue_session(&user.id) {
+        Ok(t) => t,
         Err(err) => return map_storage_error(err),
     };
 
@@ -2005,8 +2697,8 @@ async fn api_oidc_callback(
         return map_workdeck_error(err);
     }
 
-    let (token, _) = match state.sessions.issue(&user.id, SESSION_TTL_SECS) {
-        Ok(pair) => pair,
+    let token = match state.issue_session(&user.id) {
+        Ok(t) => t,
         Err(err) => return map_storage_error(err),
     };
 
@@ -3373,6 +4065,770 @@ async fn api_delete_message(
     }
 }
 
+async fn api_mark_message_read(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    match state.core.mark_message_read(&id, &auth.user.id) {
+        Ok(read_by) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "message_read",
+                "message_id": id,
+                "user_id": auth.user.id,
+                "read_by": read_by,
+            }));
+            Json(json!({
+                "message_id": id,
+                "read_by": read_by,
+            }))
+            .into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Enterprise Mail (Webmail, SMTP Relay, Drafts & Workspace Bridges)
+// ---------------------------------------------------------------------------
+
+fn parse_mail_folder(raw: &str) -> Option<MailFolder> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "inbox" => Some(MailFolder::Inbox),
+        "sent" => Some(MailFolder::Sent),
+        "drafts" => Some(MailFolder::Drafts),
+        "archive" => Some(MailFolder::Archive),
+        "trash" => Some(MailFolder::Trash),
+        _ => None,
+    }
+}
+
+async fn api_list_mail(State(state): State<ServerState>, headers: HeaderMap, uri: Uri) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let folder = match query_param(&uri, "folder") {
+        Some(raw) if !raw.trim().is_empty() => match parse_mail_folder(&raw) {
+            Some(f) => Some(f),
+            None => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_mail_folder",
+                    format!("unknown mail folder '{raw}'"),
+                );
+            }
+        },
+        _ => None,
+    };
+    let starred_only = query_param(&uri, "starred")
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1"));
+    let unread_only = query_param(&uri, "unread")
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1"));
+    let q = query_param(&uri, "q").filter(|s| !s.trim().is_empty());
+
+    let messages = match state.core.list_mail(
+        &auth.user.id,
+        folder,
+        starred_only,
+        unread_only,
+        q.as_deref(),
+    ) {
+        Ok(m) => m,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let unread_count = match state.core.unread_mail_count(&auth.user.id) {
+        Ok(c) => c,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    Json(json!({
+        "messages": messages,
+        "unread_count": unread_count,
+    }))
+    .into_response()
+}
+
+async fn api_send_mail(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<SendMailInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let (mut sent_msg, external_recipients) = match state.core.send_mail(
+        &auth.user.id,
+        &auth.user.email,
+        &auth.user.display_name,
+        input,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let external_delivery = if !external_recipients.is_empty() {
+        let mail_cfg = state.core.mail_server_config().unwrap_or_default();
+        let should_relay = mail_cfg.mode != MailServerMode::InternalOnly
+            && !(state.core.is_demo() && is_placeholder_example_host(&mail_cfg.smtp_host));
+        if should_relay {
+            match send_smtp_email(
+                &mail_cfg,
+                &external_recipients,
+                &sent_msg.subject,
+                &sent_msg.body,
+                sent_msg.ics_content.as_deref(),
+            )
+            .await
+            {
+                Ok(res) => {
+                    let _ = state.core.update_mail_delivery_status(
+                        &sent_msg.id,
+                        MailDeliveryMode::SmtpOutbound,
+                        "sent_smtp".to_string(),
+                    );
+                    let _ = state.core.record_mail_delivery_result(true, None);
+                    sent_msg.delivery_status = "sent_smtp".to_string();
+                    json!({
+                        "status": "sent_smtp",
+                        "recipients": external_recipients,
+                        "server_response": res.server_response,
+                        "latency_ms": res.latency_ms,
+                    })
+                }
+                Err(err) => {
+                    let status_str = format!("failed_smtp: {err}");
+                    let _ = state.core.update_mail_delivery_status(
+                        &sent_msg.id,
+                        MailDeliveryMode::SmtpOutbound,
+                        status_str.clone(),
+                    );
+                    let _ = state
+                        .core
+                        .record_mail_delivery_result(false, Some(err.clone()));
+                    sent_msg.delivery_status = status_str;
+                    json!({
+                        "status": "failed_smtp",
+                        "recipients": external_recipients,
+                        "error": err,
+                    })
+                }
+            }
+        } else {
+            json!({
+                "status": "queued_external",
+                "recipients": external_recipients,
+                "note": "External SMTP relay not enabled; external recipients queued locally.",
+            })
+        }
+    } else {
+        json!({
+            "status": "internal_only",
+            "recipients": [],
+        })
+    };
+
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    // Broadcast mail_received for internal workspace recipients (never disclosing BCC emails).
+    if let Ok(users) = state.core.list_users() {
+        let mut internal_recipient_ids = Vec::new();
+        let mut seen = BTreeSet::new();
+        for addr in sent_msg
+            .to
+            .iter()
+            .chain(sent_msg.cc.iter())
+            .chain(sent_msg.bcc.iter())
+        {
+            if let Some(u) = users
+                .iter()
+                .find(|u| u.active && u.email.eq_ignore_ascii_case(addr))
+            {
+                if seen.insert(u.id.clone()) {
+                    internal_recipient_ids.push(u.id.clone());
+                }
+            }
+        }
+        if !internal_recipient_ids.is_empty() {
+            state.realtime.broadcast_event(&json!({
+                "type": "mail_received",
+                "thread_id": sent_msg.thread_id,
+                "from": sent_msg.from_address,
+                "from_name": sent_msg.from_name,
+                "subject": sent_msg.subject,
+                "recipient_user_ids": internal_recipient_ids,
+            }));
+        }
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "message": sent_msg,
+            "external_delivery": external_delivery,
+        })),
+    )
+        .into_response()
+}
+
+async fn api_save_mail_draft(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<SendMailInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state.core.save_mail_draft(
+        &auth.user.id,
+        &auth.user.email,
+        &auth.user.display_name,
+        input,
+    ) {
+        Ok(draft) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            (StatusCode::CREATED, Json(json!({ "message": draft }))).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateMailFlagsRequest {
+    #[serde(default)]
+    read: Option<bool>,
+    #[serde(default)]
+    starred: Option<bool>,
+    #[serde(default)]
+    folder: Option<MailFolder>,
+}
+
+async fn api_update_mail(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateMailFlagsRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    match state
+        .core
+        .update_mail_flags(&auth.user.id, &id, req.read, req.starred, req.folder)
+    {
+        Ok(message) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            Json(json!({ "message": message })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_delete_mail(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    match state.core.delete_mail(&auth.user.id, &id) {
+        Ok(permanently_deleted) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            Json(json!({
+                "deleted": true,
+                "permanently_deleted": permanently_deleted,
+            }))
+            .into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_mail_to_task(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state.core.mail_to_task(&auth.user.id, &id) {
+        Ok(task) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "task_updated",
+                "action": "created",
+                "task_id": task.id,
+                "task": task,
+            }));
+            (StatusCode::CREATED, Json(json!({ "task": task }))).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ForwardMailChannelRequest {
+    channel_id: String,
+}
+
+async fn api_mail_forward_channel(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ForwardMailChannelRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let restricted = match restricted_channel_keys_for_user(&state.core, &auth) {
+        Ok(r) => r,
+        Err(err) => return map_workdeck_error(err),
+    };
+    if restricted.contains(&normalize_channel_slug(&req.channel_id)) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "channel_forbidden",
+            "you do not have permission to forward mail into this private or direct channel",
+        );
+    }
+
+    match state
+        .core
+        .forward_mail_to_channel(&auth.user.id, &id, &req.channel_id)
+    {
+        Ok(message) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "message_created",
+                "channel": message.channel,
+                "message": message,
+            }));
+            (StatusCode::CREATED, Json(json!({ "message": message }))).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Team Drive Endpoints
+// ---------------------------------------------------------------------------
+
+fn parse_drive_scope(raw: &str) -> Option<DriveScope> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "company" => Some(DriveScope::Company),
+        "department" => Some(DriveScope::Department),
+        "personal" => Some(DriveScope::Personal),
+        _ => None,
+    }
+}
+
+fn hidden_personal_folder_ids(core: &WorkdeckState, user_id: &str) -> BTreeSet<String> {
+    core.list_drive_folders(Some(DriveScope::Personal), None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.owner_id != user_id)
+        .map(|f| f.id)
+        .collect()
+}
+
+async fn api_list_drive_folders(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let scope = match query_param(&uri, "scope") {
+        Some(raw) if !raw.trim().is_empty() => match parse_drive_scope(&raw) {
+            Some(s) => Some(s),
+            None => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_drive_scope",
+                    format!("unknown drive scope '{raw}'"),
+                );
+            }
+        },
+        _ => None,
+    };
+    let parent_id = query_param(&uri, "parent_id").filter(|s| !s.trim().is_empty());
+
+    match state.core.list_drive_folders(scope, parent_id.as_deref()) {
+        Ok(folders) => {
+            let visible: Vec<_> = folders
+                .into_iter()
+                .filter(|f| f.scope != DriveScope::Personal || f.owner_id == auth.user.id)
+                .collect();
+            Json(json!({ "folders": visible })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateDriveFolderRequest {
+    name: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    scope: DriveScope,
+    #[serde(default)]
+    department_id: Option<String>,
+}
+
+async fn api_create_drive_folder(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateDriveFolderRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state.core.create_drive_folder(
+        req.name,
+        req.parent_id,
+        req.scope,
+        req.department_id,
+        auth.user.id.clone(),
+    ) {
+        Ok(folder) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            if folder.scope != DriveScope::Personal {
+                state.realtime.broadcast_event(&json!({
+                    "type": "drive_updated",
+                    "action": "folder_created",
+                    "folder": folder,
+                }));
+            }
+            (StatusCode::CREATED, Json(json!({ "folder": folder }))).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_delete_drive_folder(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let hidden = hidden_personal_folder_ids(&state.core, &auth.user.id);
+    if hidden.contains(&id) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "drive_folder_forbidden",
+            "cannot delete another user's personal drive folder",
+        );
+    }
+
+    match state.core.delete_drive_folder(&id) {
+        Ok(folder) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            Json(json!({ "deleted": true, "folder": folder })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_list_drive_files(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let folder_id = query_param(&uri, "folder_id").filter(|s| !s.trim().is_empty());
+    let q = query_param(&uri, "q").filter(|s| !s.trim().is_empty());
+
+    let hidden = hidden_personal_folder_ids(&state.core, &auth.user.id);
+    if let Some(ref fid) = folder_id {
+        if hidden.contains(fid) {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "drive_folder_forbidden",
+                "you do not have access to this personal drive folder",
+            );
+        }
+    }
+
+    match state
+        .core
+        .list_drive_files(folder_id.as_deref(), q.as_deref())
+    {
+        Ok(files) => {
+            let visible: Vec<_> = files
+                .into_iter()
+                .filter(|f| !hidden.contains(&f.folder_id))
+                .collect();
+            Json(json!({ "files": visible })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AddDriveFileRequest {
+    folder_id: String,
+    blob_id: String,
+    #[serde(default)]
+    filename: String,
+    #[serde(default)]
+    content_type: String,
+    #[serde(default)]
+    size_bytes: u64,
+    #[serde(default)]
+    sha256_hex: String,
+    #[serde(default)]
+    description: String,
+}
+
+async fn api_add_drive_file(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(mut req): Json<AddDriveFileRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let hidden = hidden_personal_folder_ids(&state.core, &auth.user.id);
+    if hidden.contains(req.folder_id.trim()) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "drive_folder_forbidden",
+            "cannot add files to another user's personal drive folder",
+        );
+    }
+
+    // Auto-fill missing metadata from uploaded content-addressed blob when available.
+    if let Ok(Some(blob_meta)) = state.core.get_blob_meta(req.blob_id.trim()) {
+        if req.filename.trim().is_empty() {
+            req.filename = blob_meta.filename;
+        }
+        if req.content_type.trim().is_empty() {
+            req.content_type = blob_meta.content_type;
+        }
+        if req.size_bytes == 0 {
+            req.size_bytes = blob_meta.size_bytes;
+        }
+        if req.sha256_hex.trim().is_empty() {
+            req.sha256_hex = blob_meta.sha256_hex;
+        }
+    }
+
+    match state.core.add_drive_file(AddDriveFileInput {
+        folder_id: req.folder_id,
+        blob_id: req.blob_id,
+        filename: req.filename,
+        content_type: req.content_type,
+        size_bytes: req.size_bytes,
+        sha256_hex: req.sha256_hex,
+        description: req.description,
+        uploaded_by: auth.user.id.clone(),
+    }) {
+        Ok(file) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "drive_updated",
+                "action": "file_added",
+                "file": file,
+            }));
+            (StatusCode::CREATED, Json(json!({ "file": file }))).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateDriveFileRequest {
+    #[serde(default)]
+    folder_id: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+async fn api_update_drive_file(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateDriveFileRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let existing = match state.core.get_drive_file(&id) {
+        Ok(f) => f,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let hidden = hidden_personal_folder_ids(&state.core, &auth.user.id);
+    if hidden.contains(&existing.folder_id) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "drive_file_forbidden",
+            "cannot modify a file inside another user's personal folder",
+        );
+    }
+
+    let mut updated = existing;
+    if let Some(target_folder) = req
+        .folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if hidden.contains(target_folder) {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "drive_folder_forbidden",
+                "cannot move a file into another user's personal folder",
+            );
+        }
+        updated = match state.core.move_drive_file(&id, target_folder) {
+            Ok(f) => f,
+            Err(err) => return map_workdeck_error(err),
+        };
+    }
+
+    if let Some(new_desc) = req.description {
+        let trimmed_desc = new_desc.trim().to_string();
+        if trimmed_desc != updated.description {
+            let mut snap = match state.core.export_snapshot() {
+                Ok(s) => s,
+                Err(err) => return map_workdeck_error(err),
+            };
+            if let Some(file_entry) = snap.drive_files.iter_mut().find(|f| f.id == id) {
+                file_entry.description = trimmed_desc;
+                updated = file_entry.clone();
+            }
+            if let Err(err) = state.core.restore_snapshot(snap) {
+                return map_workdeck_error(err);
+            }
+        }
+    }
+
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+    Json(json!({ "file": updated })).into_response()
+}
+
+async fn api_delete_drive_file(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let existing = match state.core.get_drive_file(&id) {
+        Ok(f) => f,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let hidden = hidden_personal_folder_ids(&state.core, &auth.user.id);
+    if hidden.contains(&existing.folder_id) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "drive_file_forbidden",
+            "cannot delete a file inside another user's personal folder",
+        );
+    }
+
+    match state.core.delete_drive_file(&id) {
+        Ok(file) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            Json(json!({ "deleted": true, "file": file })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Safe File Attachment Endpoints
 // ---------------------------------------------------------------------------
@@ -4463,6 +5919,8 @@ struct CreateCalendarEventRequest {
     room_panel_id: Option<String>,
     #[serde(default)]
     meeting_room_code: Option<String>,
+    #[serde(default)]
+    send_invites: bool,
 }
 
 async fn api_create_calendar_event(
@@ -4478,6 +5936,7 @@ async fn api_create_calendar_event(
         return resp;
     }
 
+    let send_invites = req.send_invites;
     let input = CreateCalendarEventInput {
         title: req.title,
         description: req.description,
@@ -4491,6 +5950,97 @@ async fn api_create_calendar_event(
 
     match state.core.create_calendar_event(input) {
         Ok(event) => {
+            if send_invites && !event.attendees.is_empty() {
+                let ics = generate_ics_invite(&event, &auth.user.email);
+                let mut recipients = Vec::new();
+                let mut seen = BTreeSet::new();
+                for att in &event.attendees {
+                    let candidate = if att.user_id.contains('@') {
+                        Some(att.user_id.trim().to_ascii_lowercase())
+                    } else {
+                        state
+                            .core
+                            .get_user(&att.user_id)
+                            .ok()
+                            .flatten()
+                            .map(|u| u.email.to_ascii_lowercase())
+                    };
+                    if let Some(email) = candidate {
+                        if !email.eq_ignore_ascii_case(&auth.user.email)
+                            && seen.insert(email.clone())
+                        {
+                            recipients.push(email);
+                        }
+                    }
+                }
+                if !recipients.is_empty() {
+                    let invite_subject = format!("Calendar Invitation: {}", event.title);
+                    let invite_body = format!(
+                        "You are invited to '{}'.\nStart: {}\nEnd: {}\nMeeting Room Code: {}\n{}",
+                        event.title,
+                        event.start_at.to_rfc3339(),
+                        event.end_at.to_rfc3339(),
+                        event.meeting_room_code,
+                        event.description.trim()
+                    );
+                    if let Ok((sent_invite, ext_rcpts)) = state.core.send_mail(
+                        &auth.user.id,
+                        &auth.user.email,
+                        &auth.user.display_name,
+                        SendMailInput {
+                            to: recipients,
+                            subject: invite_subject,
+                            body: invite_body,
+                            ics_content: Some(ics.clone()),
+                            ..SendMailInput::default()
+                        },
+                    ) {
+                        if !ext_rcpts.is_empty() {
+                            let mail_cfg = state.core.mail_server_config().unwrap_or_default();
+                            let should_relay = mail_cfg.mode != MailServerMode::InternalOnly
+                                && !(state.core.is_demo()
+                                    && is_placeholder_example_host(&mail_cfg.smtp_host));
+                            if should_relay {
+                                match send_smtp_email(
+                                    &mail_cfg,
+                                    &ext_rcpts,
+                                    &sent_invite.subject,
+                                    &sent_invite.body,
+                                    Some(&ics),
+                                )
+                                .await
+                                {
+                                    Ok(_) => {
+                                        let _ = state.core.update_mail_delivery_status(
+                                            &sent_invite.id,
+                                            MailDeliveryMode::SmtpOutbound,
+                                            "sent_smtp".into(),
+                                        );
+                                        let _ = state.core.record_mail_delivery_result(true, None);
+                                    }
+                                    Err(err) => {
+                                        let _ = state.core.update_mail_delivery_status(
+                                            &sent_invite.id,
+                                            MailDeliveryMode::SmtpOutbound,
+                                            format!("failed_smtp: {err}"),
+                                        );
+                                        let _ = state
+                                            .core
+                                            .record_mail_delivery_result(false, Some(err));
+                                    }
+                                }
+                            }
+                        }
+                        state.realtime.broadcast_event(&json!({
+                            "type": "mail_received",
+                            "thread_id": sent_invite.thread_id,
+                            "from": auth.user.email,
+                            "subject": sent_invite.subject,
+                        }));
+                    }
+                }
+            }
+
             if let Err(err) = state.persist_snapshot() {
                 return map_workdeck_error(err);
             }
@@ -4509,6 +6059,66 @@ async fn api_create_calendar_event(
         }
         Err(err) => map_workdeck_error(err),
     }
+}
+
+async fn api_calendar_event_ics(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let _auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let events = match state.core.list_calendar_events(None, None, None) {
+        Ok(list) => list,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let Some(event) = events.into_iter().find(|ev| ev.id == id) else {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("calendar event '{id}' not found"),
+        );
+    };
+
+    let organizer_email = state
+        .core
+        .get_user(&event.organizer_id)
+        .ok()
+        .flatten()
+        .map(|u| u.email)
+        .unwrap_or_else(|| {
+            state
+                .core
+                .mail_server_config()
+                .map(|c| c.from_address)
+                .unwrap_or_else(|_| "noreply@example.com".to_string())
+        });
+
+    let ics = generate_ics_invite(&event, &organizer_email);
+    let safe_id: String = event
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    let filename = if safe_id.is_empty() {
+        "workdeck-invite.ics".to_string()
+    } else {
+        format!("{safe_id}.ics")
+    };
+
+    let mut resp = (StatusCode::OK, ics).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/calendar; charset=utf-8"),
+    );
+    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+    }
+    resp
 }
 
 #[derive(Debug, Deserialize)]
@@ -4776,6 +6386,50 @@ async fn api_search(State(state): State<ServerState>, headers: HeaderMap, uri: U
                     p.panel_id, p.manufacturer, p.model, p.app_version
                 ),
                 updated_at: p.last_seen,
+            });
+        }
+    }
+
+    // 7. Authenticated user's Enterprise Mail messages (strictly scoped to caller's mailbox)
+    if let Ok(mail_messages) = state
+        .core
+        .list_mail(&auth.user.id, None, false, false, None)
+    {
+        for mail in mail_messages {
+            if mail.folder == MailFolder::Trash {
+                continue;
+            }
+            corpus.push(SearchDocument {
+                kind: "mail".to_string(),
+                id: mail.id.clone(),
+                uri: format!("workgraph://mail/{}", mail.id),
+                title: mail.subject,
+                body: format!(
+                    "{} {} {} {}",
+                    mail.from_name,
+                    mail.from_address,
+                    mail.to.join(" "),
+                    mail.body
+                ),
+                updated_at: mail.created_at,
+            });
+        }
+    }
+
+    // 8. Shared Team Drive files visible to the authenticated user
+    let hidden_personal = hidden_personal_folder_ids(&state.core, &auth.user.id);
+    if let Ok(drive_files) = state.core.list_drive_files(None, None) {
+        for file in drive_files {
+            if hidden_personal.contains(&file.folder_id) {
+                continue;
+            }
+            corpus.push(SearchDocument {
+                kind: "drive_file".to_string(),
+                id: file.id.clone(),
+                uri: format!("/drive/files/{}", file.id),
+                title: file.filename,
+                body: format!("{} {}", file.description, file.content_type),
+                updated_at: file.uploaded_at,
             });
         }
     }
@@ -5267,6 +6921,13 @@ async fn api_resolve_consent(
         Err(resp) => return resp,
     };
 
+    let pending_action = state
+        .core
+        .pending_consents()
+        .ok()
+        .and_then(|list| list.into_iter().find(|p| p.request_id == request_id))
+        .map(|p| p.action);
+
     let ctx = auth.execution_context_narrowed(body.agent_id, body.scopes);
     match state
         .core
@@ -5274,6 +6935,108 @@ async fn api_resolve_consent(
         .await
     {
         Ok(Some(response)) => {
+            let mut dns_push: Option<Value> = None;
+            let mut hook_result: Option<Value> = None;
+
+            match pending_action.as_deref() {
+                Some("infra.domain.apply_dns") => {
+                    if let Some(domain_name) = response.output.get("domain").and_then(Value::as_str)
+                    {
+                        let applied_records: Vec<DnsRecordSpec> = response
+                            .output
+                            .get("applied_records")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                            .unwrap_or_default();
+                        if let Ok(Some(dom)) = state.core.get_managed_domain(domain_name) {
+                            let target_recs = if applied_records.is_empty() {
+                                dom.records.as_slice()
+                            } else {
+                                applied_records.as_slice()
+                            };
+                            let push_val =
+                                match push_dns_records_to_provider(&dom, target_recs).await {
+                                    Ok(report) => {
+                                        serde_json::to_value(report).unwrap_or_else(|_| json!({}))
+                                    }
+                                    Err(err) => json!({
+                                        "provider": dom.dns_provider,
+                                        "pushed_count": 0,
+                                        "remote_synced": false,
+                                        "error": err,
+                                    }),
+                                };
+                            dns_push = Some(push_val.clone());
+                            state.realtime.broadcast_event(&json!({
+                                "type": "infra_updated",
+                                "action": "domain_dns_applied",
+                                "domain": domain_name,
+                                "dns_push": push_val,
+                            }));
+                        }
+                    }
+                }
+                Some("infra.mail.rotate_dkim") => {
+                    if let Some(domain_name) = response.output.get("domain").and_then(Value::as_str)
+                    {
+                        let dkim_rec: Option<DnsRecordSpec> = response
+                            .output
+                            .get("dkim_record")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok());
+                        if let (Ok(Some(dom)), Some(rec)) =
+                            (state.core.get_managed_domain(domain_name), dkim_rec)
+                        {
+                            let push_val = match push_dns_records_to_provider(&dom, &[rec]).await {
+                                Ok(report) => {
+                                    serde_json::to_value(report).unwrap_or_else(|_| json!({}))
+                                }
+                                Err(err) => json!({
+                                    "provider": dom.dns_provider,
+                                    "pushed_count": 0,
+                                    "remote_synced": false,
+                                    "error": err,
+                                }),
+                            };
+                            dns_push = Some(push_val.clone());
+                            state.realtime.broadcast_event(&json!({
+                                "type": "infra_updated",
+                                "action": "dkim_rotated",
+                                "domain": domain_name,
+                                "dns_push": push_val,
+                            }));
+                        }
+                    }
+                }
+                Some("infra.server.restart_service") => {
+                    let server_id = response
+                        .output
+                        .get("server")
+                        .and_then(|s| s.get("id"))
+                        .and_then(Value::as_str);
+                    let service = response
+                        .output
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if let Some(sid) = server_id {
+                        if let Ok(Some(srv)) = state.core.get_managed_server(sid) {
+                            let hk_val = match trigger_server_service_hook(&srv, service).await {
+                                Ok(msg) => json!({ "ok": true, "message": msg }),
+                                Err(err) => json!({ "ok": false, "error": err }),
+                            };
+                            hook_result = Some(hk_val.clone());
+                            state.realtime.broadcast_event(&json!({
+                                "type": "infra_updated",
+                                "action": "server_service_restarted",
+                                "server_id": sid,
+                                "service": service,
+                                "hook_result": hk_val,
+                            }));
+                        }
+                    }
+                }
+                _ => {}
+            }
+
             let _ = state.persist_snapshot();
             state.realtime.broadcast_event(&json!({
                 "type": "consent_updated",
@@ -5290,12 +7053,21 @@ async fn api_resolve_consent(
                     "resolved_by": auth.user.email,
                 }),
             );
-            Json(json!({
+
+            let mut out = json!({
                 "status": "approved",
                 "request_id": request_id,
                 "response": response,
-            }))
-            .into_response()
+            });
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(push) = dns_push {
+                    obj.insert("dns_push".to_string(), push);
+                }
+                if let Some(hook) = hook_result {
+                    obj.insert("hook_result".to_string(), hook);
+                }
+            }
+            Json(out).into_response()
         }
         Ok(None) => {
             let _ = state.persist_snapshot();
@@ -5455,6 +7227,37 @@ async fn api_resume_sop(
         .await
     {
         Ok(outcome) => {
+            // If an infra-* SOP completed after human-gate approval, synchronize any applied
+            // DNS records to configured external DNS providers and notify clients.
+            if body.approved && !outcome.suspended && outcome.trace.sop_id.starts_with("infra-") {
+                for step in &outcome.trace.steps {
+                    let output = &step.output;
+                    if let Some(domain_name) = output.get("domain").and_then(Value::as_str) {
+                        if let Ok(Some(dom)) = state.core.get_managed_domain(domain_name) {
+                            let applied: Vec<DnsRecordSpec> = output
+                                .get("applied_records")
+                                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                .or_else(|| {
+                                    output
+                                        .get("dkim_record")
+                                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                        .map(|r| vec![r])
+                                })
+                                .unwrap_or_default();
+                            if !applied.is_empty() {
+                                let _ = push_dns_records_to_provider(&dom, &applied).await;
+                            }
+                        }
+                    }
+                }
+                state.realtime.broadcast_event(&json!({
+                    "type": "infra_updated",
+                    "action": "sop_completed",
+                    "sop_id": outcome.trace.sop_id,
+                    "run_id": run_id,
+                }));
+            }
+
             let _ = state.persist_snapshot();
             state.realtime.broadcast_event(&json!({
                 "type": "consent_updated",
@@ -5463,6 +7266,857 @@ async fn api_resume_sop(
                 "approved": body.approved,
             }));
             Json(outcome).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RunGlobalSopBody {
+    sop_id: String,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    params: Option<Value>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+}
+
+async fn api_run_global_sop(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(body): Json<RunGlobalSopBody>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    let target = body.target.unwrap_or_default();
+    let ctx = auth.execution_context_narrowed(body.agent_id, body.scopes);
+    match state
+        .core
+        .run_sop(&body.sop_id, target.trim(), body.params, ctx)
+        .await
+    {
+        Ok(outcome) => {
+            let _ = state.persist_snapshot();
+            state.realtime.broadcast_event(&json!({
+                "type": "consent_updated",
+                "action": "sop_started",
+                "sop_id": body.sop_id,
+                "target": target,
+                "run_id": outcome.trace.run_id,
+                "suspended": outcome.suspended,
+            }));
+            Json(outcome).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// In-App Mail Server, Managed Domains & Managed Servers Operations APIs
+// ---------------------------------------------------------------------------
+
+async fn api_admin_get_mail_server(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.public_mail_server_config() {
+        Ok(view) => {
+            let mut resp = Json(json!({ "mail_server": view })).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateMailServerConfigRequest {
+    #[serde(default)]
+    mode: Option<MailServerMode>,
+    #[serde(default)]
+    primary_domain: Option<String>,
+    #[serde(default)]
+    from_address: Option<String>,
+    #[serde(default)]
+    from_name: Option<String>,
+    #[serde(default)]
+    smtp_host: Option<String>,
+    #[serde(default)]
+    smtp_port: Option<u16>,
+    #[serde(default)]
+    smtp_tls: Option<SmtpTlsMode>,
+    #[serde(default)]
+    smtp_username: Option<String>,
+    #[serde(default)]
+    smtp_password: Option<String>,
+    #[serde(default)]
+    clear_smtp_password: bool,
+    #[serde(default)]
+    imap_host: Option<String>,
+    #[serde(default)]
+    imap_port: Option<u16>,
+    #[serde(default)]
+    imap_tls: Option<bool>,
+}
+
+async fn api_admin_put_mail_server(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateMailServerConfigRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let existing = match state.core.mail_server_config() {
+        Ok(c) => c,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let smtp_password = if req.clear_smtp_password {
+        None
+    } else if let Some(raw_pw) = req.smtp_password {
+        if raw_pw.trim().is_empty() {
+            existing.smtp_password
+        } else {
+            Some(raw_pw)
+        }
+    } else {
+        existing.smtp_password
+    };
+
+    let updated = MailServerConfig {
+        mode: req.mode.unwrap_or(existing.mode),
+        primary_domain: req.primary_domain.unwrap_or(existing.primary_domain),
+        from_address: req.from_address.unwrap_or(existing.from_address),
+        from_name: req.from_name.unwrap_or(existing.from_name),
+        smtp_host: req.smtp_host.unwrap_or(existing.smtp_host),
+        smtp_port: req.smtp_port.unwrap_or(existing.smtp_port),
+        smtp_tls: req.smtp_tls.unwrap_or(existing.smtp_tls),
+        smtp_username: req.smtp_username.unwrap_or(existing.smtp_username),
+        smtp_password,
+        imap_host: req.imap_host.unwrap_or(existing.imap_host),
+        imap_port: req.imap_port.unwrap_or(existing.imap_port),
+        imap_tls: req.imap_tls.unwrap_or(existing.imap_tls),
+        sent_count: existing.sent_count,
+        failed_count: existing.failed_count,
+        last_tested_at: existing.last_tested_at,
+        last_error: existing.last_error,
+    };
+
+    match state.core.set_mail_server_config(updated) {
+        Ok(view) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "infra_updated",
+                "action": "mail_server_updated",
+                "mail_server": view,
+            }));
+            let mut resp = Json(json!({ "mail_server": view })).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TestMailServerRequest {
+    #[serde(default)]
+    test_recipient: Option<String>,
+}
+
+async fn api_admin_test_mail_server(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let req: TestMailServerRequest = if body.is_empty() {
+        TestMailServerRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(err) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_json",
+                    format!("invalid mail test payload: {err}"),
+                );
+            }
+        }
+    };
+
+    let cfg = match state.core.mail_server_config() {
+        Ok(c) => c,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let started = Instant::now();
+    match test_smtp_connection(&cfg).await {
+        Ok(probe) => {
+            if let Some(rcpt) = req
+                .test_recipient
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                match send_smtp_email(
+                    &cfg,
+                    &[rcpt.to_string()],
+                    "Workdeck SMTP Connectivity Test",
+                    "Workdeck enterprise mail server connectivity verification succeeded.",
+                    None,
+                )
+                .await
+                {
+                    Ok(send_res) => {
+                        let _ = state.core.record_mail_test_result(true, None);
+                        let _ = state.core.record_mail_delivery_result(true, None);
+                        let _ = state.persist_snapshot();
+                        return Json(json!({
+                            "ok": true,
+                            "banner": probe.banner,
+                            "latency_ms": probe.latency_ms.saturating_add(send_res.latency_ms),
+                            "tls_active": probe.tls_active,
+                            "message": format!("SMTP probe succeeded and test email delivered ({}).", send_res.server_response),
+                        }))
+                        .into_response();
+                    }
+                    Err(err) => {
+                        let _ = state.core.record_mail_test_result(false, Some(err.clone()));
+                        let _ = state
+                            .core
+                            .record_mail_delivery_result(false, Some(err.clone()));
+                        let _ = state.persist_snapshot();
+                        return Json(json!({
+                            "ok": false,
+                            "banner": probe.banner,
+                            "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                            "tls_active": probe.tls_active,
+                            "message": format!("SMTP handshake succeeded, but test email failed: {err}"),
+                        }))
+                        .into_response();
+                    }
+                }
+            }
+
+            let _ = state.core.record_mail_test_result(true, None);
+            let _ = state.persist_snapshot();
+            Json(json!({
+                "ok": true,
+                "banner": probe.banner,
+                "latency_ms": probe.latency_ms,
+                "tls_active": probe.tls_active,
+                "message": "SMTP connection and authentication check succeeded.",
+            }))
+            .into_response()
+        }
+        Err(err) => {
+            let _ = state.core.record_mail_test_result(false, Some(err.clone()));
+            let _ = state.persist_snapshot();
+            Json(json!({
+                "ok": false,
+                "banner": "",
+                "latency_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "tls_active": false,
+                "message": err,
+            }))
+            .into_response()
+        }
+    }
+}
+
+async fn api_list_infra_domains(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.list_managed_domains() {
+        Ok(domains) => {
+            let mut resp = Json(json!({ "domains": domains })).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_upsert_infra_domain(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertManagedDomainInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let already_exists = req
+        .id
+        .as_deref()
+        .and_then(|id| state.core.get_managed_domain(id).ok().flatten())
+        .or_else(|| state.core.get_managed_domain(&req.domain).ok().flatten())
+        .is_some();
+    let should_auto_populate_records =
+        !already_exists && req.records.as_ref().is_none_or(Vec::is_empty);
+
+    let mut view = match state.core.upsert_managed_domain(req) {
+        Ok(v) => v,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    if should_auto_populate_records {
+        let mut recommended = generate_recommended_dns_records(
+            &view.domain,
+            &view.primary_host_ip,
+            &view.dkim_selector,
+            &view.dkim_public_key_b64,
+        );
+        if !view.mail_enabled {
+            recommended.retain(|r| {
+                matches!(
+                    r.record_type,
+                    workdeck_core::DnsRecordType::A | workdeck_core::DnsRecordType::Aaaa
+                ) && matches!(r.name.as_str(), "@" | "workdeck")
+            });
+        }
+        if let Ok(updated) = state.core.upsert_managed_domain(UpsertManagedDomainInput {
+            id: Some(view.id.clone()),
+            domain: view.domain.clone(),
+            dns_provider: view.dns_provider,
+            api_endpoint: view.api_endpoint.clone(),
+            zone_id: view.zone_id.clone(),
+            api_token: None,
+            primary_host_ip: view.primary_host_ip.clone(),
+            auto_tls: view.auto_tls,
+            mail_enabled: view.mail_enabled,
+            dkim_selector: Some(view.dkim_selector.clone()),
+            records: Some(recommended),
+        }) {
+            view = updated;
+        }
+    }
+
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+    state.realtime.broadcast_event(&json!({
+        "type": "infra_updated",
+        "action": "domain_upserted",
+        "domain": view,
+    }));
+
+    let mut resp = (StatusCode::CREATED, Json(json!({ "domain": view }))).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn api_delete_infra_domain(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.delete_managed_domain(&id) {
+        Ok(domain) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "infra_updated",
+                "action": "domain_deleted",
+                "domain_id": domain.id,
+            }));
+            Json(json!({ "deleted": true, "domain": domain })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_audit_infra_domain(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    let dom = match state.core.get_managed_domain(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("managed domain '{id}' not found"),
+            );
+        }
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let ctx = auth.execution_context(None);
+    match state
+        .core
+        .invoke_action(
+            &ctx,
+            "infra.domain.audit_dns".to_string(),
+            json!({ "domain": dom.domain }),
+        )
+        .await
+    {
+        Ok(PanelInvokeOutcome::Completed {
+            output,
+            audit_seq,
+            audit_hash,
+        }) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            let updated_view = state
+                .core
+                .get_managed_domain(&dom.id)
+                .ok()
+                .flatten()
+                .map(|d| d.to_public_view());
+            Json(json!({
+                "audit": output,
+                "domain": updated_view,
+                "audit_seq": audit_seq,
+                "audit_hash": audit_hash,
+            }))
+            .into_response()
+        }
+        Ok(outcome @ PanelInvokeOutcome::ConsentRequired { .. }) => {
+            (StatusCode::ACCEPTED, Json(outcome)).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_apply_infra_domain_dns(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let dom = match state.core.get_managed_domain(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("managed domain '{id}' not found"),
+            );
+        }
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let ctx = auth.execution_context(None);
+    match state
+        .core
+        .invoke_action(
+            &ctx,
+            "infra.domain.apply_dns".to_string(),
+            json!({ "domain": dom.domain }),
+        )
+        .await
+    {
+        Ok(outcome @ PanelInvokeOutcome::ConsentRequired { .. }) => {
+            let _ = state.persist_snapshot();
+            state.realtime.broadcast_event(&json!({
+                "type": "consent_updated",
+                "action": "requested",
+                "domain": dom.domain,
+                "outcome": outcome,
+            }));
+            (StatusCode::ACCEPTED, Json(outcome)).into_response()
+        }
+        Ok(outcome @ PanelInvokeOutcome::Completed { .. }) => {
+            let _ = state.persist_snapshot();
+            (StatusCode::OK, Json(outcome)).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_rotate_infra_domain_dkim(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let dom = match state.core.get_managed_domain(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("managed domain '{id}' not found"),
+            );
+        }
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let ctx = auth.execution_context(None);
+    match state
+        .core
+        .invoke_action(
+            &ctx,
+            "infra.mail.rotate_dkim".to_string(),
+            json!({ "domain": dom.domain }),
+        )
+        .await
+    {
+        Ok(outcome @ PanelInvokeOutcome::ConsentRequired { .. }) => {
+            let _ = state.persist_snapshot();
+            state.realtime.broadcast_event(&json!({
+                "type": "consent_updated",
+                "action": "requested",
+                "domain": dom.domain,
+                "outcome": outcome,
+            }));
+            (StatusCode::ACCEPTED, Json(outcome)).into_response()
+        }
+        Ok(outcome @ PanelInvokeOutcome::Completed { .. }) => {
+            let _ = state.persist_snapshot();
+            (StatusCode::OK, Json(outcome)).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_list_infra_servers(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.list_managed_servers() {
+        Ok(servers) => {
+            let mut resp = Json(json!({ "servers": servers })).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_upsert_infra_server(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertManagedServerInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.upsert_managed_server(req) {
+        Ok(server) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "infra_updated",
+                "action": "server_upserted",
+                "server": server,
+            }));
+            let mut resp = (StatusCode::CREATED, Json(json!({ "server": server }))).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_delete_infra_server(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    match state.core.delete_managed_server(&id) {
+        Ok(server) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "infra_updated",
+                "action": "server_deleted",
+                "server_id": server.id,
+            }));
+            Json(json!({ "deleted": true, "server": server })).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+async fn api_probe_infra_server(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_operator_or_admin(&auth) {
+        return resp;
+    }
+
+    let srv = match state.core.get_managed_server(&id) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("managed server '{id}' not found"),
+            );
+        }
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let probe = probe_managed_server(&srv).await;
+    match state.core.record_server_health(
+        &srv.id,
+        probe.status,
+        Some(probe.latency_ms),
+        probe.message.clone(),
+    ) {
+        Ok(server) => {
+            if let Err(err) = state.persist_snapshot() {
+                return map_workdeck_error(err);
+            }
+            state.realtime.broadcast_event(&json!({
+                "type": "infra_updated",
+                "action": "server_probed",
+                "server": server,
+            }));
+            Json(json!({
+                "server": server,
+                "probe": probe,
+            }))
+            .into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RestartInfraServiceRequest {
+    service: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn api_restart_infra_server_service(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<RestartInfraServiceRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let srv = match state.core.get_managed_server(&id) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("managed server '{id}' not found"),
+            );
+        }
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let normalized_svc = req.service.trim().to_ascii_lowercase();
+    if !ALLOWED_MANAGED_SERVICES.contains(&normalized_svc.as_str()) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_service",
+            format!(
+                "unsupported service '{}'; allowed services: {}",
+                req.service,
+                ALLOWED_MANAGED_SERVICES.join(", ")
+            ),
+        );
+    }
+
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("operator_requested_restart");
+
+    let ctx = auth.execution_context(None);
+    match state
+        .core
+        .invoke_action(
+            &ctx,
+            "infra.server.restart_service".to_string(),
+            json!({
+                "server_id": srv.id,
+                "service": normalized_svc,
+                "reason": reason,
+            }),
+        )
+        .await
+    {
+        Ok(outcome @ PanelInvokeOutcome::ConsentRequired { .. }) => {
+            let _ = state.persist_snapshot();
+            state.realtime.broadcast_event(&json!({
+                "type": "consent_updated",
+                "action": "requested",
+                "server_id": srv.id,
+                "service": normalized_svc,
+                "outcome": outcome,
+            }));
+            (StatusCode::ACCEPTED, Json(outcome)).into_response()
+        }
+        Ok(outcome @ PanelInvokeOutcome::Completed { .. }) => {
+            let _ = state.persist_snapshot();
+            (StatusCode::OK, Json(outcome)).into_response()
+        }
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct InvokeInfraActionRequest {
+    action: String,
+    #[serde(default)]
+    params: Option<Value>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+}
+
+async fn api_invoke_infra_action(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<InvokeInfraActionRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+
+    let params = match req.params {
+        Some(Value::Object(map)) => Value::Object(map),
+        Some(Value::Null) | None => json!({}),
+        Some(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_params",
+                "action 'params' must be a JSON object",
+            );
+        }
+    };
+
+    let ctx = auth.execution_context_narrowed(req.agent_id, req.scopes);
+    match state.core.invoke_action(&ctx, req.action, params).await {
+        Ok(outcome @ PanelInvokeOutcome::Completed { .. }) => {
+            let _ = state.persist_snapshot();
+            (StatusCode::OK, Json(outcome)).into_response()
+        }
+        Ok(outcome @ PanelInvokeOutcome::ConsentRequired { .. }) => {
+            let _ = state.persist_snapshot();
+            state.realtime.broadcast_event(&json!({
+                "type": "consent_updated",
+                "action": "requested",
+                "outcome": outcome,
+            }));
+            (StatusCode::ACCEPTED, Json(outcome)).into_response()
         }
         Err(err) => map_workdeck_error(err),
     }

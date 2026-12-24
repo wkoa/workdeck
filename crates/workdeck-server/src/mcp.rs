@@ -31,6 +31,9 @@ pub fn build_mcp_server(core: Arc<WorkdeckState>) -> Result<McpServer, WorkdeckE
     // Register all 10 Android conference panel actions (L0..L3, including L3Forbidden factory reset).
     register_default_actions(&mut registry, Arc::clone(core.panel_runtime()))?;
 
+    // Register all 7 infrastructure, domain DNS, and mail server actions (L0..L3, including L3Forbidden delete_zone).
+    core.register_infra_actions_into(&mut registry)?;
+
     // Register all 5 office collaboration actions (L0/L1) backed directly by WorkdeckState.
     let office_handlers: Vec<Arc<dyn ActionHandler>> = vec![
         Arc::new(McpOfficeWorkspaceSummary {

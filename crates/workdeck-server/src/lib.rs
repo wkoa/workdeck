@@ -1,20 +1,29 @@
 //! Workdeck Server: clean-room HTTP REST + WebSocket control plane for Agent-Native
-//! office collaboration, wireless casting, multi-party WebRTC meetings, external MCP
-//! tool exposure, and Android conference panel operations.
+//! office collaboration, enterprise webmail, Shared Team Drive, wireless casting,
+//! multi-party WebRTC meetings, external MCP tool exposure, in-app infrastructure ops,
+//! and Android conference panel operations.
 
 pub mod app;
 pub mod auth;
+pub mod infra_ops;
 pub mod mcp;
 pub mod outbound;
 pub mod realtime;
+pub mod smtp;
 pub mod ws;
 
 pub use app::{bind_and_prepare, build_router, serve, ServerConfig, ServerState};
 pub use auth::{
-    AuthFailure, AuthRateLimiter, AuthenticatedUser, OidcTransaction, PendingOidcStore,
-    PendingTotpStore, PendingTotpVerify, DEFAULT_AUTH_RATE_LIMIT_MAX_REQUESTS,
-    DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS, DEMO_USER_PASSWORD, MAX_AUTH_RATE_LIMIT_KEYS,
-    OIDC_TX_COOKIE_NAME, SESSION_COOKIE_NAME, SESSION_TTL_SECS,
+    AuthFailure, AuthRateLimiter, AuthenticatedUser, EmailCodePurpose, EmailCodeVerifyOutcome,
+    OidcTransaction, PendingEmailCodeStore, PendingOidcStore, PendingTotpStore, PendingTotpVerify,
+    UserSessionRegistry, DEFAULT_AUTH_RATE_LIMIT_MAX_REQUESTS, DEFAULT_AUTH_RATE_LIMIT_WINDOW_SECS,
+    DEMO_USER_PASSWORD, MAX_AUTH_RATE_LIMIT_KEYS, MAX_EMAIL_CODE_ATTEMPTS,
+    MAX_PENDING_EMAIL_CODE_ENTRIES, OIDC_TX_COOKIE_NAME, PENDING_EMAIL_CODE_TTL_SECS,
+    SESSION_COOKIE_NAME, SESSION_TTL_SECS,
+};
+pub use infra_ops::{
+    probe_managed_server, push_dns_records_to_provider, trigger_server_service_hook, DnsPushReport,
+    ServerProbeOutcome, INFRA_PROBE_TIMEOUT,
 };
 pub use mcp::build_mcp_server;
 pub use outbound::{
@@ -25,5 +34,9 @@ pub use outbound::{
 pub use realtime::{
     MeetingClientSignal, MeetingParticipant, MeetingSignalingHub, OnlineUserPresence,
     WorkspaceClientCommand, WorkspaceRealtimeHub, MAX_SDP_BYTES,
+};
+pub use smtp::{
+    dot_stuff_smtp_data, send_smtp_email, test_smtp_connection, SmtpProbeReport, SmtpSendResult,
+    SMTP_STEP_TIMEOUT,
 };
 pub use ws::{validate_console_origin, ConsoleCommand, ConsoleOutbound, PanelWsHub};

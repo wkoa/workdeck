@@ -1774,9 +1774,14 @@ async fn e2e_14_copilot_and_external_mcp_gateway_enforce_cordon_tiers(
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"office.workspace.summary"));
     assert!(names.contains(&"panel.health.inspect"));
+    assert!(names.contains(&"infra.domain.audit_dns"));
     assert!(
         !names.contains(&"panel.factory.reset"),
         "L3Forbidden tool MUST be hidden from MCP tools/list"
+    );
+    assert!(
+        !names.contains(&"infra.domain.delete_zone"),
+        "L3Forbidden infra tool MUST be hidden from MCP tools/list"
     );
 
     // tools/call on L0 office.workspace.summary succeeds with structuredContent + auditSeq.
@@ -3878,5 +3883,1317 @@ async fn e2e_25_oidc_pkce_callback_provisioning_and_backup_restore_and_metrics(
 
     ws.close(None).await?;
     idp_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_26_domain_allowlist_self_registration_email_code_and_password_reset(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Demo workspace: verify initial invite_only registration policy on /api/auth/status.
+    let server = spawn_test_server().await?;
+
+    let status0 = http_request(server.addr, "GET", "/api/auth/status", None).await?;
+    assert_eq!(status0.status, 200);
+    let s0_json: Value = serde_json::from_str(&status0.body)?;
+    assert_eq!(s0_json["registration_mode"], "invite_only");
+    assert_eq!(s0_json["allowed_domains"], json!([]));
+    assert_eq!(s0_json["require_email_verification"], true);
+
+    // Invite-only blocks self-registration code requests.
+    let blocked_code = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/register/request-code",
+        None,
+        Some(&json!({ "email": "newbie@example.com" })),
+    )
+    .await?;
+    assert_eq!(blocked_code.status, 403);
+
+    // 2. Admin switches registration policy to DomainAllowlist (example.com) with email verification.
+    let put_policy = http_request_with_cookie(
+        server.addr,
+        "PUT",
+        "/api/admin/registration",
+        None,
+        Some(&json!({
+            "mode": "domain_allowlist",
+            "allowed_domains": ["example.com"],
+            "require_email_verification": true,
+            "default_role": "member"
+        })),
+    )
+    .await?;
+    assert_eq!(put_policy.status, 200);
+    assert_eq!(put_policy.json()?["mode"], "domain_allowlist");
+
+    let get_policy =
+        http_request_with_cookie(server.addr, "GET", "/api/admin/registration", None, None).await?;
+    assert_eq!(get_policy.status, 200);
+    assert_eq!(
+        get_policy.json()?["allowed_domains"],
+        json!(["example.com"])
+    );
+
+    let status1 = http_request(server.addr, "GET", "/api/auth/status", None).await?;
+    let s1_json: Value = serde_json::from_str(&status1.body)?;
+    assert_eq!(s1_json["registration_mode"], "domain_allowlist");
+    assert_eq!(s1_json["allowed_domains"], json!(["example.com"]));
+    assert_eq!(s1_json["require_email_verification"], true);
+
+    // Disallowed domain is rejected with 403.
+    let wrong_domain = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/register/request-code",
+        None,
+        Some(&json!({ "email": "outsider@other.example.org" })),
+    )
+    .await?;
+    assert_eq!(wrong_domain.status, 403);
+
+    // Allowed domain succeeds and returns demo_code in --demo mode.
+    let req_code = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/register/request-code",
+        None,
+        Some(&json!({ "email": "newbie@example.com" })),
+    )
+    .await?;
+    assert_eq!(req_code.status, 200);
+    let rc_json = req_code.json()?;
+    assert_eq!(rc_json["sent"], true);
+    assert_eq!(rc_json["delivery_mode"], "system_outbox");
+    let reg_code = rc_json["demo_code"]
+        .as_str()
+        .ok_or("expected demo_code in --demo mode")?
+        .to_string();
+    assert_eq!(reg_code.len(), 6);
+
+    // Register without verification_code -> 400; wrong code -> 400.
+    let no_code = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/register",
+        None,
+        Some(&json!({
+            "email": "newbie@example.com",
+            "display_name": "Nora Newbie",
+            "password": "initial-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(no_code.status, 400);
+
+    let wrong_code_str = if reg_code == "000000" {
+        "111111"
+    } else {
+        "000000"
+    };
+    let bad_code = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/register",
+        None,
+        Some(&json!({
+            "email": "newbie@example.com",
+            "display_name": "Nora Newbie",
+            "password": "initial-pass-2026",
+            "verification_code": wrong_code_str
+        })),
+    )
+    .await?;
+    assert_eq!(bad_code.status, 400);
+
+    // Valid code registers user directly, issues HttpOnly session cookie!
+    let reg_ok = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/register",
+        None,
+        Some(&json!({
+            "email": "newbie@example.com",
+            "display_name": "Nora Newbie",
+            "password": "initial-pass-2026",
+            "verification_code": reg_code
+        })),
+    )
+    .await?;
+    assert_eq!(reg_ok.status, 201);
+    let reg_json = reg_ok.json()?;
+    assert_eq!(reg_json["user"]["email"], "newbie@example.com");
+    assert_eq!(reg_json["user"]["role"], "member");
+    let newbie_cookie = extract_cookie_pair(&reg_ok)?;
+    assert!(newbie_cookie.starts_with("workdeck_session="));
+
+    // 3. Authenticated password change: wrong current password -> 401; valid -> 200.
+    let bad_pw_change = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/password/change",
+        Some(&newbie_cookie),
+        Some(&json!({
+            "current_password": "wrong-current-password",
+            "new_password": "changed-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(bad_pw_change.status, 401);
+
+    let ok_pw_change = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/password/change",
+        Some(&newbie_cookie),
+        Some(&json!({
+            "current_password": "initial-pass-2026",
+            "new_password": "changed-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(ok_pw_change.status, 200);
+    assert_eq!(ok_pw_change.json()?["changed"], true);
+
+    // Login with changed password yields a second active session cookie.
+    let login_changed = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "newbie@example.com",
+            "password": "changed-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(login_changed.status, 200);
+    let second_cookie = extract_cookie_pair(&login_changed)?;
+
+    // 4. Password reset flow revokes ALL existing sessions for this user!
+    let req_reset = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/password/request-reset",
+        None,
+        Some(&json!({ "email": "newbie@example.com" })),
+    )
+    .await?;
+    assert_eq!(req_reset.status, 200);
+    let reset_json = req_reset.json()?;
+    assert_eq!(reset_json["sent"], true);
+    let reset_code = reset_json["demo_code"]
+        .as_str()
+        .ok_or("expected demo_code for password reset in --demo mode")?
+        .to_string();
+
+    let confirm_reset = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/password/reset",
+        None,
+        Some(&json!({
+            "email": "newbie@example.com",
+            "code": reset_code,
+            "new_password": "reset-final-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(confirm_reset.status, 200);
+    assert_eq!(confirm_reset.json()?["reset"], true);
+
+    // Both previous session cookies are immediately revoked (401)!
+    let revoked1 =
+        http_request_with_cookie(server.addr, "GET", "/api/mail", Some(&newbie_cookie), None)
+            .await?;
+    assert_eq!(revoked1.status, 401);
+    let revoked2 =
+        http_request_with_cookie(server.addr, "GET", "/api/mail", Some(&second_cookie), None)
+            .await?;
+    assert_eq!(revoked2.status, 401);
+
+    // Old password rejected, new password succeeds cleanly!
+    let old_pw_fail = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "newbie@example.com",
+            "password": "changed-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(old_pw_fail.status, 401);
+
+    let new_pw_ok = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(&json!({
+            "email": "newbie@example.com",
+            "password": "reset-final-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(new_pw_ok.status, 200);
+    let fresh_cookie = extract_cookie_pair(&new_pw_ok)?;
+    let authed_after =
+        http_request_with_cookie(server.addr, "GET", "/api/mail", Some(&fresh_cookie), None)
+            .await?;
+    assert_eq!(authed_after.status, 200);
+
+    // 5. Non-demo production server MUST NEVER leak demo_code in HTTP responses!
+    let prod = spawn_server_with_config(false, None).await?;
+    let setup = http_request_with_cookie(
+        prod.addr,
+        "POST",
+        "/api/auth/setup",
+        None,
+        Some(&json!({
+            "organization_name": "Prod Corp",
+            "email": "owner@example.com",
+            "display_name": "Prod Owner",
+            "password": "prod-owner-pass-2026"
+        })),
+    )
+    .await?;
+    assert_eq!(setup.status, 201);
+    let owner_cookie = extract_cookie_pair(&setup)?;
+
+    let prod_policy = http_request_with_cookie(
+        prod.addr,
+        "PUT",
+        "/api/admin/registration",
+        Some(&owner_cookie),
+        Some(&json!({
+            "mode": "open",
+            "require_email_verification": true
+        })),
+    )
+    .await?;
+    assert_eq!(prod_policy.status, 200);
+
+    let prod_code = http_request_with_cookie(
+        prod.addr,
+        "POST",
+        "/api/auth/register/request-code",
+        None,
+        Some(&json!({ "email": "alice.prod@example.com" })),
+    )
+    .await?;
+    assert_eq!(prod_code.status, 200);
+    let prod_code_text = String::from_utf8(prod_code.body_bytes.clone())?;
+    assert!(!prod_code_text.contains("demo_code"));
+    assert_eq!(prod_code.json()?["sent"], true);
+
+    let prod_reset = http_request_with_cookie(
+        prod.addr,
+        "POST",
+        "/api/auth/password/request-reset",
+        None,
+        Some(&json!({ "email": "owner@example.com" })),
+    )
+    .await?;
+    assert_eq!(prod_reset.status, 200);
+    let prod_reset_text = String::from_utf8(prod_reset.body_bytes.clone())?;
+    assert!(!prod_reset_text.contains("demo_code"));
+    assert_eq!(prod_reset.json()?["sent"], true);
+
+    Ok(())
+}
+
+#[derive(Debug, Default, Clone)]
+struct E2eSmtpMessageCapture {
+    commands: Vec<String>,
+    data_payloads: Vec<String>,
+}
+
+async fn spawn_e2e_mock_smtp(
+    expected_user: &'static str,
+    expected_pass: &'static str,
+) -> Result<(u16, Arc<Mutex<E2eSmtpMessageCapture>>, JoinHandle<()>), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let capture = Arc::new(Mutex::new(E2eSmtpMessageCapture::default()));
+    let cap_clone = Arc::clone(&capture);
+
+    let expected_b64 = BASE64.encode(format!("\0{expected_user}\0{expected_pass}"));
+    let handle = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let cap = Arc::clone(&cap_clone);
+            let exp_auth = expected_b64.clone();
+            tokio::spawn(async move {
+                let (r_half, mut writer) = stream.into_split();
+                let mut reader = BufReader::new(r_half);
+                let _ = writer
+                    .write_all(b"220 smtp.example.com ESMTP WorkdeckMock\r\n")
+                    .await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                    if let Ok(mut g) = cap.lock() {
+                        g.commands.push(trimmed.clone());
+                    }
+                    let upper = trimmed.to_ascii_uppercase();
+                    if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                        let _ = writer
+                            .write_all(b"250-smtp.example.com\r\n250 AUTH PLAIN\r\n")
+                            .await;
+                    } else if upper.starts_with("AUTH PLAIN ") {
+                        if trimmed.strip_prefix("AUTH PLAIN ") == Some(exp_auth.as_str()) {
+                            let _ = writer.write_all(b"235 Auth OK\r\n").await;
+                        } else {
+                            let _ = writer.write_all(b"535 Auth Failed\r\n").await;
+                        }
+                    } else if upper.starts_with("MAIL FROM:") || upper.starts_with("RCPT TO:") {
+                        let _ = writer.write_all(b"250 OK\r\n").await;
+                    } else if upper == "DATA" {
+                        let _ = writer.write_all(b"354 Send message\r\n").await;
+                        let mut data_buf = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {}
+                            }
+                            if line == ".\r\n" || line == ".\n" {
+                                break;
+                            }
+                            data_buf.push_str(&line);
+                        }
+                        if let Ok(mut g) = cap.lock() {
+                            g.data_payloads.push(data_buf);
+                        }
+                        let _ = writer.write_all(b"250 Queued OK\r\n").await;
+                    } else if upper == "QUIT" {
+                        let _ = writer.write_all(b"221 Bye\r\n").await;
+                        break;
+                    } else {
+                        let _ = writer.write_all(b"500 Unknown\r\n").await;
+                    }
+                }
+            });
+        }
+    });
+
+    Ok((port, capture, handle))
+}
+
+#[tokio::test]
+async fn e2e_27_enterprise_mail_internal_smtp_relay_ics_invite_and_mail_to_task(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (smtp_port, smtp_cap, smtp_task) =
+        spawn_e2e_mock_smtp("relay@example.com", "smtp-ephemeral-secret").await?;
+    let server = spawn_test_server().await?;
+
+    // 1. Admin configures external SMTP pointing to local loopback mock SMTP server.
+    let put_mail = http_request_with_cookie(
+        server.addr,
+        "PUT",
+        "/api/admin/mail-server",
+        None,
+        Some(&json!({
+            "mode": "external_smtp",
+            "primary_domain": "example.com",
+            "from_address": "noreply@example.com",
+            "from_name": "Workdeck Mail",
+            "smtp_host": "127.0.0.1",
+            "smtp_port": smtp_port,
+            "smtp_tls": "plain_loopback",
+            "smtp_username": "relay@example.com",
+            "smtp_password": "smtp-ephemeral-secret"
+        })),
+    )
+    .await?;
+    assert_eq!(put_mail.status, 200);
+    let put_text = String::from_utf8(put_mail.body_bytes.clone())?;
+    assert!(!put_text.contains("smtp-ephemeral-secret"));
+    assert_eq!(put_mail.json()?["mail_server"]["has_smtp_password"], true);
+
+    // Preserving smtp_password when blank on subsequent PUT.
+    let keep_pw = http_request_with_cookie(
+        server.addr,
+        "PUT",
+        "/api/admin/mail-server",
+        None,
+        Some(&json!({ "smtp_password": "" })),
+    )
+    .await?;
+    assert_eq!(keep_pw.status, 200);
+    assert_eq!(keep_pw.json()?["mail_server"]["has_smtp_password"], true);
+
+    // 2. Test SMTP connection via POST /api/admin/mail-server/test.
+    let test_smtp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/admin/mail-server/test",
+        None,
+        Some(&json!({})),
+    )
+    .await?;
+    assert_eq!(test_smtp.status, 200);
+    let ts_json = test_smtp.json()?;
+    assert_eq!(ts_json["ok"], true);
+    assert!(ts_json["banner"]
+        .as_str()
+        .is_some_and(|b| b.contains("WorkdeckMock")));
+
+    // 3. Save draft, then send mixed internal + external email consuming the draft!
+    let draft_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mail/drafts",
+        None,
+        Some(&json!({
+            "to": ["bob@example.com"],
+            "subject": "WIP Quarterly Rollout",
+            "body": "Draft body"
+        })),
+    )
+    .await?;
+    assert_eq!(draft_resp.status, 201);
+    let draft_id = draft_resp.json()?["message"]["id"]
+        .as_str()
+        .ok_or("missing draft id")?
+        .to_string();
+
+    let send_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/mail/send",
+        None,
+        Some(&json!({
+            "to": ["bob@example.com", "partner@example.org"],
+            "subject": "Enterprise Rollout Plan",
+            "body": "Hello team,\n.dot-stuffed-sentinel\nPlease review.",
+            "draft_id": draft_id
+        })),
+    )
+    .await?;
+    assert_eq!(send_resp.status, 201);
+    let send_json = send_resp.json()?;
+    assert_eq!(send_json["external_delivery"]["status"], "sent_smtp");
+    assert_eq!(send_json["message"]["delivery_status"], "sent_smtp");
+
+    // Draft was removed on send.
+    let drafts_after =
+        http_request_with_cookie(server.addr, "GET", "/api/mail?folder=drafts", None, None).await?;
+    assert_eq!(drafts_after.status, 200);
+    assert!(drafts_after.json()?["messages"]
+        .as_array()
+        .is_some_and(|arr| !arr.iter().any(|m| m["id"] == draft_id)));
+
+    // Verify real SMTP wire protocol capture!
+    {
+        let cap = smtp_cap.lock().map_err(|_| "smtp capture lock poisoned")?;
+        assert!(cap.commands.iter().any(|c| c == "EHLO example.com"));
+        assert!(cap.commands.iter().any(|c| c.starts_with("AUTH PLAIN ")));
+        assert!(cap
+            .commands
+            .iter()
+            .any(|c| c == "MAIL FROM:<noreply@example.com>"));
+        assert!(cap
+            .commands
+            .iter()
+            .any(|c| c == "RCPT TO:<partner@example.org>"));
+        assert!(cap.commands.iter().any(|c| c == "DATA"));
+        assert!(cap
+            .data_payloads
+            .iter()
+            .any(|d| d.contains("\r\n..dot-stuffed-sentinel\r\n")));
+    }
+
+    // 4. Bob reads internal copy, stars it, converts Mail-to-Task, forwards to #general, and searches mail!
+    let bob_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "bob@example.com" })),
+    )
+    .await?;
+    assert_eq!(bob_switch.status, 200);
+    let bob_cookie = extract_cookie_pair(&bob_switch)?;
+
+    let bob_inbox = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/mail?folder=inbox&unread=true",
+        Some(&bob_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(bob_inbox.status, 200);
+    let bi_json = bob_inbox.json()?;
+    assert!(bi_json["unread_count"].as_u64().unwrap_or(0) >= 1);
+    let bob_mail = bi_json["messages"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|m| m["subject"] == "Enterprise Rollout Plan")
+        })
+        .ok_or("Bob did not receive internal email")?
+        .clone();
+    let bob_mail_id = bob_mail["id"]
+        .as_str()
+        .ok_or("missing bob mail id")?
+        .to_string();
+
+    let patch_mail = http_request_with_cookie(
+        server.addr,
+        "PATCH",
+        &format!("/api/mail/{bob_mail_id}"),
+        Some(&bob_cookie),
+        Some(&json!({ "read": true, "starred": true })),
+    )
+    .await?;
+    assert_eq!(patch_mail.status, 200);
+    assert_eq!(patch_mail.json()?["message"]["starred"], true);
+
+    let to_task = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/mail/{bob_mail_id}/to-task"),
+        Some(&bob_cookie),
+        Some(&json!({})),
+    )
+    .await?;
+    assert_eq!(to_task.status, 201);
+    let task_json = to_task.json()?;
+    assert_eq!(task_json["task"]["title"], "Enterprise Rollout Plan");
+    assert!(task_json["task"]["description"]
+        .as_str()
+        .is_some_and(|d| d.contains(&format!("workgraph://mail/{bob_mail_id}"))));
+
+    let fwd = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/mail/{bob_mail_id}/forward-channel"),
+        Some(&bob_cookie),
+        Some(&json!({ "channel_id": "#general" })),
+    )
+    .await?;
+    assert_eq!(fwd.status, 201);
+    assert!(fwd.json()?["message"]["body"]
+        .as_str()
+        .is_some_and(|b| b.contains("Enterprise Rollout Plan")));
+
+    // Global search includes authenticated user's mail!
+    let search = http_request_with_cookie(
+        server.addr,
+        "GET",
+        "/api/search?q=Rollout",
+        Some(&bob_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(search.status, 200);
+    assert!(search.json()?["hits"].as_array().is_some_and(|hits| hits
+        .iter()
+        .any(|h| h["kind"] == "mail" && h["id"] == bob_mail_id)));
+
+    // 5. Calendar event with send_invites: true + GET /api/calendar/events/{id}/ics!
+    let start = Utc::now() + ChronoDuration::hours(30);
+    let end = start + ChronoDuration::hours(1);
+    let cal_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        None,
+        Some(&json!({
+            "title": "Q4 Launch Readiness Sync",
+            "description": "Review SMTP & DNS cutover",
+            "attendee_ids": ["user-bob", "partner@example.org"],
+            "start_at": start.to_rfc3339(),
+            "end_at": end.to_rfc3339(),
+            "send_invites": true
+        })),
+    )
+    .await?;
+    assert_eq!(cal_resp.status, 201);
+    let event_id = cal_resp.json()?["event"]["id"]
+        .as_str()
+        .ok_or("missing event id")?
+        .to_string();
+
+    let ics_resp = http_request_with_cookie(
+        server.addr,
+        "GET",
+        &format!("/api/calendar/events/{event_id}/ics"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(ics_resp.status, 200);
+    assert!(ics_resp
+        .headers
+        .get("content-type")
+        .is_some_and(|ct| ct.contains("text/calendar")));
+    let ics_text = String::from_utf8(ics_resp.body_bytes)?;
+    assert!(ics_text.contains("BEGIN:VCALENDAR"));
+    assert!(ics_text.contains("SUMMARY:Q4 Launch Readiness Sync"));
+
+    // Verify SMTP server received multipart/mixed .ics invitation for external attendee!
+    {
+        let cap = smtp_cap.lock().map_err(|_| "smtp capture lock poisoned")?;
+        assert!(cap
+            .data_payloads
+            .iter()
+            .any(|d| d.contains("Content-Type: multipart/mixed;")
+                && d.contains("Content-Type: text/calendar;")
+                && d.contains("SUMMARY:Q4 Launch Readiness Sync")));
+    }
+
+    // Trash & permanently delete mail.
+    let trash1 = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/mail/{bob_mail_id}"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(trash1.status, 200);
+    assert_eq!(trash1.json()?["permanently_deleted"], false);
+
+    let trash2 = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/mail/{bob_mail_id}"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(trash2.status, 200);
+    assert_eq!(trash2.json()?["permanently_deleted"], true);
+
+    smtp_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_28_team_drive_folders_files_and_message_read_receipts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = spawn_test_server().await?;
+
+    // 1. Default 3 Shared Team Drive folders are pre-seeded.
+    let folders0 =
+        http_request_with_cookie(server.addr, "GET", "/api/drive/folders", None, None).await?;
+    assert_eq!(folders0.status, 200);
+    let f0_arr = folders0.json()?["folders"]
+        .as_array()
+        .ok_or("folders not array")?
+        .clone();
+    assert_eq!(f0_arr.len(), 3);
+
+    // 2. Create custom folder, upload content-addressed blob, attach Drive file.
+    let mk_folder = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/drive/folders",
+        None,
+        Some(&json!({
+            "name": "Architecture Specs",
+            "scope": "company"
+        })),
+    )
+    .await?;
+    assert_eq!(mk_folder.status, 201);
+    let folder_id = mk_folder.json()?["folder"]["id"]
+        .as_str()
+        .ok_or("missing folder id")?
+        .to_string();
+
+    let upload = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/files",
+        None,
+        Some(&json!({
+            "filename": "workdeck-v5-spec.txt",
+            "content_type": "text/plain",
+            "data_b64": BASE64.encode(b"Workdeck v0.5.0 clean-room architecture spec.")
+        })),
+    )
+    .await?;
+    assert_eq!(upload.status, 201);
+    let blob = upload.json()?["file"].clone();
+
+    let add_file = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/drive/files",
+        None,
+        Some(&json!({
+            "folder_id": folder_id,
+            "blob_id": blob["blob_id"],
+            "filename": blob["filename"],
+            "content_type": blob["content_type"],
+            "size_bytes": blob["size_bytes"],
+            "sha256_hex": blob["sha256_hex"],
+            "description": "Initial v0.5.0 engineering blueprint"
+        })),
+    )
+    .await?;
+    assert_eq!(add_file.status, 201);
+    let file_id = add_file.json()?["file"]["id"]
+        .as_str()
+        .ok_or("missing drive file id")?
+        .to_string();
+
+    // List files in folder & search Team Drive via /api/search!
+    let list_files = http_request_with_cookie(
+        server.addr,
+        "GET",
+        &format!("/api/drive/files?folder_id={folder_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(list_files.status, 200);
+    assert_eq!(
+        list_files.json()?["files"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    let search =
+        http_request_with_cookie(server.addr, "GET", "/api/search?q=blueprint", None, None).await?;
+    assert_eq!(search.status, 200);
+    assert!(search.json()?["hits"].as_array().is_some_and(|hits| {
+        hits.iter()
+            .any(|h| h["kind"] == "drive_file" && h["id"] == file_id)
+    }));
+
+    // Non-empty folder cannot be deleted (409 Conflict).
+    let del_nonempty = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/drive/folders/{folder_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(del_nonempty.status, 409);
+
+    // Move file into Company Shared and update description via PATCH /api/drive/files/{id}.
+    let moved = http_request_with_cookie(
+        server.addr,
+        "PATCH",
+        &format!("/api/drive/files/{file_id}"),
+        None,
+        Some(&json!({
+            "folder_id": "folder-company-shared",
+            "description": "Approved company-wide blueprint"
+        })),
+    )
+    .await?;
+    assert_eq!(moved.status, 200);
+    let moved_json = moved.json()?;
+    assert_eq!(moved_json["file"]["folder_id"], "folder-company-shared");
+    assert_eq!(
+        moved_json["file"]["description"],
+        "Approved company-wide blueprint"
+    );
+
+    // Now the empty custom folder deletes cleanly, followed by file deletion.
+    let del_folder = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/drive/folders/{folder_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(del_folder.status, 200);
+    assert_eq!(del_folder.json()?["deleted"], true);
+
+    let del_file = http_request_with_cookie(
+        server.addr,
+        "DELETE",
+        &format!("/api/drive/files/{file_id}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(del_file.status, 200);
+    assert_eq!(del_file.json()?["deleted"], true);
+
+    // 3. Message Read Receipts + live /ws/workspace `message_read` broadcast!
+    let ws_url = format!("ws://{}/ws/workspace", server.addr);
+    let mut ws_req = ws_url.as_str().into_client_request()?;
+    ws_req.headers_mut().insert(
+        "Origin",
+        HeaderValue::from_str(&format!("http://{}", server.addr))?,
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await?;
+    let _ = recv_ws_json(&mut ws).await?; // initial presence_update
+
+    let msg_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/messages",
+        None,
+        Some(&json!({
+            "channel": "#general",
+            "body": "Please acknowledge receipt of the v0.5.0 cutover notice."
+        })),
+    )
+    .await?;
+    assert_eq!(msg_resp.status, 201);
+    let msg_id = msg_resp.json()?["message"]["id"]
+        .as_str()
+        .ok_or("missing message id")?
+        .to_string();
+    let _ = recv_ws_json(&mut ws).await?; // message_created
+
+    let bob_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "bob@example.com" })),
+    )
+    .await?;
+    let bob_cookie = extract_cookie_pair(&bob_switch)?;
+
+    let read_bob = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/messages/{msg_id}/read"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(read_bob.status, 200);
+    assert_eq!(
+        read_bob.json()?["read_by"],
+        json!(["user-alice", "user-bob"])
+    );
+
+    let ws_read_evt = recv_ws_json(&mut ws).await?;
+    assert_eq!(ws_read_evt["type"], "message_read");
+    assert_eq!(ws_read_evt["message_id"], msg_id);
+    assert_eq!(ws_read_evt["read_by"], json!(["user-alice", "user-bob"]));
+
+    // Re-marking as Bob is idempotent (no duplicate entry), while Carol appends cleanly.
+    let read_bob_again = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/messages/{msg_id}/read"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(read_bob_again.status, 200);
+    assert_eq!(
+        read_bob_again.json()?["read_by"],
+        json!(["user-alice", "user-bob"])
+    );
+
+    let carol_switch = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/auth/demo-switch",
+        None,
+        Some(&json!({ "email": "carol@example.com" })),
+    )
+    .await?;
+    let carol_cookie = extract_cookie_pair(&carol_switch)?;
+    let read_carol = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/messages/{msg_id}/read"),
+        Some(&carol_cookie),
+        None,
+    )
+    .await?;
+    assert_eq!(read_carol.status, 200);
+    assert_eq!(
+        read_carol.json()?["read_by"],
+        json!(["user-alice", "user-bob", "user-carol"])
+    );
+
+    ws.close(None).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_29_infra_domain_dns_audit_l2_apply_with_mock_webhook_push_and_dkim_rotation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Local mock DNS Webhook API verifying HMAC-SHA256 signatures and recording pushed records.
+    let pushed_batches: Arc<Mutex<Vec<(Value, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let pb_clone = Arc::clone(&pushed_batches);
+    let dns_app = Router::new().route(
+        "/dns-sync",
+        post(move |headers: AxumHeaderMap, body: Bytes| {
+            let store = Arc::clone(&pb_clone);
+            async move {
+                let sig = headers
+                    .get("x-workdeck-signature-256")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let sig_ok = verify_webhook_signature("dns-webhook-secret-99", &body, sig);
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&body) {
+                    if let Ok(mut guard) = store.lock() {
+                        guard.push((parsed, sig_ok));
+                    }
+                }
+                (axum::http::StatusCode::OK, Json(json!({ "synced": true })))
+            }
+        }),
+    );
+    let dns_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let dns_addr = dns_listener.local_addr()?;
+    let dns_task = tokio::spawn(async move {
+        let _ = axum::serve(dns_listener, dns_app).await;
+    });
+
+    let server = spawn_test_server().await?;
+
+    // 2. Configure demo domain `dom-example-com` to push reconciled records to our mock DNS webhook.
+    let upsert_dom = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/infra/domains",
+        None,
+        Some(&json!({
+            "id": "dom-example-com",
+            "domain": "example.com",
+            "dns_provider": "webhook_api",
+            "api_endpoint": format!("http://{dns_addr}/dns-sync"),
+            "zone_id": "zone-demo-example",
+            "api_token": "dns-webhook-secret-99",
+            "primary_host_ip": "198.51.100.10",
+            "auto_tls": true,
+            "mail_enabled": true
+        })),
+    )
+    .await?;
+    assert_eq!(upsert_dom.status, 201);
+    let upsert_text = String::from_utf8(upsert_dom.body_bytes.clone())?;
+    assert!(!upsert_text.contains("dns-webhook-secret-99"));
+    assert_eq!(upsert_dom.json()?["domain"]["has_api_token"], true);
+
+    // 3. L0 Audit: demo `example.com` scores 80/100 (missing _dmarc TXT).
+    let audit0 = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/infra/domains/dom-example-com/audit",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(audit0.status, 200);
+    let a0_json = audit0.json()?;
+    assert_eq!(a0_json["audit"]["health_score"], 80);
+    assert_eq!(a0_json["audit"]["dmarc_ok"], false);
+    assert_eq!(a0_json["audit"]["missing_records"][0]["name"], "_dmarc");
+
+    // 4. L2 Apply DNS: pauses for Ed25519 human approval -> resolving reaches 100/100 AND pushes webhook!
+    let apply_req = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/infra/domains/dom-example-com/apply-dns",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(apply_req.status, 202);
+    let apply_json = apply_req.json()?;
+    assert_eq!(apply_json["status"], "consent_required");
+    let apply_req_id = apply_json["prompt"]["requestId"]
+        .as_str()
+        .ok_or("missing apply_dns requestId")?
+        .to_string();
+
+    let resolve_apply = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/consents/{apply_req_id}/resolve"),
+        None,
+        Some(&json!({ "approved": true })),
+    )
+    .await?;
+    assert_eq!(resolve_apply.status, 200);
+    let ra_json = resolve_apply.json()?;
+    assert_eq!(ra_json["status"], "approved");
+    assert_eq!(ra_json["response"]["output"]["audit"]["health_score"], 100);
+    assert_eq!(ra_json["response"]["output"]["audit"]["dmarc_ok"], true);
+    assert_eq!(ra_json["dns_push"]["remote_synced"], true);
+    assert_eq!(ra_json["dns_push"]["pushed_count"], 1);
+
+    // Verify mock DNS webhook received HMAC-SHA256-verified `_dmarc` record!
+    {
+        let batches = pushed_batches.lock().map_err(|_| "dns lock poisoned")?;
+        assert_eq!(batches.len(), 1);
+        assert!(
+            batches[0].1,
+            "DNS webhook HMAC-SHA256 signature must verify"
+        );
+        assert_eq!(batches[0].0["domain"], "example.com");
+        assert_eq!(batches[0].0["records"][0]["name"], "_dmarc");
+    }
+
+    // 5. L2 Rotate DKIM: increments selector workdeck1 -> workdeck2 and pushes DKIM record!
+    let rot_req = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/infra/domains/dom-example-com/rotate-dkim",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(rot_req.status, 202);
+    let rot_req_id = rot_req.json()?["prompt"]["requestId"]
+        .as_str()
+        .ok_or("missing rotate_dkim requestId")?
+        .to_string();
+
+    let resolve_rot = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/consents/{rot_req_id}/resolve"),
+        None,
+        Some(&json!({ "approved": true })),
+    )
+    .await?;
+    assert_eq!(resolve_rot.status, 200);
+    let rr_json = resolve_rot.json()?;
+    assert_eq!(rr_json["status"], "approved");
+    assert_eq!(rr_json["response"]["output"]["new_selector"], "workdeck2");
+    assert_eq!(
+        rr_json["response"]["output"]["dkim_record"]["name"],
+        "workdeck2._domainkey"
+    );
+    assert_eq!(rr_json["dns_push"]["remote_synced"], true);
+
+    {
+        let batches = pushed_batches.lock().map_err(|_| "dns lock poisoned")?;
+        assert_eq!(batches.len(), 2);
+        assert!(batches[1].1);
+        assert_eq!(batches[1].0["records"][0]["name"], "workdeck2._domainkey");
+    }
+
+    // 6. L3 Forbidden: infra.domain.delete_zone MUST be hard-denied with 403!
+    let l3_del = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/infra/invoke",
+        None,
+        Some(&json!({
+            "action": "infra.domain.delete_zone",
+            "params": { "domain": "example.com" }
+        })),
+    )
+    .await?;
+    assert_eq!(l3_del.status, 403);
+    assert_eq!(l3_del.json()?["code"], "forbidden_action");
+
+    // 7. SHA-256 hash-chained Cordon audit log remains valid!
+    let audit_verify = http_request(server.addr, "GET", "/api/audit/verify", None).await?;
+    assert_eq!(audit_verify.status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&audit_verify.body)?["valid"],
+        true
+    );
+
+    dns_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_30_infra_server_live_probe_and_waybook_domain_mail_setup_sop(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Local mock edge server exposing /healthz and signed maintenance /hook.
+    let hook_capture: Arc<Mutex<Option<(Value, bool)>>> = Arc::new(Mutex::new(None));
+    let hc_clone = Arc::clone(&hook_capture);
+    let edge_app = Router::new()
+        .route(
+            "/healthz",
+            get(|| async { (axum::http::StatusCode::OK, "ok") }),
+        )
+        .route(
+            "/hook",
+            post(move |headers: AxumHeaderMap, body: Bytes| {
+                let store = Arc::clone(&hc_clone);
+                async move {
+                    let sig = headers
+                        .get("x-workdeck-signature-256")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let valid = verify_webhook_signature("srv-hook-secret-77", &body, sig);
+                    if let Ok(parsed) = serde_json::from_slice::<Value>(&body) {
+                        if let Ok(mut g) = store.lock() {
+                            *g = Some((parsed, valid));
+                        }
+                    }
+                    (axum::http::StatusCode::OK, Json(json!({ "ok": true })))
+                }
+            }),
+        );
+    let edge_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let edge_addr = edge_listener.local_addr()?;
+    let edge_task = tokio::spawn(async move {
+        let _ = axum::serve(edge_listener, edge_app).await;
+    });
+
+    let server = spawn_test_server().await?;
+
+    // 2. Register managed server with loopback health_url + signed agent_hook_url.
+    let add_srv = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/infra/servers",
+        None,
+        Some(&json!({
+            "name": "Local Edge Proxy",
+            "role": "web_proxy",
+            "host": "127.0.0.1",
+            "port": edge_addr.port(),
+            "health_url": format!("http://{edge_addr}/healthz"),
+            "agent_hook_url": format!("http://{edge_addr}/hook"),
+            "agent_hook_secret": "srv-hook-secret-77",
+            "tls_enabled": false,
+            "notes": "Loopback probe & hook verification node"
+        })),
+    )
+    .await?;
+    assert_eq!(add_srv.status, 201);
+    let srv_text = String::from_utf8(add_srv.body_bytes.clone())?;
+    assert!(!srv_text.contains("srv-hook-secret-77"));
+    let srv_json = add_srv.json()?;
+    assert_eq!(srv_json["server"]["has_agent_hook_secret"], true);
+    let srv_id = srv_json["server"]["id"]
+        .as_str()
+        .ok_or("missing server id")?
+        .to_string();
+
+    // 3. Live HTTP probe records Healthy status & latency!
+    let probe_resp = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/infra/servers/{srv_id}/probe"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(probe_resp.status, 200);
+    let p_json = probe_resp.json()?;
+    assert_eq!(p_json["probe"]["status"], "healthy");
+    assert_eq!(p_json["server"]["status"], "healthy");
+    assert!(p_json["server"]["last_latency_ms"].as_u64().is_some());
+
+    // 4. L2 restart-service -> approve consent -> executes signed maintenance webhook!
+    let restart_req = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/infra/servers/{srv_id}/restart-service"),
+        None,
+        Some(&json!({ "service": "caddy", "reason": "reload TLS config" })),
+    )
+    .await?;
+    assert_eq!(restart_req.status, 202);
+    let restart_req_id = restart_req.json()?["prompt"]["requestId"]
+        .as_str()
+        .ok_or("missing restart requestId")?
+        .to_string();
+
+    let resolve_restart = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/consents/{restart_req_id}/resolve"),
+        None,
+        Some(&json!({ "approved": true })),
+    )
+    .await?;
+    assert_eq!(resolve_restart.status, 200);
+    assert_eq!(resolve_restart.json()?["hook_result"]["ok"], true);
+    {
+        let cap = hook_capture
+            .lock()
+            .map_err(|_| "hook lock poisoned")?
+            .clone()
+            .ok_or("maintenance hook was not called")?;
+        assert!(cap.1, "maintenance hook HMAC-SHA256 signature must verify");
+        assert_eq!(cap.0["action"], "restart_service");
+        assert_eq!(cap.0["service"], "caddy");
+    }
+
+    // 5. Run Living SOP `infra-domain-mail-setup` via POST /api/sops/run -> suspends -> resumes!
+    let sop_start = http_request_with_cookie(
+        server.addr,
+        "POST",
+        "/api/sops/run",
+        None,
+        Some(&json!({
+            "sop_id": "infra-domain-mail-setup",
+            "target": "example.com"
+        })),
+    )
+    .await?;
+    assert_eq!(sop_start.status, 200);
+    let ss_json = sop_start.json()?;
+    assert_eq!(ss_json["suspended"], true);
+    assert_eq!(
+        ss_json["trace"]["state"]["suspended"]["step_id"],
+        "approve_dns_apply"
+    );
+    let run_id = ss_json["trace"]["run_id"]
+        .as_str()
+        .ok_or("missing SOP run_id")?
+        .to_string();
+
+    // Pending SOPs lists the suspended run.
+    let pending =
+        http_request_with_cookie(server.addr, "GET", "/api/sop/pending", None, None).await?;
+    assert_eq!(pending.status, 200);
+    assert!(pending.json()?["pending"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|cp| cp["run_id"] == run_id)));
+
+    // Approve human gate -> SOP executes apply_dns with single-use Ed25519 ticket and completes!
+    let sop_resume = http_request_with_cookie(
+        server.addr,
+        "POST",
+        &format!("/api/sop/runs/{run_id}/resume"),
+        None,
+        Some(&json!({
+            "approved": true,
+            "note": "Approved DMARC & DNS cutover for example.com"
+        })),
+    )
+    .await?;
+    assert_eq!(sop_resume.status, 200);
+    let sr_json = sop_resume.json()?;
+    assert_eq!(sr_json["suspended"], false);
+    assert_eq!(sr_json["trace"]["state"], "completed");
+
+    // Managed domain `example.com` now scores 100/100!
+    let domains_after =
+        http_request_with_cookie(server.addr, "GET", "/api/infra/domains", None, None).await?;
+    assert_eq!(domains_after.status, 200);
+    let dom_example = domains_after.json()?["domains"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|d| d["domain"] == "example.com"))
+        .ok_or("example.com missing")?
+        .clone();
+    assert_eq!(dom_example["last_audit"]["health_score"], 100);
+    assert_eq!(dom_example["last_audit"]["dmarc_ok"], true);
+
+    // Audit chain stays 100% cryptographically intact!
+    let verify = http_request(server.addr, "GET", "/api/audit/verify", None).await?;
+    assert_eq!(verify.status, 200);
+    assert_eq!(serde_json::from_str::<Value>(&verify.body)?["valid"], true);
+
+    edge_task.abort();
     Ok(())
 }
