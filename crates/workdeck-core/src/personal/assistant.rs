@@ -1135,8 +1135,13 @@ mod tests {
         }
         .validate()
         .is_err());
+        let valid_abs_settings = if cfg!(windows) {
+            r"C:\Users\example\.omlx\settings.json"
+        } else {
+            "/Users/example/.omlx/settings.json"
+        };
         assert!(OmlxConfig {
-            settings_path: Some("/Users/example/.omlx/settings.json".into()),
+            settings_path: Some(valid_abs_settings.into()),
             ..OmlxConfig::default()
         }
         .validate()
