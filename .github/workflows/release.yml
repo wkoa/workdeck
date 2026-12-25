@@ -66,22 +66,20 @@ jobs:
         include:
           - label: linux-x86_64
             os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            pairs: "linux-x86_64:x86_64-unknown-linux-gnu"
             ext: ""
             archive: tar.gz
-          - label: macos-arm64
+          - label: macos
             os: macos-latest
-            target: aarch64-apple-darwin
-            ext: ""
-            archive: tar.gz
-          - label: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            pairs: "macos-arm64:aarch64-apple-darwin macos-x86_64:x86_64-apple-darwin"
             ext: ""
             archive: tar.gz
           - label: windows-x86_64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+            pairs: "windows-x86_64:x86_64-pc-windows-msvc"
             ext: ".exe"
             archive: zip
     runs-on: ${{ matrix.os }}
@@ -98,39 +96,44 @@ jobs:
           fi
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@v2
-      - name: Build single-binary workdeck-server
-        shell: bash
-        run: cargo build --release -p workdeck-server --target "${{ matrix.target }}"
-      - name: Package Server + Web release bundle & sidecar
+      - name: Build and package single-binary workdeck-server & sidecars
         shell: bash
         env:
           TAG: ${{ needs.preflight.outputs.tag }}
-          LABEL: ${{ matrix.label }}
-          TARGET: ${{ matrix.target }}
+          PAIRS: ${{ matrix.pairs }}
           EXT: ${{ matrix.ext }}
           ARCHIVE: ${{ matrix.archive }}
         run: |
           set -euo pipefail
-          BIN="target/${TARGET}/release/workdeck-server${EXT}"
-          STAGE="dist/workdeck-server-${TAG}-${LABEL}"
-          mkdir -p "$STAGE" dist/out dist/sidecar
-          cp "$BIN" "$STAGE/workdeck-server${EXT}"
-          cp "$BIN" "dist/sidecar/workdeck-server-${TARGET}${EXT}"
-          cp -R deploy docs README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$STAGE/"
-          if [ "$ARCHIVE" = "tar.gz" ]; then
-            tar -czf "dist/out/workdeck-server-${TAG}-${LABEL}.tar.gz" -C dist "workdeck-server-${TAG}-${LABEL}"
-          else
-            pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE}' -DestinationPath 'dist/out/workdeck-server-${TAG}-${LABEL}.zip'"
-          fi
+          mkdir -p dist/out dist/sidecar
+          for pair in $PAIRS; do
+            LABEL="${pair%%:*}"
+            TARGET="${pair#*:}"
+            echo "=== Building workdeck-server (${LABEL} / ${TARGET}) ==="
+            cargo build --release -p workdeck-server --target "${TARGET}"
+            BIN="target/${TARGET}/release/workdeck-server${EXT}"
+            STAGE="dist/workdeck-server-${TAG}-${LABEL}"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+            cp "$BIN" "$STAGE/workdeck-server${EXT}"
+            cp "$BIN" "dist/sidecar/workdeck-server-${TARGET}${EXT}"
+            cp -R deploy docs README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$STAGE/"
+            if [ "$ARCHIVE" = "tar.gz" ]; then
+              tar -czf "dist/out/workdeck-server-${TAG}-${LABEL}.tar.gz" -C dist "workdeck-server-${TAG}-${LABEL}"
+            else
+              pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE}' -DestinationPath 'dist/out/workdeck-server-${TAG}-${LABEL}.zip'"
+            fi
+          done
+          ls -la dist/out dist/sidecar
       - uses: actions/upload-artifact@v7
         with:
           name: release-server-${{ matrix.label }}
           path: dist/out/*
       - uses: actions/upload-artifact@v7
         with:
-          name: sidecar-${{ matrix.target }}
+          name: sidecar-${{ matrix.label }}
           path: dist/sidecar/*
 
   desktop:
@@ -142,20 +145,19 @@ jobs:
         include:
           - label: linux-x86_64
             os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            ext: ""
-          - label: macos-arm64
+            rust_targets: x86_64-unknown-linux-gnu
+            pairs: "linux-x86_64:x86_64-unknown-linux-gnu"
+            bundles: "deb,appimage"
+          - label: macos
             os: macos-latest
-            target: aarch64-apple-darwin
-            ext: ""
-          - label: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            ext: ""
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            pairs: "macos-arm64:aarch64-apple-darwin macos-x86_64:x86_64-apple-darwin"
+            bundles: "dmg"
           - label: windows-x86_64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
-            ext: ".exe"
+            rust_targets: x86_64-pc-windows-msvc
+            pairs: "windows-x86_64:x86_64-pc-windows-msvc"
+            bundles: "msi,nsis"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -181,14 +183,14 @@ jobs:
             file
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop-tauri/src-tauri -> target
-      - name: Download matching workdeck-server sidecar
+      - name: Download matching workdeck-server sidecar(s)
         uses: actions/download-artifact@v8
         with:
-          name: sidecar-${{ matrix.target }}
+          name: sidecar-${{ matrix.label }}
           path: desktop-tauri/src-tauri/binaries
       - name: Ensure sidecar executable permission
         if: matrix.os != 'windows-latest'
@@ -197,25 +199,27 @@ jobs:
       - name: Install Tauri CLI v2
         shell: bash
         run: cargo install tauri-cli --version "^2" --locked
-      - name: Build native Desktop installers
-        working-directory: desktop-tauri
+      - name: Build and collect native Desktop installers
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        shell: bash
-        run: cargo tauri build --config src-tauri/tauri.release.conf.json --target "${{ matrix.target }}"
-      - name: Collect Desktop release artifacts
-        shell: bash
-        env:
+          NO_STRIP: "true"
           TAG: ${{ needs.preflight.outputs.tag }}
-          LABEL: ${{ matrix.label }}
-          TARGET: ${{ matrix.target }}
+          PAIRS: ${{ matrix.pairs }}
+          BUNDLES: ${{ matrix.bundles }}
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist-desktop
-          BUNDLE_DIR="desktop-tauri/src-tauri/target/${TARGET}/release/bundle"
-          find "$BUNDLE_DIR" -maxdepth 3 -type f \( -name "*.dmg" -o -name "*.msi" -o -name "*.exe" -o -name "*.deb" -o -name "*.AppImage" \) -print0 | while IFS= read -r -d '' f; do
-            base="$(basename "$f")"
-            cp "$f" "dist-desktop/workdeck-desktop-${TAG}-${LABEL}-${base}"
+          for pair in $PAIRS; do
+            LABEL="${pair%%:*}"
+            TARGET="${pair#*:}"
+            echo "=== Building Workdeck Desktop (${LABEL} / ${TARGET} / ${BUNDLES}) ==="
+            (cd desktop-tauri && cargo tauri build --config src-tauri/tauri.release.conf.json --bundles "${BUNDLES}" --target "${TARGET}")
+            BUNDLE_DIR="desktop-tauri/src-tauri/target/${TARGET}/release/bundle"
+            find "$BUNDLE_DIR" -maxdepth 3 -type f \( -name "*.dmg" -o -name "*.msi" -o -name "*.exe" -o -name "*.deb" -o -name "*.AppImage" \) -print0 | while IFS= read -r -d '' f; do
+              base="$(basename "$f")"
+              cp "$f" "dist-desktop/workdeck-desktop-${TAG}-${LABEL}-${base}"
+            done
           done
           ls -la dist-desktop
       - uses: actions/upload-artifact@v7
