@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "project": "Workdeck × Trestle",
+  "subtitle": "Personal Assistant (Local oMLX) & One-Person Company (OPC) Roadmap",
+  "updated_at": "2026-12-25",
+  "engineering_release": "v1.0.0",
+  "current_stage_id": "s5",
+  "current_headline": "Stage 5 工程已落地 → 进入本人日常自用验收（90%）",
+  "overall_self_use_pct": 90,
+  "stage_units_completed": "4.65 / 5",
+  "north_star": "真正的 1.0.0 里程碑 = 本人每天可用本地 oMLX 作为个人助理 + OPC 经营工作台稳定运行",
+  "stages": [
+    {
+      "id": "s1",
+      "code": "S1",
+      "short": "底座与团队办公",
+      "short_en": "Core & Team Suite",
+      "title": "Stage 1 · 底层协议与团队办公底座（V1）",
+      "pct": 100,
+      "status": "done",
+      "badge": "已完成",
+      "done": [
+        "Trestle 1.0.0（27 crates：Cordon L0–L3、Waybook、Weir、Telepane、Workgraph、Ferry、Tallier）",
+        "Workdeck 11 模块团队办公（IM/邮件/云盘/文档/看板/OA/WebRTC/域名与邮件 Agent 运维）",
+        "Server + Desktop Tauri 2 + Android 会议平板 APK 三端 Release 流水线与 6/6 全绿 CI"
+      ],
+      "remaining": []
+    },
+    {
+      "id": "s2",
+      "code": "S2",
+      "short": "个人台与受控RSI",
+      "short_en": "Personal & RSI",
+      "title": "Stage 2 · 私有个人工作台与受控自我改进（V2）",
+      "pct": 100,
+      "status": "done",
+      "badge": "已完成",
+      "done": [
+        "私有「今天」与「我的看板」（与团队搜索/MCP 严格隔离）",
+        "独立留样对照回放、退回修改、L2 确认启用与历史版本回滚",
+        "Tallier 硬件 BOM / 备料与成本试算"
+      ],
+      "remaining": []
+    },
+    {
+      "id": "s3",
+      "code": "S3",
+      "short": "随手记与OPC回合",
+      "short_en": "Inbox & Rounds",
+      "title": "Stage 3 · 本地随手记与 OPC 经营回合（V3.1–V3.2）",
+      "pct": 100,
+      "status": "done",
+      "badge": "已完成",
+      "done": [
+        "私有随手记、分类复盘学习与 L2 Forget 遗忘清除",
+        "本机 oMLX 动态 /v1/models 探测、多模型切换与 settings.json 内存擦除读取",
+        "OPC 经营回合规划、结转、复盘与 Cmd/Ctrl+Shift+N 全局快捷直达"
+      ],
+      "remaining": []
+    },
+    {
+      "id": "s4",
+      "code": "S4",
+      "short": "治理与防回滚锚点",
+      "short_en": "Governance & Log",
+      "title": "Stage 4 · 治理内核、G0–G5 目标链与独立防回滚锚点（V4）",
+      "pct": 100,
+      "status": "done",
+      "badge": "已完成",
+      "done": [
+        "物理隔离 --authority-dir（Ed25519 签名头 + SHA-256 哈希链），实测拦截快照回滚",
+        "G0 价值 → G5 行动 6 级目标链声明、校验与撤回级联阻断",
+        "oMLX Agent 委派支持绑定已确认 G0–G5 目标链，遇回滚或撤回 fail-closed 拒执行"
+      ],
+      "remaining": []
+    },
+    {
+      "id": "s5",
+      "code": "S5",
+      "short": "每天自用 (oMLX)",
+      "short_en": "Daily Self-Use",
+      "title": "Stage 5 · 本地 oMLX 个人助理 + OPC 真实日常自用",
+      "pct": 80,
+      "status": "current",
+      "badge": "可自用验收",
+      "done": [
+        "通用本地 oMLX Agent 执行台：7 类任务 + 跨模块上下文 + 5 类动作 L1/L2 批准真落地（离线优雅回退）",
+        "主动助理节律：30s 后台定时提醒调度器 + WS 推送 + 系统原生通知 + oMLX 晨报/晚间复盘",
+        "OPC 客户管道（Lead→Paid）与 SHA-256 哈希链收支账本 + 多币种净利/应收/免费本机 Token 统计",
+        "邮件/文档一键「交给 oMLX 助理」+ 桌面端零配置自动挂载独立 authority-anchor"
+      ],
+      "remaining": [
+        "本人 2–4 周真实个人事务与 OPC 项目日常自用验收，按真实体感打磨细节后再切自用正式版包"
+      ]
+    }
+  ],
+  "self_use_gates": [
+    {
+      "code": "01",
+      "title": "通用本地 oMLX Agent 执行与 L1/L2 真落地",
+      "done": true,
+      "summary": "7 类任务 + 5 类可审批真执行动作 + 离线回退"
+    },
+    {
+      "code": "02",
+      "title": "主动式个人助理节律（提醒 / 晨报 / 晚报）",
+      "done": true,
+      "summary": "30s 后台调度 + WS 推送 + 原生系统通知"
+    },
+    {
+      "code": "03",
+      "title": "OPC 客户管道与哈希链收支账本闭环",
+      "done": true,
+      "summary": "6 阶段 CRM + SHA-256 现金流 + 应收/净利汇总"
+    },
+    {
+      "code": "04",
+      "title": "跨模块一键交办与快捷收集入口",
+      "done": true,
+      "summary": "邮件/文档一键交办 oMLX + Cmd/Ctrl+Shift+N"
+    },
+    {
+      "code": "05",
+      "title": "桌面端与脚本零配置防回滚自用",
+      "done": true,
+      "summary": "自动挂载 sibling authority-anchor + 实时 oMLX 探测"
+    },
+    {
+      "code": "06",
+      "title": "本人 2–4 周真实日常自用验收",
+      "done": false,
+      "summary": "进入真实自用磨合期，按实际体感打磨后发新包"
+    }
+  ]
+}

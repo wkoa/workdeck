@@ -6,6 +6,14 @@ Designed so **individuals, one-person companies (OPCs), and teams of 5 to 500+ p
 
 ---
 
+## Visual Roadmap & Live Progress
+
+[![Workdeck Visual Roadmap](docs/assets/roadmap.svg)](docs/ROADMAP.md)
+
+> Auto-generated from [`docs/roadmap.json`](docs/roadmap.json) via `python3 scripts/render_roadmap.py` and verified on every CI run. See **[`docs/ROADMAP.md`](docs/ROADMAP.md)** for the full stage-by-stage breakdown and Mermaid flowchart.
+
+---
+
 ## Two Integrated Pillars in `1.0.0` GA
 
 ### Pillar 1 — Team Office Suite (11 Modules + 3 Platforms)
@@ -31,16 +39,16 @@ Designed so **individuals, one-person companies (OPCs), and teams of 5 to 500+ p
 
 ---
 
-### Pillar 2 — Personal & OPC Agent-Native Workspace (V2–V4)
+### Pillar 2 — Personal Assistant (Local oMLX) & OPC Agent-Native Workspace (V2–Stage 5)
 
-Available under **Today** (`/#today`) for single-owner private workflows and One-Person Company (OPC) governance. Private endpoints never project into MCP or Copilot and always return `Cache-Control: private, no-store`:
+Available under **Today** (`/#today`) for single-owner daily personal assistant workflows and One-Person Company (OPC) governance. Private endpoints never project into MCP or Copilot and always return `Cache-Control: private, no-store`:
 
-- **Private Inbox & Local Loopback Suggestions (`oMLX` / local OpenAI-compatible gateway)**: Save-first private notes that work completely without a model; optional single-owner loopback suggestions; holdout-evaluated personal categorization rules before explicit L2 enablement. *(The personal offline toggle governs personal suggestions and does not isolate organization-wide integrations.)*
-- **Governed OPC Operating Rounds & Independent Expectation Inventories**: Approve frozen internal goals and bounded attempt budgets, track omitted registered work alongside selected assignments, and record human acceptance separately from offline execution.
-- **Comparable Observations & Governed Improvement Previews**: Compare two settled rounds and inspect read-only replay previews with zero automatic activation, billing, or causal savings claims.
-- **Source Withdrawal Impact Previews**: Metadata-only withdrawal impact across dependent rules and governed rounds without leaking note bodies or silently re-authorizing restored snapshots.
-- **Full `G0–G5` Versioned Owner Goal Chains & Explicit RFC 3339 Dated Signoff Inspection**: Declare versioned `G0` (Value) → `G1` (Mission) → `G2` (Strategy) → `G3` (Phase) → `G4` (Task) → `G5` (Action) goal hierarchies with strict monotonic parent narrowing and inspect internal signoffs at an explicit RFC 3339 `as_of` timestamp without machine-clock guessing or automatic reminders. Goal review is strictly read-only and never auto-issues execution authorization (`execution_authorization_issued = false`).
-- **Detached Ed25519 Anti-Rollback Authority Anchor (`--authority-dir`)**: Optional physically separate authority directory (`--authority-dir` / `WORKDECK_AUTHORITY_DIR`) storing Ed25519-signed heads and SHA-256 hash-chained `AuthorityRecord` streams outside `--data-dir`. Enables cryptographic verification and anti-rollback detection (`detached_authority_verified` / `rollback_detected`) for goal chains and source withdrawal checks, while unanchored deployments honestly fail closed (`currentness_unknown` / `independent_head_unavailable`).
+- **General Local `oMLX` Agent Desk & Approval-Gated Actions**: Loopback-only (`127.0.0.1` / `localhost` / `[::1]`) local `oMLX` discovery (`GET /v1/models`) and multi-model execution across 7 daily/OPC task kinds (Daily Briefing, Draft Doc, Email Reply, Meeting Follow-up, Research Memo, OPC Deal Proposal, Custom) with cross-module context (Notes, Mail, Docs, Tasks, Calendar, OPC Deals) and 5 real reviewable actions (`CreateReminder`, `SaveDoc`, `CreateMailDraft`, `CreateKanbanTask`, `RecordOpcCashflow`) gated by explicit human approval (graceful deterministic fallback when `oMLX` is offline).
+- **Proactive Personal Assistant Rhythm**: 30-second background reminder scheduler pushing real-time `assistant_reminder_due` events over `/ws/workspace` (browser Notification + in-app toast), recurring reminders, one-click morning/evening briefings, one-click **Send to oMLX** bridges from Mail & Docs, and global `Cmd/Ctrl+Shift+N` quick-jump shortcut.
+- **OPC Client Pipeline & Hash-Chained Cashflow Ledger**: 6-stage solo-founder CRM (`Lead → Proposal → Active → Delivered → Paid / Lost`), SHA-256 hash-chained revenue/expense ledger with automatic receivable & multi-currency P&L rollup, and local `oMLX` token accounting.
+- **Private Inbox & Holdout-Evaluated Categorization**: Save-first private notes that work completely without a model; holdout-evaluated personal categorization rules before explicit L2 enablement and L2 Forget cleanup.
+- **Governed OPC Operating Rounds, Independent Expectations & Previews (V4)**: Approve frozen internal goals and bounded attempt budgets, track omitted registered work, compare settled rounds, and preview source withdrawal impact.
+- **Full `G0–G5` Owner Goal Chains & Detached Ed25519 Anti-Rollback Authority Anchor (`--authority-dir`)**: Declare versioned `G0` (Value) → `G5` (Action) goal hierarchies backed by a physically separate `--authority-dir` (`WORKDECK_AUTHORITY_DIR`, auto-provisioned as sibling `authority-anchor/` by Desktop Tauri 2 and `scripts/start_personal.command`) that detects snapshot rollbacks (`detached_authority_verified` / `rollback_detected`) and fails closed on withdrawal or rewind.
 
 ---
 

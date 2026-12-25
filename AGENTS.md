@@ -33,9 +33,15 @@ Every contributor and AI coding agent MUST treat every commit, doc, fixture, iss
 python3 scripts/check_leaks.py
 python3 scripts/check_licenses.py
 python3 scripts/check_public_readiness.py
+python3 scripts/render_roadmap.py --check
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check licenses bans sources
 ```
+
+## Article V — Visual Roadmap Synchronization
+
+1. After every meaningful feature or milestone update, update `docs/roadmap.json` with honest, code-verified progress and run `python3 scripts/render_roadmap.py` to regenerate `docs/assets/roadmap.svg` and `docs/ROADMAP.md`.
+2. GitHub Actions CI enforces `python3 scripts/render_roadmap.py --check` so the visual Roadmap embedded in `README.md` on GitHub never drifts out of date.
