@@ -143,7 +143,15 @@ fn is_safe_settings_file(path: &Path) -> bool {
         return false;
     }
     if let Some(s) = path.to_str() {
-        if s.chars().any(char::is_control) || s.contains('\\') || s.contains("..") {
+        if s.chars().any(char::is_control) || s.contains("..") {
+            return false;
+        }
+        #[cfg(not(windows))]
+        if s.contains('\\') {
+            return false;
+        }
+        #[cfg(windows)]
+        if s.starts_with("\\\\") {
             return false;
         }
     }
