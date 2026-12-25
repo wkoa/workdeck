@@ -124,6 +124,471 @@ function triggerJsonDownload(obj, filename) {
 }
 
 // ============================================================================
+// Safe Zero-innerHTML Streaming Markdown Renderer & L0 Tool Bilingual Metadata
+// ============================================================================
+
+const MD_MAX_CHARS = 200_000;
+const MD_MAX_LINES = 4_000;
+const copyTimers = new WeakMap();
+let lastCopyAnnouncement = '';
+
+function legacyCopyText(text) {
+  if (typeof document === 'undefined' || !document.body) return false;
+  const previousFocus = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = String(text ?? '');
+  field.setAttribute('readonly', '');
+  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+  document.body.appendChild(field);
+  if (typeof field.select === 'function') field.select();
+  try {
+    return typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+  } catch {
+    return false;
+  } finally {
+    if (typeof field.remove === 'function') field.remove();
+    else if (field.parentNode) field.parentNode.removeChild(field);
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+}
+
+function reportCopyStatus(button, tip, ok, trFn) {
+  if (!button) return;
+  const prevTimer = copyTimers.get(button);
+  if (prevTimer) clearTimeout(prevTimer);
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  let msg = ok ? trFn('已复制', 'Copied') : trFn('复制失败', 'Copy failed');
+  if (msg === lastCopyAnnouncement) msg += '\u00A0';
+  lastCopyAnnouncement = msg;
+  if (tip) tip.textContent = '';
+  button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+  button.textContent = ok ? trFn('✓ 已复制', '✓ Copied') : trFn('! 失败', '! Failed');
+  const setTip = () => {
+    if (tip) tip.textContent = msg;
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(setTip);
+  else setTip();
+  const timer = setTimeout(() => {
+    button.removeAttribute('data-copied');
+    button.removeAttribute('data-failed');
+    button.textContent = trFn('复制', 'Copy');
+    if (tip) tip.textContent = '';
+  }, 2000);
+  copyTimers.set(button, timer);
+}
+
+async function copyCodeBlockText(codeText, button, tip, trFn) {
+  const value = String(codeText ?? '');
+  if (!value) return;
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      await navigator.clipboard.writeText(value);
+      reportCopyStatus(button, tip, true, trFn);
+      return;
+    }
+    if (legacyCopyText(value)) {
+      reportCopyStatus(button, tip, true, trFn);
+      return;
+    }
+    reportCopyStatus(button, tip, false, trFn);
+  } catch {
+    const ok = legacyCopyText(value);
+    reportCopyStatus(button, tip, ok, trFn);
+  }
+}
+
+function appendInlineMarkdownNodes(parent, text, { allowBold = true } = {}) {
+  const src = String(text ?? '');
+  if (!src) return;
+  let i = 0;
+  let plain = '';
+
+  const flushPlain = () => {
+    if (plain.length > 0) {
+      parent.appendChild(document.createTextNode(plain));
+      plain = '';
+    }
+  };
+
+  while (i < src.length) {
+    const ch = src[i];
+
+    // Inline code span: `...` (or ``...``)
+    if (ch === '`') {
+      let tickLen = 1;
+      while (i + tickLen < src.length && src[i + tickLen] === '`') tickLen++;
+      const fence = src.slice(i, i + tickLen);
+      const closeIdx = src.indexOf(fence, i + tickLen);
+      if (closeIdx !== -1) {
+        flushPlain();
+        const codeContent = src.slice(i + tickLen, closeIdx);
+        parent.appendChild(
+          el('code', { className: 'pd-md-inline-code mono', text: codeContent }),
+        );
+        i = closeIdx + tickLen;
+        continue;
+      }
+      plain += fence;
+      i += tickLen;
+      continue;
+    }
+
+    // Bold span: **...** (linear search, never backtracks)
+    if (allowBold && ch === '*' && src[i + 1] === '*') {
+      const closeIdx = src.indexOf('**', i + 2);
+      if (closeIdx > i + 2) {
+        flushPlain();
+        const strongNode = el('strong', { className: 'pd-md-strong' });
+        appendInlineMarkdownNodes(strongNode, src.slice(i + 2, closeIdx), { allowBold: false });
+        parent.appendChild(strongNode);
+        i = closeIdx + 2;
+        continue;
+      }
+      plain += '**';
+      i += 2;
+      continue;
+    }
+
+    plain += ch;
+    i++;
+  }
+
+  flushPlain();
+}
+
+function isHorizontalRuleLine(trimmed) {
+  if (trimmed.length < 3) return false;
+  let marker = '';
+  let count = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed[i];
+    if (c === ' ' || c === '\t') continue;
+    if (c !== '-' && c !== '*' && c !== '_') return false;
+    if (!marker) marker = c;
+    else if (c !== marker) return false;
+    count++;
+  }
+  return count >= 3;
+}
+
+function parseOrderedListItem(line) {
+  let idx = 0;
+  while (idx < line.length && idx < 3 && line[idx] === ' ') idx++;
+  const numStart = idx;
+  while (idx < line.length && line[idx] >= '0' && line[idx] <= '9') idx++;
+  if (idx === numStart || idx - numStart > 9) return null;
+  if (line[idx] !== '.' && line[idx] !== ')') return null;
+  if (line[idx + 1] !== ' ') return null;
+  return {
+    startNum: Number(line.slice(numStart, idx)),
+    text: line.slice(idx + 2),
+  };
+}
+
+function parseUnorderedListItem(line) {
+  let idx = 0;
+  while (idx < line.length && idx < 3 && line[idx] === ' ') idx++;
+  const c = line[idx];
+  if ((c === '-' || c === '*' || c === '•') && line[idx + 1] === ' ') {
+    return line.slice(idx + 2);
+  }
+  return null;
+}
+
+function parseHeadingLine(line) {
+  let idx = 0;
+  while (idx < line.length && line[idx] === '#' && idx < 6) idx++;
+  if (idx === 0 || line[idx] !== ' ') return null;
+  return { level: idx, text: line.slice(idx + 1).trim() };
+}
+
+function parseFenceStart(line) {
+  let idx = 0;
+  while (idx < line.length && idx < 3 && line[idx] === ' ') idx++;
+  if (line.slice(idx, idx + 3) !== '```') return null;
+  const info = line.slice(idx + 3).trim();
+  const langToken = info ? info.split(/\s+/)[0].slice(0, 32) : '';
+  return { lang: langToken };
+}
+
+function isFenceClose(line) {
+  let idx = 0;
+  while (idx < line.length && idx < 3 && line[idx] === ' ') idx++;
+  if (line.slice(idx, idx + 3) !== '```') return false;
+  return line.slice(idx + 3).trim().length === 0;
+}
+
+/**
+ * Safe zero-innerHTML streaming Markdown renderer.
+ * Builds DOM exclusively via createElement + createTextNode / textContent.
+ * Supports headings (#/##/###), unordered & ordered lists, fenced code blocks
+ * with accessible copy button, blockquotes, horizontal rules, inline `code`,
+ * **bold**, and clean paragraphs. All HTML/JS payloads render strictly as literal text.
+ */
+export function renderSafeMarkdownNodes(text, options = {}) {
+  const trFn =
+    typeof options.tr === 'function' ? options.tr : (_zh, en) => en;
+  const rawInput = String(text ?? '');
+  if (!rawInput) return [];
+
+  const truncatedChars = rawInput.length > MD_MAX_CHARS;
+  const normalized = (truncatedChars ? rawInput.slice(0, MD_MAX_CHARS) : rawInput).replace(
+    /\r\n?/g,
+    '\n',
+  );
+  const allLines = normalized.split('\n');
+  const truncatedLines = allLines.length > MD_MAX_LINES;
+  const lines = truncatedLines ? allLines.slice(0, MD_MAX_LINES) : allLines;
+
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed === '') {
+      i++;
+      continue;
+    }
+
+    // Fenced code block (handles unclosed block during live streaming)
+    const fence = parseFenceStart(line);
+    if (fence) {
+      i++;
+      const codeLines = [];
+      while (i < lines.length && !isFenceClose(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length && isFenceClose(lines[i])) i++;
+      const codeText = codeLines.join('\n');
+      const langLabel = fence.lang || 'text';
+      const tip = el('span', { className: 'pd-md-copy-tip', role: 'status' });
+      const copyBtn = el('button', {
+        type: 'button',
+        className: 'pd-md-copy-btn',
+        'aria-label': trFn(`复制 ${langLabel} 代码块`, `Copy ${langLabel} code`),
+        text: trFn('复制', 'Copy'),
+      });
+      copyBtn.addEventListener('click', () => {
+        copyCodeBlockText(codeText, copyBtn, tip, trFn);
+      });
+      out.push(
+        el(
+          'div',
+          { className: 'pd-md-codeblock' },
+          el(
+            'div',
+            { className: 'pd-md-codehead' },
+            el('span', { className: 'pd-md-codelang mono', text: langLabel }),
+            el('span', { className: 'pd-md-copy-wrap' }, copyBtn, tip),
+          ),
+          el(
+            'pre',
+            { className: 'pd-md-pre', tabIndex: 0 },
+            el('code', { className: 'mono', text: codeText }),
+          ),
+        ),
+      );
+      continue;
+    }
+
+    // Headings (# / ## / ### / ####) mapped cleanly under article heading hierarchy
+    const heading = parseHeadingLine(line);
+    if (heading) {
+      const tag = heading.level === 1 ? 'h4' : heading.level === 2 ? 'h5' : 'h6';
+      const hNode = el(tag, { className: `pd-md-h pd-md-h${Math.min(heading.level, 4)}` });
+      appendInlineMarkdownNodes(hNode, heading.text);
+      out.push(hNode);
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (isHorizontalRuleLine(trimmed)) {
+      out.push(el('hr', { className: 'pd-md-hr' }));
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith('>')) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        const q = lines[i].trim();
+        quoteLines.push(q.startsWith('> ') ? q.slice(2) : q.slice(1));
+        i++;
+      }
+      const bq = el('blockquote', { className: 'pd-md-quote' });
+      quoteLines.forEach((ql, idx) => {
+        if (idx > 0) bq.appendChild(el('br'));
+        appendInlineMarkdownNodes(bq, ql);
+      });
+      out.push(bq);
+      continue;
+    }
+
+    // Unordered list
+    const ulFirst = parseUnorderedListItem(line);
+    if (ulFirst !== null) {
+      const ul = el('ul', { className: 'pd-md-list pd-md-ul' });
+      while (i < lines.length) {
+        const itemText = parseUnorderedListItem(lines[i]);
+        if (itemText === null) break;
+        const li = el('li');
+        appendInlineMarkdownNodes(li, itemText);
+        ul.appendChild(li);
+        i++;
+      }
+      out.push(ul);
+      continue;
+    }
+
+    // Ordered list
+    const olFirst = parseOrderedListItem(line);
+    if (olFirst !== null) {
+      const olAttrs = { className: 'pd-md-list pd-md-ol' };
+      if (olFirst.startNum !== 1 && Number.isFinite(olFirst.startNum)) {
+        olAttrs.start = String(olFirst.startNum);
+      }
+      const ol = el('ol', olAttrs);
+      while (i < lines.length) {
+        const item = parseOrderedListItem(lines[i]);
+        if (item === null) break;
+        const li = el('li');
+        appendInlineMarkdownNodes(li, item.text);
+        ol.appendChild(li);
+        i++;
+      }
+      out.push(ol);
+      continue;
+    }
+
+    // Paragraph (stop at next block-level marker)
+    const pLines = [];
+    while (i < lines.length) {
+      const cur = lines[i];
+      if (cur.trim() === '') break;
+      if (
+        pLines.length > 0 &&
+        (parseFenceStart(cur) ||
+          parseHeadingLine(cur) ||
+          isHorizontalRuleLine(cur.trim()) ||
+          cur.trim().startsWith('>') ||
+          parseUnorderedListItem(cur) !== null ||
+          parseOrderedListItem(cur) !== null)
+      ) {
+        break;
+      }
+      pLines.push(cur);
+      i++;
+    }
+    const pNode = el('p', { className: 'pd-md-p' });
+    pLines.forEach((pl, idx) => {
+      if (idx > 0) pNode.appendChild(el('br'));
+      appendInlineMarkdownNodes(pNode, pl);
+    });
+    out.push(pNode);
+  }
+
+  if (truncatedChars || truncatedLines) {
+    out.push(
+      el('p', {
+        className: 'pd-md-truncated pd-info',
+        text: trFn(
+          '（内容过长，已按安全渲染上限截断显示）',
+          '(Content truncated at safe rendering limit.)',
+        ),
+      }),
+    );
+  }
+
+  return out;
+}
+
+const L0_TOOL_META = {
+  'personal.search_notes': {
+    icon: '📝',
+    zh: '收件箱笔记',
+    en: 'Inbox Notes',
+  },
+  'personal.list_reminders': {
+    icon: '⏰',
+    zh: '提醒事项',
+    en: 'Reminders',
+  },
+  'personal.opc_overview': {
+    icon: '💼',
+    zh: 'OPC 商机与账本',
+    en: 'OPC Deals & Ledger',
+  },
+  'personal.list_tasks': {
+    icon: '✅',
+    zh: '待办任务',
+    en: 'Open Tasks',
+  },
+  'workspace.search_mail': {
+    icon: '✉️',
+    zh: '企业邮件',
+    en: 'Enterprise Mail',
+  },
+  'workspace.search_docs': {
+    icon: '📄',
+    zh: '工作区文档',
+    en: 'Workspace Docs',
+  },
+  'workspace.list_calendar': {
+    icon: '📅',
+    zh: '日程会议',
+    en: 'Calendar Events',
+  },
+  'workspace.list_approvals': {
+    icon: '🧾',
+    zh: 'OA 审批',
+    en: 'OA Approvals',
+  },
+  'personal.pilot_status': {
+    icon: '🧭',
+    zh: 'V4.0 试点状态',
+    en: 'V4.0 Pilot Status',
+  },
+};
+
+export function normalizeToolName(rawName) {
+  const s = String(rawName || '').trim();
+  if (!s) return '';
+  if (L0_TOOL_META[s]) return s;
+  const dotted = s.replace(/__/g, '.');
+  if (L0_TOOL_META[dotted]) return dotted;
+  return s;
+}
+
+export function getToolDisplayMeta(rawName, currentLang = 'en') {
+  const key = normalizeToolName(rawName);
+  const meta = L0_TOOL_META[key];
+  if (!meta) {
+    return {
+      key: key || 'tool',
+      icon: '🔍',
+      label: key || 'tool',
+    };
+  }
+  return {
+    key,
+    icon: meta.icon,
+    label: currentLang === 'zh' ? meta.zh : meta.en,
+  };
+}
+
+// ============================================================================
 // Incremental Multi-Chunk SSE Frame Parser (RFC 8895 / WHATWG EventSource Spec)
 // ============================================================================
 
@@ -293,6 +758,11 @@ export function createAgentThreadWorkbench({
   let liveStream = null;
   let generation = 0;
 
+  // Thread lifecycle inline controls state.
+  let renamingThread = false;
+  let renameDraft = '';
+  let mutatingThread = false;
+
   // Evidence Receipt & Deterministic Replay Modal state.
   let evidenceState = {
     open: false,
@@ -301,6 +771,26 @@ export function createAgentThreadWorkbench({
     replay: null,
     receipt: null,
     selectedSeq: 1,
+    downloading: false,
+  };
+
+  // Delete confirmation modal state.
+  let deleteState = {
+    open: false,
+    deleting: false,
+    error: '',
+    threadId: null,
+    threadTitle: '',
+    pendingCount: 0,
+  };
+
+  // V4.0 Self-Use Pilot Readiness & Evidence Pack state.
+  let pilotCardOpen = false;
+  let pilotState = {
+    open: false,
+    loading: false,
+    error: '',
+    pack: null,
     downloading: false,
   };
 
@@ -313,6 +803,15 @@ export function createAgentThreadWorkbench({
   // Live streaming element references for zero-flicker delta token updates.
   let liveDeltaEl = null;
   let liveFeedEl = null;
+
+  function ensureDialogMounted(dlg) {
+    if (!dlg || dlg.parentNode) return;
+    const host =
+      (typeof document !== 'undefined' &&
+        (document.getElementById('view-today') || document.body)) ||
+      null;
+    if (host) host.appendChild(dlg);
+  }
 
   // Dedicated native modal dialog attached outside #pd-content so parent re-renders never close it.
   const evidenceDialog = el('dialog', {
@@ -327,13 +826,74 @@ export function createAgentThreadWorkbench({
     evidenceState.open = false;
   });
 
+  const deleteDialog = el('dialog', {
+    id: `${uid}-delete-dialog`,
+    className: 'pd-agent-delete-dialog',
+    closedby: 'any',
+    'aria-labelledby': `${uid}-delete-title`,
+  });
+  attachDialogLightDismissFallback(deleteDialog);
+  deleteDialog.addEventListener('close', () => {
+    deleteDialog.returnValue = '';
+    deleteState.open = false;
+  });
+
+  const pilotDialog = el('dialog', {
+    id: `${uid}-pilot-dialog`,
+    className: 'pd-pilot-dialog',
+    closedby: 'any',
+    'aria-labelledby': `${uid}-pilot-title`,
+  });
+  attachDialogLightDismissFallback(pilotDialog);
+  pilotDialog.addEventListener('close', () => {
+    pilotDialog.returnValue = '';
+    pilotState.open = false;
+  });
+
   function ensureEvidenceDialogMounted() {
-    if (evidenceDialog.parentNode) return;
-    const host =
-      (typeof document !== 'undefined' &&
-        (document.getElementById('view-today') || document.body)) ||
-      null;
-    if (host) host.appendChild(evidenceDialog);
+    ensureDialogMounted(evidenceDialog);
+  }
+
+  function appendStreamingCaret(container) {
+    if (!container) return;
+    const caret = el('span', {
+      className: 'pd-ag-stream-caret',
+      'aria-hidden': 'true',
+      text: '▍',
+    });
+    const last = container.lastElementChild || container.lastChild;
+    if (
+      last &&
+      last.nodeType === 1 &&
+      ['P', 'LI', 'BLOCKQUOTE', 'H4', 'H5', 'H6'].includes(String(last.tagName || '').toUpperCase())
+    ) {
+      last.appendChild(caret);
+    } else {
+      container.appendChild(caret);
+    }
+  }
+
+  function renderMarkdownInto(node, markdownText, { streaming = false } = {}) {
+    if (!node) return;
+    const raw = String(markdownText ?? '');
+    if (!raw) {
+      if (streaming) {
+        const placeholder = el('p', {
+          className: 'pd-md-p pd-ag-streaming-placeholder',
+          text: tr('正在生成回复…', 'Generating response…'),
+        });
+        appendStreamingCaret(placeholder);
+        replaceNodes(node, placeholder);
+      } else {
+        replaceNodes(node);
+      }
+      return;
+    }
+    const mdNodes = renderSafeMarkdownNodes(raw, { tr });
+    replaceNodes(node, ...mdNodes);
+    if (streaming) {
+      appendStreamingCaret(node);
+    }
   }
 
   function announce(msg) {
@@ -479,6 +1039,13 @@ export function createAgentThreadWorkbench({
         prompt: tr(
           '结合我当前的任务、提醒和 OPC 商机，帮我规划今天的工作重点，并提议一条待审批的跟进提醒。',
           'Using my current tasks, reminders, and OPC deals, plan my focus today and propose a follow-up reminder for my approval.',
+        ),
+      },
+      {
+        label: tr('查看今日日程与待审批', 'Check calendar & pending approvals'),
+        prompt: tr(
+          '查看我接下来的日程会议和待处理 OA 审批，并结合当前 V4.0 试点状态给出今日优先级建议。',
+          'Check my upcoming calendar events and pending OA approvals, and summarize priorities alongside my current V4.0 pilot status.',
         ),
       },
       {
@@ -810,7 +1377,9 @@ export function createAgentThreadWorkbench({
           liveDeltaEl &&
           (typeof rootEl.contains !== 'function' || rootEl.contains(liveDeltaEl));
         if (deltaLive) {
-          liveDeltaEl.textContent = liveStream.replyText;
+          renderMarkdownInto(liveDeltaEl, liveStream.replyText, {
+            streaming: liveStream.streaming,
+          });
           scrollFeedToBottomIfNear();
         } else {
           render();
@@ -1543,6 +2112,7 @@ export function createAgentThreadWorkbench({
     itemCount,
   }) {
     const risk = formatRiskBadge(riskTier);
+    const toolMeta = getToolDisplayMeta(toolName, lang());
     const statusText = pending
       ? tr('调用中…', 'Running…')
       : ok === false
@@ -1560,10 +2130,11 @@ export function createAgentThreadWorkbench({
     const summaryEl = el(
       'summary',
       { className: 'pd-ag-tool-summary' },
-      el('span', { className: 'pd-ag-tool-icon', 'aria-hidden': 'true', text: risk.tone === 'l0' ? '🔍' : '⚡' }),
+      el('span', { className: 'pd-ag-tool-icon', 'aria-hidden': 'true', text: toolMeta.icon }),
       el('span', { className: `pd-ag-risk-pill is-${risk.tone}`, text: risk.text }),
       el('span', { className: 'pd-ag-tool-sep', 'aria-hidden': 'true', text: '·' }),
-      el('span', { className: 'pd-ag-tool-name mono', text: toolName || 'tool' }),
+      el('span', { className: 'pd-ag-tool-label', text: toolMeta.label }),
+      el('span', { className: 'pd-ag-tool-name mono', text: toolName || toolMeta.key }),
       el('span', {
         className: `pd-ag-tool-count pd-tabular${pending ? ' is-running' : ok === false ? ' is-err' : ''}`,
         text: statusText,
@@ -1773,9 +2344,9 @@ export function createAgentThreadWorkbench({
         : 'green';
 
     const contentNode = el('div', {
-      className: `pd-ag-msg-body${streaming ? ' is-streaming' : ''}`,
-      text: content || (streaming ? tr('正在生成回复…', 'Generating response…') : ''),
+      className: `pd-ag-msg-body pd-ag-md-body${streaming ? ' is-streaming' : ''}`,
     });
+    renderMarkdownInto(contentNode, content, { streaming });
     if (streaming) {
       liveDeltaEl = contentNode;
     }
@@ -2214,6 +2785,676 @@ export function createAgentThreadWorkbench({
     return formEl;
   }
 
+  // --------------------------------------------------------------------------
+  // Thread Lifecycle Actions (PATCH rename / status, DELETE with dialog guard)
+  // --------------------------------------------------------------------------
+
+  async function patchActiveThread(patchBody) {
+    if (!activeThread?.id || mutatingThread) return null;
+    const threadId = activeThread.id;
+    const token = generation;
+    mutatingThread = true;
+    statusError = '';
+    render();
+    try {
+      const res = await api(`/api/personal/agent/threads/${encodeURIComponent(threadId)}`, {
+        method: 'PATCH',
+        body: patchBody,
+      });
+      if (token !== generation) return null;
+      const updated = res?.thread || res;
+      if (updated && updated.id) {
+        activeThread = { ...activeThread, ...updated };
+        upsertThreadSummaryFromThread(activeThread, chainValid);
+      }
+      renamingThread = false;
+      renameDraft = '';
+      mutatingThread = false;
+      if (patchBody.title !== undefined) {
+        notify?.(tr('已重命名对话线程。', 'Thread renamed.'), 'ok');
+        announce(tr(`已重命名对话为「${activeThread.title}」`, `Renamed thread to "${activeThread.title}"`));
+      } else if (patchBody.status === 'completed') {
+        notify?.(tr('已标记对话为已完成。', 'Thread marked completed.'), 'ok');
+        announce(tr('对话已标记为已完成。', 'Thread marked completed.'));
+      } else if (patchBody.status === 'active') {
+        notify?.(tr('已重新打开对话。', 'Thread reopened.'), 'ok');
+        announce(tr('对话已恢复进行中。', 'Thread set to active.'));
+      }
+      render();
+      return activeThread;
+    } catch (err) {
+      if (token !== generation) return null;
+      mutatingThread = false;
+      const status = Number(err?.status || err?.statusCode || 0);
+      const rawMsg = String(err?.message || '');
+      if (status === 409 || /409|conflict|pending|consent|busy/i.test(rawMsg)) {
+        statusError = tr(
+          '当前线程存在待审批动作或正在执行，无法完成此状态变更。请先处理审批卡。',
+          'Cannot update thread while pending consents exist or a turn is running. Resolve approvals first.',
+        );
+      } else {
+        statusError = rawMsg || tr('更新对话线程失败。', 'Failed to update thread.');
+      }
+      notify?.(statusError, 'danger');
+      announce(statusError);
+      render();
+      return null;
+    }
+  }
+
+  function openDeleteThreadDialog() {
+    if (!activeThread?.id) return;
+    ensureDialogMounted(deleteDialog);
+    const pendingCount = pendingActions.filter((a) => a.status === 'pending').length;
+    deleteState = {
+      open: true,
+      deleting: false,
+      error: '',
+      threadId: activeThread.id,
+      threadTitle: activeThread.title || activeThread.id,
+      pendingCount,
+    };
+    renderDeleteDialog();
+    deleteDialog.returnValue = '';
+    if (!deleteDialog.open) {
+      if (typeof deleteDialog.showModal === 'function') deleteDialog.showModal();
+      else deleteDialog.open = true;
+    }
+  }
+
+  async function confirmDeleteThread() {
+    if (!deleteState.threadId || deleteState.deleting) return;
+    const targetId = deleteState.threadId;
+    const token = generation;
+    deleteState.deleting = true;
+    deleteState.error = '';
+    renderDeleteDialog();
+    try {
+      await api(`/api/personal/agent/threads/${encodeURIComponent(targetId)}`, {
+        method: 'DELETE',
+      });
+      if (token !== generation) return;
+      threads = threads.filter((t) => t.id !== targetId);
+      if (selectedThreadId === targetId) {
+        selectedThreadId = threads[0]?.id || null;
+        activeThread = null;
+        pendingActions = [];
+        liveStream = null;
+      }
+      deleteState.deleting = false;
+      deleteState.open = false;
+      if (deleteDialog.open) deleteDialog.close();
+      notify?.(tr('已删除对话线程。', 'Thread deleted.'), 'ok');
+      announce(tr('对话线程已删除。', 'Thread deleted.'));
+      if (selectedThreadId) {
+        await loadThreadDetail(selectedThreadId, { silent: false });
+      } else {
+        render();
+      }
+    } catch (err) {
+      if (token !== generation) return;
+      deleteState.deleting = false;
+      const status = Number(err?.status || err?.statusCode || 0);
+      const rawMsg = String(err?.message || '');
+      if (status === 409 || /409|conflict|pending|consent|busy/i.test(rawMsg)) {
+        deleteState.error = tr(
+          '无法删除：该对话仍存在未决的 L1/L2 审批提案（HTTP 409）。请先批准或拒绝后再删除。',
+          'Cannot delete: unresolved pending consents remain on this thread (HTTP 409). Approve or reject them first.',
+        );
+      } else {
+        deleteState.error = rawMsg || tr('删除对话线程失败。', 'Failed to delete thread.');
+      }
+      renderDeleteDialog();
+    }
+  }
+
+  function renderDeleteDialog() {
+    const cancelBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      autofocus: true,
+      disabled: deleteState.deleting,
+      text: tr('取消', 'Cancel'),
+      onClick: () => deleteDialog.close(),
+    });
+    const confirmBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-danger-outline btn-sm',
+      disabled: deleteState.deleting,
+      text: deleteState.deleting ? tr('删除中…', 'Deleting…') : tr('确认删除对话', 'Delete Thread'),
+      onClick: () => confirmDeleteThread(),
+    });
+
+    replaceNodes(
+      deleteDialog,
+      el(
+        'div',
+        { className: 'dialog-shell pd-ag-del-shell' },
+        el(
+          'header',
+          { className: 'dialog-header' },
+          el('h1', {
+            id: `${uid}-delete-title`,
+            text: tr('删除对话线程？', 'Delete agent thread?'),
+          }),
+          el('p', {
+            className: 'dialog-summary',
+            text: tr(
+              `将永久移除「${deleteState.threadTitle}」及其本地 SHA-256 事件记录。`,
+              `This permanently removes "${deleteState.threadTitle}" and its local SHA-256 event log.`,
+            ),
+          }),
+        ),
+        deleteState.pendingCount > 0
+          ? el('p', {
+              className: 'pd-warning',
+              text: tr(
+                `注意：当前检测到 ${deleteState.pendingCount} 项待审批提案；服务端会拦截删除并返回 409，请先处理审批。`,
+                `Warning: ${deleteState.pendingCount} pending consent(s) detected. The server rejects deletion with 409 until resolved.`,
+              ),
+            })
+          : null,
+        deleteState.error
+          ? el('p', { className: 'pd-error', role: 'alert', text: deleteState.error })
+          : null,
+        el('div', { className: 'dialog-actions' }, cancelBtn, confirmBtn),
+      ),
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // V4.0 Self-Use Pilot Readiness & Evidence Pack Panel & Modal
+  // --------------------------------------------------------------------------
+
+  function extractPilotMetrics(pack) {
+    const p = pack && typeof pack === 'object' ? pack : {};
+    const signoffCount =
+      typeof p.track_b_signoff_count === 'number' ? p.track_b_signoff_count : 0;
+    const totalNodes =
+      typeof p.track_b_total_nodes === 'number' ? p.track_b_total_nodes : 217;
+    const blockingGates = Array.isArray(p.blocking_gates) && p.blocking_gates.length > 0
+      ? p.blocking_gates.map((g) => String(g))
+      : ['G40-H1 / W164 / C01', 'G40-H2 / W165 / C03'];
+
+    const goalsObj = p.goals;
+    let goalsTotal = 0;
+    let goalsApproved = 0;
+    if (Array.isArray(goalsObj)) {
+      goalsTotal = goalsObj.length;
+      goalsApproved = goalsObj.filter(
+        (g) => g?.status === 'approved' || g?.approved === true || g?.trust_state === 'owner_approved',
+      ).length;
+    } else if (goalsObj && typeof goalsObj === 'object') {
+      goalsTotal = Number(goalsObj.total ?? goalsObj.count ?? goalsObj.declared ?? 0) || 0;
+      goalsApproved = Number(goalsObj.approved ?? goalsObj.confirmed ?? 0) || 0;
+    }
+
+    const roundsObj = p.rounds;
+    let roundsTotal = 0;
+    let roundsGoverned = 0;
+    if (Array.isArray(roundsObj)) {
+      roundsTotal = roundsObj.length;
+      roundsGoverned = roundsObj.filter(
+        (r) => r?.governed === true || r?.status === 'settled' || r?.status === 'verified',
+      ).length;
+    } else if (roundsObj && typeof roundsObj === 'object') {
+      roundsTotal = Number(roundsObj.total ?? roundsObj.count ?? 0) || 0;
+      roundsGoverned = Number(roundsObj.governed ?? roundsObj.accounted ?? roundsTotal) || 0;
+    }
+
+    const threadsObj = p.threads;
+    let threadsTotal = 0;
+    let validChains = 0;
+    let allChainsValid = true;
+    if (Array.isArray(threadsObj)) {
+      threadsTotal = threadsObj.length;
+      validChains = threadsObj.filter((t) => t?.chain_valid !== false).length;
+      allChainsValid = validChains === threadsTotal;
+    } else if (threadsObj && typeof threadsObj === 'object') {
+      threadsTotal = Number(threadsObj.total ?? threadsObj.count ?? 0) || 0;
+      validChains = Number(threadsObj.valid_chains ?? threadsObj.intact_count ?? threadsTotal) || 0;
+      allChainsValid =
+        typeof threadsObj.all_chains_valid === 'boolean'
+          ? threadsObj.all_chains_valid
+          : validChains === threadsTotal;
+    }
+
+    const anchor = p.authority_anchor && typeof p.authority_anchor === 'object'
+      ? p.authority_anchor
+      : {};
+    const anchorActive = Boolean(anchor.active || anchor.authority_anchor_active);
+    const anchorDetached = Boolean(anchor.detached ?? anchorActive);
+    const anchorHead = anchor.head || anchor.anchor_head || null;
+    const anchorEntries = Number(anchor.entries ?? anchor.entry_count ?? 0) || 0;
+
+    return {
+      packDigest: typeof p.pack_digest === 'string' && p.pack_digest ? p.pack_digest : '',
+      signoffCount,
+      totalNodes,
+      blockingGates,
+      goalsTotal,
+      goalsApproved,
+      roundsTotal,
+      roundsGoverned,
+      threadsTotal,
+      validChains,
+      allChainsValid,
+      anchorActive,
+      anchorDetached,
+      anchorHead,
+      anchorEntries,
+      costNotice:
+        p.cost_honesty_notice ||
+        tr(
+          '本机推理无云端 API 计费，但硬件折旧、电费与人工复核成本保持未知（Charter §3.3）。',
+          'Local inference incurs no cloud API fee; hardware, power, and operator review costs remain unknown (Charter §3.3).',
+        ),
+      ledgerNotice:
+        p.ledger_honesty_notice ||
+        tr(
+          '内部 OPC 账本仅作自记经营记录，不等同权威外部实收凭证（C04/C12）。',
+          'Internal OPC cashflow entries are self-recorded and do not equal verified external revenue receipts (C04/C12).',
+        ),
+      humanSignoffStatus:
+        p.human_signoff_status || 'unverified_engineering_evidence_pack_not_track_b_signoff',
+    };
+  }
+
+  async function fetchPilotEvidencePack() {
+    const token = generation;
+    pilotState.loading = true;
+    pilotState.error = '';
+    if (pilotState.open) renderPilotDialog();
+    render();
+    try {
+      const data = await api('/api/personal/pilot/evidence-pack');
+      if (token !== generation) return null;
+      pilotState.pack = data?.pack || data;
+      pilotState.loading = false;
+      if (pilotState.open) renderPilotDialog();
+      render();
+      return pilotState.pack;
+    } catch (err) {
+      if (token !== generation) return null;
+      pilotState.loading = false;
+      pilotState.error =
+        err?.message || tr('读取 V4.0 试点证据包失败。', 'Failed to load V4.0 pilot evidence pack.');
+      if (pilotState.open) renderPilotDialog();
+      render();
+      return null;
+    }
+  }
+
+  async function downloadPilotEvidencePack() {
+    if (pilotState.downloading) return;
+    pilotState.downloading = true;
+    if (pilotState.open) renderPilotDialog();
+    try {
+      const data = pilotState.pack
+        ? pilotState.pack
+        : await api('/api/personal/pilot/evidence-pack');
+      const pack = data?.pack || data;
+      pilotState.pack = pack;
+      triggerJsonDownload(pack, 'workdeck-pilot-evidence-pack.json');
+      notify?.(
+        tr('已导出 V4.0 试点证据包 JSON（无密钥）。', 'Downloaded V4.0 pilot evidence pack JSON (zero secrets).'),
+        'ok',
+      );
+    } catch (err) {
+      const msg =
+        err?.message || tr('导出试点证据包失败。', 'Failed to export pilot evidence pack.');
+      pilotState.error = msg;
+      notify?.(msg, 'danger');
+    } finally {
+      pilotState.downloading = false;
+      if (pilotState.open) renderPilotDialog();
+    }
+  }
+
+  async function openPilotEvidencePack() {
+    ensureDialogMounted(pilotDialog);
+    pilotState.open = true;
+    renderPilotDialog();
+    pilotDialog.returnValue = '';
+    if (!pilotDialog.open) {
+      if (typeof pilotDialog.showModal === 'function') pilotDialog.showModal();
+      else pilotDialog.open = true;
+    }
+    await fetchPilotEvidencePack();
+  }
+
+  function renderPilotDialog() {
+    const m = extractPilotMetrics(pilotState.pack);
+    const closeBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary btn-xs',
+      'aria-label': tr('关闭', 'Close'),
+      title: tr('关闭', 'Close'),
+      text: '×',
+      onClick: () => pilotDialog.close(),
+    });
+
+    const bodyNodes = [];
+
+    if (pilotState.loading && !pilotState.pack) {
+      bodyNodes.push(
+        el('p', {
+          className: 'pd-info',
+          role: 'status',
+          text: tr('正在聚合 G0–G5 目标、治理回合与线程哈希链状态…', 'Aggregating G0–G5 goals, governed rounds, and thread hash chains…'),
+        }),
+      );
+    }
+
+    if (pilotState.error) {
+      bodyNodes.push(
+        el('p', { className: 'pd-error', role: 'alert', text: pilotState.error }),
+      );
+    }
+
+    bodyNodes.push(
+      el(
+        'div',
+        { className: 'pd-pilot-honesty-banner' },
+        el('span', {
+          className: 'pd-ag-risk-pill is-l2 pd-tabular',
+          text: `Track B ${m.signoffCount} / ${m.totalNodes}`,
+        }),
+        el('span', {
+          className: 'pd-pilot-banner-text',
+          text: tr(
+            `诚实状态：仅工程运行证据包，非 Track B 人工签收（阻塞门禁：${m.blockingGates.join(' · ')}）`,
+            `Engineering evidence pack only — NOT Track B human sign-off (pending gates: ${m.blockingGates.join(' · ')})`,
+          ),
+        }),
+      ),
+    );
+
+    if (pilotState.pack) {
+      bodyNodes.push(
+        el(
+          'div',
+          { className: 'pd-ag-ev-kpis' },
+          el(
+            'div',
+            { className: 'pd-ag-ev-kpi' },
+            el('span', { className: 'pd-ag-ev-kpi-label', text: tr('所有者 G0–G5 目标', 'Owner G0–G5 Goals') }),
+            el('strong', {
+              className: 'pd-ag-ev-kpi-val pd-tabular',
+              text: tr(
+                `${m.goalsApproved} 已批 / ${m.goalsTotal} 总计`,
+                `${m.goalsApproved} approved / ${m.goalsTotal} total`,
+              ),
+            }),
+          ),
+          el(
+            'div',
+            { className: 'pd-ag-ev-kpi' },
+            el('span', { className: 'pd-ag-ev-kpi-label', text: tr('治理回合', 'Governed Rounds') }),
+            el('strong', {
+              className: 'pd-ag-ev-kpi-val pd-tabular',
+              text: tr(
+                `${m.roundsGoverned} / ${m.roundsTotal}`,
+                `${m.roundsGoverned} / ${m.roundsTotal}`,
+              ),
+            }),
+          ),
+          el(
+            'div',
+            { className: `pd-ag-ev-kpi ${m.allChainsValid ? 'is-ok' : 'is-bad'}` },
+            el('span', { className: 'pd-ag-ev-kpi-label', text: tr('对话线程哈希链', 'Thread Hash Chains') }),
+            el('strong', {
+              className: 'pd-ag-ev-kpi-val pd-tabular',
+              text: m.allChainsValid
+                ? tr(`${m.validChains}/${m.threadsTotal} 完整 ✓`, `${m.validChains}/${m.threadsTotal} intact ✓`)
+                : tr(`${m.validChains}/${m.threadsTotal} 异常 !`, `${m.validChains}/${m.threadsTotal} alert !`),
+            }),
+          ),
+          el(
+            'div',
+            { className: 'pd-ag-ev-kpi' },
+            el('span', { className: 'pd-ag-ev-kpi-label', text: tr('独立权威锚点', 'Detached Anchor') }),
+            el('strong', {
+              className: 'pd-ag-ev-kpi-val pd-tabular',
+              text: m.anchorActive
+                ? tr(`已启用 · ${m.anchorEntries} 条`, `Active · ${m.anchorEntries} entries`)
+                : tr('未配置', 'Not configured'),
+            }),
+          ),
+        ),
+      );
+
+      bodyNodes.push(
+        el(
+          'dl',
+          { className: 'consent-details pd-ag-ev-meta' },
+          m.packDigest
+            ? el(
+                'div',
+                { className: 'detail-row' },
+                el('dt', { text: tr('证据包 SHA-256', 'Pack Digest SHA-256') }),
+                el('dd', { className: 'mono digest-value', text: m.packDigest }),
+              )
+            : null,
+          el(
+            'div',
+            { className: 'detail-row' },
+            el('dt', { text: tr('阻塞门禁', 'Blocking Gates') }),
+            el('dd', { className: 'mono digest-value', text: m.blockingGates.join(', ') }),
+          ),
+          el(
+            'div',
+            { className: 'detail-row' },
+            el('dt', { text: tr('锚点摘要', 'Anchor Head') }),
+            el('dd', {
+              className: 'mono digest-value',
+              text: m.anchorActive
+                ? `${m.anchorDetached ? 'detached' : 'local'} · ${m.anchorHead || 'genesis'}`
+                : tr('未配置 --authority-dir', '--authority-dir not configured'),
+            }),
+          ),
+          el(
+            'div',
+            { className: 'detail-row' },
+            el('dt', { text: tr('签收状态', 'Sign-Off Status') }),
+            el('dd', { className: 'mono digest-value', text: String(m.humanSignoffStatus) }),
+          ),
+          el(
+            'div',
+            { className: 'detail-row' },
+            el('dt', { text: tr('密钥隔离', 'Secret Hygiene') }),
+            el('dd', {
+              text: tr(
+                '不包含任何 API Key、会话令牌或私有密钥。',
+                'Contains zero API keys, session tokens, or private keys.',
+              ),
+            }),
+          ),
+        ),
+      );
+
+      bodyNodes.push(
+        el(
+          'div',
+          { className: 'pd-ag-charter-box' },
+          el('strong', { text: tr('V4.0 宪章诚实性声明', 'V4.0 Charter Honesty Notices') }),
+          el(
+            'ul',
+            { className: 'pd-ag-charter-list' },
+            el('li', { text: String(m.costNotice) }),
+            el('li', { text: String(m.ledgerNotice) }),
+            el('li', {
+              text: tr(
+                'Track B 节点构成：158 + 32 + 14 + 13 = 217，当前人工签收保持 0 / 217。',
+                'Track B accounting invariant: 158 + 32 + 14 + 13 = 217; human sign-off remains 0 / 217.',
+              ),
+            }),
+          ),
+        ),
+      );
+    }
+
+    const footer = el(
+      'div',
+      { className: 'dialog-actions' },
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        disabled: pilotState.loading,
+        text: tr('刷新状态', 'Refresh'),
+        onClick: () => fetchPilotEvidencePack(),
+      }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        disabled: pilotState.downloading,
+        text: pilotState.downloading
+          ? tr('正在导出…', 'Downloading…')
+          : tr('导出证据包 JSON', 'Download Pack JSON'),
+        onClick: () => downloadPilotEvidencePack(),
+      }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        text: tr('关闭', 'Close'),
+        onClick: () => pilotDialog.close(),
+      }),
+    );
+
+    replaceNodes(
+      pilotDialog,
+      el(
+        'div',
+        { className: 'dialog-shell pd-ag-ev-shell' },
+        el(
+          'header',
+          { className: 'dialog-header pd-ag-ev-header' },
+          el(
+            'div',
+            { className: 'pd-row pd-split pd-ag-ev-title-row' },
+            el('h1', {
+              id: `${uid}-pilot-title`,
+              text: tr('V4.0 自用试点准备度与证据包', 'V4.0 Pilot Readiness & Evidence Pack'),
+            }),
+            closeBtn,
+          ),
+          el('p', {
+            className: 'dialog-summary',
+            text: tr(
+              '汇总真实所有者 G0–G5 目标、治理回合、线程哈希链与独立锚点状态，供 G40-H1 / G40-H2 人工复核使用。',
+              'Aggregates owner G0–G5 goals, governed rounds, thread hash chains, and detached anchor metadata for G40-H1 / G40-H2 review.',
+            ),
+          }),
+        ),
+        ...bodyNodes,
+        footer,
+      ),
+    );
+  }
+
+  function renderPilotReadinessCard() {
+    const m = extractPilotMetrics(pilotState.pack);
+    const detailsEl = el(
+      'details',
+      {
+        className: 'pd-ag-pilot-card',
+        open: pilotCardOpen,
+      },
+      el(
+        'summary',
+        { className: 'pd-ag-pilot-summary' },
+        el('span', {
+          className: 'pd-ag-pilot-title',
+          text: tr('V4.0 试点证据包', 'V4.0 Pilot Pack'),
+        }),
+        el('span', {
+          className: 'pd-ag-risk-pill is-l2 pd-tabular',
+          text: `Track B ${m.signoffCount} / ${m.totalNodes}`,
+        }),
+        el(
+          'span',
+          { className: 'pd-ag-pilot-actions' },
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            text: tr('详情', 'Inspect'),
+            onClick: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openPilotEvidencePack();
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            disabled: pilotState.downloading,
+            text: pilotState.downloading
+              ? tr('导出中…', 'Exporting…')
+              : tr('导出 JSON', 'Export JSON'),
+            onClick: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              downloadPilotEvidencePack();
+            },
+          }),
+        ),
+      ),
+      el(
+        'div',
+        { className: 'pd-ag-pilot-body' },
+        pilotState.loading && !pilotState.pack
+          ? el('p', {
+              className: 'pd-info',
+              text: tr('正在读取试点证据摘要…', 'Loading pilot evidence summary…'),
+            })
+          : null,
+        pilotState.error
+          ? el('p', { className: 'pd-error', role: 'alert', text: pilotState.error })
+          : null,
+        el(
+          'div',
+          { className: 'pd-ag-pilot-grid' },
+          el(
+            'div',
+            { className: 'pd-ag-pilot-cell' },
+            el('span', { className: 'pd-ag-micro-label', text: tr('Track B 人工签收', 'Track B Sign-Off') }),
+            el('strong', { className: 'pd-tabular', text: `${m.signoffCount} / ${m.totalNodes} (158+32+14+13)` }),
+          ),
+          el(
+            'div',
+            { className: 'pd-ag-pilot-cell' },
+            el('span', { className: 'pd-ag-micro-label', text: tr('阻塞门禁', 'Blocking Gates') }),
+            el('span', { className: 'mono pd-ag-pilot-mono', text: m.blockingGates.join(' · ') }),
+          ),
+          pilotState.pack
+            ? el(
+                'div',
+                { className: 'pd-ag-pilot-cell' },
+                el('span', { className: 'pd-ag-micro-label', text: tr('G0–G5 / 回合 / 线程', 'Goals / Rounds / Threads') }),
+                el('span', {
+                  className: 'pd-tabular',
+                  text: `${m.goalsApproved}/${m.goalsTotal} · ${m.roundsGoverned}/${m.roundsTotal} · ${m.validChains}/${m.threadsTotal}`,
+                }),
+              )
+            : null,
+          el(
+            'div',
+            { className: 'pd-ag-pilot-cell' },
+            el('span', { className: 'pd-ag-micro-label', text: tr('密钥卫生', 'Secret Hygiene') }),
+            el('span', { text: tr('零 API Key / 令牌导出', 'Zero API keys / tokens exported') }),
+          ),
+        ),
+      ),
+    );
+    detailsEl.addEventListener('toggle', () => {
+      pilotCardOpen = detailsEl.open;
+      if (pilotCardOpen && !pilotState.pack && !pilotState.loading) {
+        fetchPilotEvidencePack();
+      }
+    });
+    return detailsEl;
+  }
+
   function renderHeaderBar() {
     const selectId = `${uid}-thread-select`;
     const budget = activeThread?.budget || {
@@ -2269,12 +3510,148 @@ export function createAgentThreadWorkbench({
       className: 'btn btn-secondary btn-sm pd-ag-new-btn',
       disabled: Boolean(streamController),
       'aria-expanded': String(showNewForm),
-      text: tr('+ 新建对话', '+ New Thread'),
+      text: tr('+ 新建', '+ New'),
+      title: tr('新建多轮对话线程', 'Create new agent thread'),
       onClick: () => {
         showNewForm = !showNewForm;
         render();
       },
     });
+
+    const isCompleted = activeThread?.status === 'completed';
+    const moreMenu = activeThread?.id
+      ? el(
+          'details',
+          { className: 'pd-ag-more-menu' },
+          el('summary', {
+            className: 'btn btn-secondary btn-sm pd-ag-more-btn',
+            'aria-label': tr('更多线程操作', 'More thread actions'),
+            title: tr('重命名、标记完成或删除', 'Rename, complete, or delete'),
+            text: '⋮',
+          }),
+          el(
+            'div',
+            { className: 'pd-ag-more-popover', role: 'menu' },
+            el('button', {
+              type: 'button',
+              className: 'pd-ag-menu-item',
+              role: 'menuitem',
+              disabled: Boolean(streamController) || mutatingThread,
+              text: tr('✎ 重命名对话', '✎ Rename thread'),
+              onClick: (e) => {
+                const det = e.currentTarget.closest('details');
+                if (det) det.open = false;
+                renamingThread = true;
+                renameDraft = activeThread?.title || '';
+                render();
+                const inputNode = rootEl.querySelector(`#${uid}-rename-input`);
+                if (inputNode && typeof inputNode.focus === 'function') {
+                  inputNode.focus();
+                  if (typeof inputNode.select === 'function') inputNode.select();
+                }
+              },
+            }),
+            el('button', {
+              type: 'button',
+              className: 'pd-ag-menu-item',
+              role: 'menuitem',
+              disabled: Boolean(streamController) || mutatingThread,
+              text: isCompleted
+                ? tr('↺ 恢复进行中', '↺ Mark active')
+                : tr('✓ 标记已完成', '✓ Mark completed'),
+              onClick: (e) => {
+                const det = e.currentTarget.closest('details');
+                if (det) det.open = false;
+                patchActiveThread({ status: isCompleted ? 'active' : 'completed' });
+              },
+            }),
+            el('button', {
+              type: 'button',
+              className: 'pd-ag-menu-item is-danger',
+              role: 'menuitem',
+              disabled: Boolean(streamController) || mutatingThread,
+              text: tr('🗑 删除对话', '🗑 Delete thread'),
+              onClick: (e) => {
+                const det = e.currentTarget.closest('details');
+                if (det) det.open = false;
+                openDeleteThreadDialog();
+              },
+            }),
+          ),
+        )
+      : null;
+
+    const leftControls = renamingThread && activeThread?.id
+      ? el(
+          'form',
+          {
+            className: 'pd-ag-rename-form',
+            onSubmit: (e) => {
+              e.preventDefault();
+              const nextTitle = String(renameDraft || '').trim();
+              if (!nextTitle) return;
+              patchActiveThread({ title: nextTitle });
+            },
+          },
+          el('label', {
+            htmlFor: `${uid}-rename-input`,
+            className: 'visually-hidden',
+            text: tr('新对话标题', 'New thread title'),
+          }),
+          el('input', {
+            id: `${uid}-rename-input`,
+            type: 'text',
+            className: 'pd-ag-rename-input',
+            maxlength: '200',
+            required: true,
+            disabled: mutatingThread,
+            value: renameDraft,
+            onInput: (e) => {
+              renameDraft = e.target.value;
+            },
+            onKeydown: (e) => {
+              if (e.key === 'Escape') {
+                renamingThread = false;
+                renameDraft = '';
+                render();
+              }
+            },
+          }),
+          el('button', {
+            type: 'submit',
+            className: 'btn btn-primary btn-xs',
+            disabled: mutatingThread,
+            text: tr('保存', 'Save'),
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            disabled: mutatingThread,
+            text: tr('取消', 'Cancel'),
+            onClick: () => {
+              renamingThread = false;
+              renameDraft = '';
+              render();
+            },
+          }),
+        )
+      : el(
+          'div',
+          { className: 'pd-ag-header-left' },
+          el('h3', {
+            id: `${uid}-heading`,
+            className: 'visually-hidden',
+            text: tr('流式多轮 AI 助理对话工作台', 'Streaming Multi-Turn Agent Thread Workbench'),
+          }),
+          el('label', {
+            htmlFor: selectId,
+            className: 'visually-hidden',
+            text: tr('选择对话线程', 'Select agent thread'),
+          }),
+          threadSelect,
+          newThreadBtn,
+          moreMenu,
+        );
 
     const turnsRatio = budget.max_turns > 0 ? budget.used_turns / budget.max_turns : 0;
     const toolsRatio =
@@ -2316,22 +3693,7 @@ export function createAgentThreadWorkbench({
     return el(
       'div',
       { className: 'pd-ag-header' },
-      el(
-        'div',
-        { className: 'pd-ag-header-left' },
-        el('h3', {
-          id: `${uid}-heading`,
-          className: 'visually-hidden',
-          text: tr('流式多轮 AI 助理对话工作台', 'Streaming Multi-Turn Agent Thread Workbench'),
-        }),
-        el('label', {
-          htmlFor: selectId,
-          className: 'visually-hidden',
-          text: tr('选择对话线程', 'Select agent thread'),
-        }),
-        threadSelect,
-        newThreadBtn,
-      ),
+      leftControls,
       el(
         'div',
         { className: 'pd-ag-header-right' },
@@ -2360,17 +3722,20 @@ export function createAgentThreadWorkbench({
             el(
               'ul',
               { className: 'pd-ag-tools-list' },
-              ...tools.map((t) =>
-                el(
+              ...tools.map((t) => {
+                const tm = getToolDisplayMeta(t.name, lang());
+                return el(
                   'li',
                   null,
                   el('span', { className: 'pd-ag-risk-pill is-l0', text: formatRiskBadge(t.risk_tier).text }),
+                  el('span', { 'aria-hidden': 'true', text: tm.icon }),
+                  el('strong', { className: 'pd-ag-tool-label', text: tm.label }),
                   el('code', { className: 'mono', text: t.name }),
                   t.description
                     ? el('span', { className: 'pd-info', text: ` — ${t.description}` })
                     : null,
-                ),
-              ),
+                );
+              }),
             ),
           )
         : null;
@@ -2553,10 +3918,17 @@ export function createAgentThreadWorkbench({
       errBanner,
       feed,
       renderComposer(),
+      renderPilotReadinessCard(),
     );
 
     if (evidenceState.open && evidenceDialog.open) {
       renderEvidenceDialog();
+    }
+    if (deleteState.open && deleteDialog.open) {
+      renderDeleteDialog();
+    }
+    if (pilotState.open && pilotDialog.open) {
+      renderPilotDialog();
     }
   }
 
@@ -2566,6 +3938,8 @@ export function createAgentThreadWorkbench({
   return {
     el: rootEl,
     evidenceDialog,
+    deleteDialog,
+    pilotDialog,
     ensureLoaded() {
       if (!loaded && !loadingList) {
         return loadThreads();
@@ -2580,6 +3954,12 @@ export function createAgentThreadWorkbench({
       if (evidenceState.open && evidenceDialog.open) {
         renderEvidenceDialog();
       }
+      if (deleteState.open && deleteDialog.open) {
+        renderDeleteDialog();
+      }
+      if (pilotState.open && pilotDialog.open) {
+        renderPilotDialog();
+      }
     },
     syncGoals() {
       if (showNewForm) render();
@@ -2587,6 +3967,8 @@ export function createAgentThreadWorkbench({
     pause() {
       stopStreaming();
       if (evidenceDialog.open) evidenceDialog.close();
+      if (deleteDialog.open) deleteDialog.close();
+      if (pilotDialog.open) pilotDialog.close();
     },
     reset() {
       generation++;
@@ -2596,6 +3978,9 @@ export function createAgentThreadWorkbench({
       loadingThread = false;
       creatingThread = false;
       showNewForm = false;
+      renamingThread = false;
+      renameDraft = '';
+      mutatingThread = false;
       newFormDraft = { title: '', goalKey: '', maxTurns: '24', maxToolCalls: '24' };
       threads = [];
       tools = [];
@@ -2618,13 +4003,60 @@ export function createAgentThreadWorkbench({
         selectedSeq: 1,
         downloading: false,
       };
+      deleteState = {
+        open: false,
+        deleting: false,
+        error: '',
+        threadId: null,
+        threadTitle: '',
+        pendingCount: 0,
+      };
+      pilotCardOpen = false;
+      pilotState = {
+        open: false,
+        loading: false,
+        error: '',
+        pack: null,
+        downloading: false,
+      };
       if (evidenceDialog.open) evidenceDialog.close();
+      if (deleteDialog.open) deleteDialog.close();
+      if (pilotDialog.open) pilotDialog.close();
       render();
+    },
+    prefillDraft(promptText, { autoFocus = true, autoSend = false } = {}) {
+      const next = String(promptText ?? '').trim();
+      if (!next) return;
+      draftMessage = next;
+      if (autoSend) {
+        return sendTurn(next);
+      }
+      render();
+      if (autoFocus) {
+        const focusComposer = () => {
+          const inputNode = rootEl.querySelector(`#${uid}-composer-input`);
+          if (inputNode) {
+            if (typeof inputNode.scrollIntoView === 'function') {
+              inputNode.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            }
+            if (typeof inputNode.focus === 'function') inputNode.focus();
+            if (typeof inputNode.setSelectionRange === 'function') {
+              const len = inputNode.value.length;
+              inputNode.setSelectionRange(len, len);
+            }
+          }
+        };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusComposer);
+        else focusComposer();
+      }
     },
     sendPrompt(promptText) {
       return sendTurn(promptText);
     },
     openEvidenceModal,
+    openPilotEvidencePack,
+    patchActiveThread,
+    openDeleteThreadDialog,
     getState() {
       return {
         loaded,
@@ -2635,6 +4067,8 @@ export function createAgentThreadWorkbench({
         chainValid,
         pendingActions,
         streaming: Boolean(streamController),
+        draftMessage,
+        pilotPack: pilotState.pack,
       };
     },
   };

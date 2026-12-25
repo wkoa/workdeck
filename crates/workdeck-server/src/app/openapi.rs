@@ -225,6 +225,13 @@ fn openapi_components() -> Value {
                     "max_tool_calls": { "type": ["integer", "null"], "minimum": 1, "maximum": 120 }
                 }
             },
+            "UpdateAgentThreadRequest": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": ["string", "null"], "description": "Updated thread title (1..=200 printable characters)." },
+                    "status": { "type": ["string", "null"], "enum": ["active", "completed", "halted", null], "description": "Updated thread lifecycle status." }
+                }
+            },
             "AgentThreadTurnRequest": {
                 "type": "object",
                 "required": ["message"],
@@ -239,6 +246,41 @@ fn openapi_components() -> Value {
                 "properties": {
                     "decision": { "type": "string", "enum": ["approve", "reject"] },
                     "note": { "type": ["string", "null"] }
+                }
+            },
+            "PilotEvidencePack": {
+                "type": "object",
+                "required": [
+                    "schema_version",
+                    "owner",
+                    "exported_at",
+                    "pack_digest",
+                    "track_b_signoff_count",
+                    "track_b_total_nodes",
+                    "blocking_gates",
+                    "goals",
+                    "rounds",
+                    "threads",
+                    "authority_anchor",
+                    "cost_honesty_notice",
+                    "ledger_honesty_notice",
+                    "human_signoff_status"
+                ],
+                "properties": {
+                    "schema_version": { "type": "integer", "const": 1 },
+                    "owner": { "type": "string" },
+                    "exported_at": { "type": "string", "format": "date-time" },
+                    "pack_digest": { "type": "string", "description": "Deterministic SHA-256 hex digest over evidence fields." },
+                    "track_b_signoff_count": { "type": "integer", "const": 0 },
+                    "track_b_total_nodes": { "type": "integer", "const": 217 },
+                    "blocking_gates": { "type": "array", "items": { "type": "string" } },
+                    "goals": { "type": "object" },
+                    "rounds": { "type": "object" },
+                    "threads": { "type": "object" },
+                    "authority_anchor": { "type": "object" },
+                    "cost_honesty_notice": { "type": "string" },
+                    "ledger_honesty_notice": { "type": "string" },
+                    "human_signoff_status": { "type": "string", "const": "unverified_engineering_evidence_pack_not_track_b_signoff" }
                 }
             }
         }
@@ -1096,7 +1138,13 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
         paths,
         "/api/personal/agent/threads",
         json!({
-            "get": op(tag, "List owner-local Agent Threads and the six Cordon L0ReadOnly workspace tools", true, "200", "Agent thread summaries and L0 tool catalog"),
+            "get": op(
+                tag,
+                "List owner-local Agent Threads and all nine Cordon L0ReadOnly workspace tools (personal.search_notes, personal.list_tasks, personal.opc_overview, personal.list_reminders, workspace.search_mail, workspace.search_docs, workspace.list_calendar, workspace.list_approvals, personal.pilot_status)",
+                true,
+                "200",
+                "Agent thread summaries and 9-tool L0ReadOnly catalog"
+            ),
             "post": {
                 "tags": [tag],
                 "summary": "Create a multi-turn SHA-256 hash-chained Agent Thread with optional detached-authority G0-G5 goal binding",
@@ -1120,7 +1168,38 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
     add_path(
         paths,
         "/api/personal/agent/threads/{id}",
-        json!({ "get": op(tag, "Inspect an owner-local Agent Thread, its SHA-256 chain validity, and pending L1/L2 consent actions", true, "200", "AgentThread detail") }),
+        json!({
+            "get": op(tag, "Inspect an owner-local Agent Thread, its SHA-256 chain validity, and pending L1/L2 consent actions", true, "200", "AgentThread detail"),
+            "patch": {
+                "tags": [tag],
+                "summary": "Rename or update lifecycle status (active, completed, halted) of an owner-local Agent Thread",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/UpdateAgentThreadRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Updated AgentThread" },
+                    "400": { "description": "Invalid title or status" },
+                    "404": { "description": "Agent thread not found" },
+                    "409": { "description": "Thread busy with running turn or unresolved pending L1/L2 consents" }
+                }
+            },
+            "delete": {
+                "tags": [tag],
+                "summary": "Delete an owner-local Agent Thread (refuses 409 Conflict when busy or pending L1/L2 consents remain)",
+                "security": [{ "sessionCookie": [] }],
+                "responses": {
+                    "200": { "description": "Thread deleted confirmation ({ deleted: true, thread_id })" },
+                    "404": { "description": "Agent thread not found" },
+                    "409": { "description": "Thread busy with running turn or unresolved pending L1/L2 consents" }
+                }
+            }
+        }),
     );
     add_path(
         paths,
@@ -1186,6 +1265,36 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
         paths,
         "/api/personal/agent/threads/{id}/replay",
         json!({ "post": op(tag, "Run read-only deterministic SHA-256 chain and invariant verification on an Agent Thread", true, "200", "ThreadReplayReport") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/pilot/evidence-pack",
+        json!({
+            "get": {
+                "tags": [tag],
+                "summary": "Export secret-free Guided V4.0 Self-Use Pilot Engineering Evidence Pack (supports ?download=1 attachment)",
+                "security": [{ "sessionCookie": [] }],
+                "parameters": [
+                    {
+                        "name": "download",
+                        "in": "query",
+                        "required": false,
+                        "schema": { "type": "string", "enum": ["1", "true"] },
+                        "description": "When set to '1', adds Content-Disposition attachment header for workdeck-pilot-evidence-pack.json."
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Secret-free PilotEvidencePack JSON with Track B 0 / 217 Charter honesty metadata",
+                        "content": {
+                            "application/json": {
+                                "schema": { "$ref": "#/components/schemas/PilotEvidencePack" }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
     );
 }
 

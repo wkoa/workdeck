@@ -480,6 +480,92 @@ async fn spawn_streaming_agent_mock(
                             return;
                         }
 
+                        if last_user.contains("SLOW_STREAM") {
+                            let _ = tx
+                                .send(Ok(Event::default().data(
+                                    json!({
+                                        "model": "qwen3-35b-a3b-local",
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": { "content": "Streaming in progress... " }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )))
+                                .await;
+                            tokio::time::sleep(Duration::from_millis(450)).await;
+                            let _ = tx
+                                .send(Ok(Event::default().data(
+                                    json!({
+                                        "model": "qwen3-35b-a3b-local",
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": { "content": "completed cleanly." }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )))
+                                .await;
+                            let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                            return;
+                        }
+
+                        if !has_tool_msg && last_user.contains("CHECK_NINE_TOOLS") {
+                            let _ = tx
+                                .send(Ok(Event::default().data(
+                                    json!({
+                                        "model": "qwen3-35b-a3b-local",
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {
+                                                "tool_calls": [
+                                                    {
+                                                        "index": 0,
+                                                        "id": "call_opc_fmt_1",
+                                                        "type": "function",
+                                                        "function": {
+                                                            "name": "personal__opc_overview",
+                                                            "arguments": "{}"
+                                                        }
+                                                    },
+                                                    {
+                                                        "index": 1,
+                                                        "id": "call_cal_2",
+                                                        "type": "function",
+                                                        "function": {
+                                                            "name": "workspace__list_calendar",
+                                                            "arguments": "{\"days_ahead\":7}"
+                                                        }
+                                                    },
+                                                    {
+                                                        "index": 2,
+                                                        "id": "call_app_3",
+                                                        "type": "function",
+                                                        "function": {
+                                                            "name": "workspace__list_approvals",
+                                                            "arguments": "{\"status\":\"pending\"}"
+                                                        }
+                                                    },
+                                                    {
+                                                        "index": 3,
+                                                        "id": "call_pilot_4",
+                                                        "type": "function",
+                                                        "function": {
+                                                            "name": "personal__pilot_status",
+                                                            "arguments": "{}"
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )))
+                                .await;
+                            let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                            return;
+                        }
+
                         if !has_tool_msg && last_user.contains("CHECK_OPC_AND_NOTES") {
                             // Stream TWO parallel L0ReadOnly tool calls incrementally.
                             let _ = tx
@@ -597,9 +683,13 @@ async fn streaming_agent_thread_executes_iterative_l0_tools_and_omits_default_pa
     assert_eq!(openapi_resp.status, 200);
     let openapi = openapi_resp.json()?;
     assert!(openapi["paths"]["/api/personal/agent/threads"].is_object());
+    assert!(openapi["paths"]["/api/personal/agent/threads/{id}"]["get"].is_object());
+    assert!(openapi["paths"]["/api/personal/agent/threads/{id}"]["patch"].is_object());
+    assert!(openapi["paths"]["/api/personal/agent/threads/{id}"]["delete"].is_object());
     assert!(openapi["paths"]["/api/personal/agent/threads/{id}/turns"].is_object());
     assert!(openapi["paths"]["/api/personal/agent/threads/{id}/receipt"].is_object());
     assert!(openapi["paths"]["/api/personal/agent/threads/{id}/replay"].is_object());
+    assert!(openapi["paths"]["/api/personal/pilot/evidence-pack"]["get"].is_object());
 
     // Start streaming mock oMLX server & configure owner model with follow_provider_defaults = true.
     let recorder = Arc::new(Mutex::new(StreamMockRecorder::default()));
@@ -665,7 +755,7 @@ async fn streaming_agent_thread_executes_iterative_l0_tools_and_omits_default_pa
     )
     .await?;
 
-    // List threads -> confirms all 6 L0 tools advertised.
+    // List threads -> confirms all 9 L0 tools advertised.
     let list_resp = http_req(
         server.addr,
         "GET",
@@ -679,7 +769,23 @@ async fn streaming_agent_thread_executes_iterative_l0_tools_and_omits_default_pa
         .as_array()
         .ok_or("missing tools")?
         .clone();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 9);
+    for expected_tool in [
+        "personal.search_notes",
+        "personal.list_tasks",
+        "personal.opc_overview",
+        "personal.list_reminders",
+        "workspace.search_mail",
+        "workspace.search_docs",
+        "workspace.list_calendar",
+        "workspace.list_approvals",
+        "personal.pilot_status",
+    ] {
+        assert!(
+            tools.iter().any(|t| t["name"] == expected_tool),
+            "missing advertised L0 tool {expected_tool}"
+        );
+    }
 
     // Create thread.
     let create_resp = http_req(
@@ -1299,6 +1405,32 @@ async fn detached_authority_goal_withdrawal_and_rollback_block_approval_fail_clo
     .await?;
     assert!(!brief_after_rb.text()?.contains("Send Q1 invoice"));
 
+    // Neither PilotEvidencePack nor ThreadReceiptBundle may expose a head hash when rollback is detected.
+    let rb_pack = http_req(
+        rolled_back_server.addr,
+        "GET",
+        "/api/personal/pilot/evidence-pack",
+        &auth_hdr,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(rb_pack["authority_anchor"]["active"], false);
+    assert!(rb_pack["authority_anchor"]["head"].is_null());
+    assert_eq!(rb_pack["authority_anchor"]["entries"], 0);
+
+    let rb_receipt = http_req(
+        rolled_back_server.addr,
+        "GET",
+        &format!("/api/personal/agent/threads/{t2_id}/receipt"),
+        &auth_hdr,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(rb_receipt["authority_anchor_active"], false);
+    assert!(rb_receipt["authority_anchor_head"].is_null());
+
     mock_task.abort();
     Ok(())
 }
@@ -1733,6 +1865,818 @@ async fn security_regressions_backup_redaction_origin_change_partial_update_lock
     );
     assert!(!bob_company_probe.text()?.contains(&org_secret));
     assert_eq!(bob_company_probe.json()?["reachable"], true);
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn nine_l0_tools_formatted_opc_currency_calendar_approvals_and_pilot_status_work_online_and_offline(
+) -> TestResult {
+    let server = spawn_server(None, None).await?;
+    let cookie = setup_owner(server.addr).await?;
+    let auth_hdr = [("Cookie", cookie.as_str())];
+
+    let status_resp = http_req(server.addr, "GET", "/api/auth/status", &auth_hdr, None).await?;
+    assert_eq!(status_resp.status, 200);
+    let owner_id = status_resp.json()?["user"]["id"]
+        .as_str()
+        .ok_or("missing owner user id")?
+        .to_owned();
+
+    let recorder = Arc::new(Mutex::new(StreamMockRecorder::default()));
+    let (mock_addr, mock_task) = spawn_streaming_agent_mock(Arc::clone(&recorder)).await?;
+
+    let cfg_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "base_url": format!("http://{mock_addr}"),
+                "model": "qwen3-35b-a3b-local"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(cfg_resp.status, 200);
+
+    // 1. Seed an OPC deal with 680_000 minor CNY (= CNY 6,800.00, 100x anti-misread fix!).
+    let deal_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/opc/deals",
+        &auth_hdr,
+        Some(&json!({
+            "client_name": "Example Optics Lab",
+            "project_title": "Calibration Firmware V2",
+            "stage": "active",
+            "quoted_minor": 680_000,
+            "paid_minor": 200_000,
+            "currency": "CNY",
+            "notes": "Phase 1 delivery"
+        })),
+    )
+    .await?;
+    assert_eq!(deal_resp.status, 201, "{}", deal_resp.text()?);
+
+    // 2. Seed an upcoming calendar event.
+    let start_at = (Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let end_at = (Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
+    let cal_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        &auth_hdr,
+        Some(&json!({
+            "title": "Q1 Hardware Pilot Sync",
+            "description": "Review V4.0 pilot readiness and panel telemetry",
+            "start_at": start_at,
+            "end_at": end_at
+        })),
+    )
+    .await?;
+    assert_eq!(cal_resp.status, 201, "{}", cal_resp.text()?);
+
+    // 3. Seed a pending multi-stage OA approval.
+    let tpl_resp = http_req(
+        server.addr,
+        "GET",
+        "/api/approvals/templates",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(tpl_resp.status, 200);
+    let tpl_id = tpl_resp.json()?["templates"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|t| t["id"].as_str())
+        .unwrap_or("tpl-expense")
+        .to_owned();
+
+    let app_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/approvals",
+        &auth_hdr,
+        Some(&json!({
+            "template_id": tpl_id,
+            "category": "expense",
+            "title": "Thermal Lab Sensor Purchase",
+            "fields": { "amount": "CNY 1,200.00" },
+            "stages": [
+                { "label": "Owner Review", "approver_id": owner_id }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(app_resp.status, 201, "{}", app_resp.text()?);
+
+    // 4. Seed & approve a G0 owner goal so `personal.pilot_status` reports real goal progress + 0 / 217 Track B.
+    let _ = personal_cmd_ok(
+        server.addr,
+        &cookie,
+        1,
+        json!({ "kind": "inbox", "input": { "type": "open_opc" } }),
+    )
+    .await?;
+    let g0_id = personal_cmd_ok(
+        server.addr,
+        &cookie,
+        2,
+        json!({
+            "kind": "goal",
+            "input": {
+                "type": "propose",
+                "level": "g0",
+                "parent": Value::Null,
+                "revises": Value::Null,
+                "purpose": "Honest V4.0 OPC self-use pilot",
+                "criteria": ["Zero unverified sign-off inflation"],
+                "effects": ["internal_read"],
+                "max_starts": 10,
+                "planned_minutes": 120
+            }
+        }),
+    )
+    .await?;
+    let _ = personal_cmd_l2_approve(
+        server.addr,
+        &cookie,
+        3,
+        json!({
+            "kind": "goal",
+            "input": {
+                "type": "approve",
+                "id": g0_id,
+                "version": 1
+            }
+        }),
+    )
+    .await?;
+
+    let create_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/agent/threads",
+        &auth_hdr,
+        Some(&json!({
+            "title": "Nine-Tool Verification Thread",
+            "max_turns": 8,
+            "max_tool_calls": 16
+        })),
+    )
+    .await?;
+    assert_eq!(create_resp.status, 201);
+    let thread_id = create_resp.json()?["thread"]["id"]
+        .as_str()
+        .ok_or("missing thread id")?
+        .to_owned();
+
+    // Online streaming turn dispatching `personal.opc_overview`, `workspace.list_calendar`,
+    // `workspace.list_approvals`, and `personal.pilot_status`.
+    let (st, _, _, events) = post_sse_turn(
+        server.addr,
+        &cookie,
+        &thread_id,
+        &json!({ "message": "CHECK_NINE_TOOLS summarize deals, calendar, approvals, and pilot status" }),
+    )
+    .await?;
+    assert_eq!(st, 200);
+
+    let opc_res = &events
+        .iter()
+        .find(|e| e.event == "tool_result" && e.data["tool_name"] == "personal.opc_overview")
+        .ok_or("missing personal.opc_overview tool_result")?
+        .data;
+    assert_eq!(opc_res["ok"], true);
+    assert_eq!(opc_res["data"]["minor_unit_divisor"], 100);
+    assert_eq!(
+        opc_res["data"]["deals"][0]["quoted_formatted"],
+        "CNY 6,800.00"
+    );
+    assert_eq!(
+        opc_res["data"]["deals"][0]["paid_formatted"],
+        "CNY 2,000.00"
+    );
+    assert_eq!(
+        opc_res["data"]["deals"][0]["receivable_formatted"],
+        "CNY 4,800.00"
+    );
+
+    let cal_res = &events
+        .iter()
+        .find(|e| e.event == "tool_result" && e.data["tool_name"] == "workspace.list_calendar")
+        .ok_or("missing workspace.list_calendar tool_result")?
+        .data;
+    assert_eq!(cal_res["ok"], true);
+    assert_eq!(cal_res["item_count"], 1);
+    assert_eq!(
+        cal_res["data"]["events"][0]["title"],
+        "Q1 Hardware Pilot Sync"
+    );
+
+    let app_res = &events
+        .iter()
+        .find(|e| e.event == "tool_result" && e.data["tool_name"] == "workspace.list_approvals")
+        .ok_or("missing workspace.list_approvals tool_result")?
+        .data;
+    assert_eq!(app_res["ok"], true);
+    assert_eq!(app_res["data"]["pending_total"], 1);
+    assert_eq!(
+        app_res["data"]["approvals"][0]["title"],
+        "Thermal Lab Sensor Purchase"
+    );
+    assert_eq!(
+        app_res["data"]["approvals"][0]["awaiting_owner_decision"],
+        true
+    );
+
+    let pilot_res = &events
+        .iter()
+        .find(|e| e.event == "tool_result" && e.data["tool_name"] == "personal.pilot_status")
+        .ok_or("missing personal.pilot_status tool_result")?
+        .data;
+    assert_eq!(pilot_res["ok"], true);
+    assert_eq!(pilot_res["data"]["goals"]["declared"], 1);
+    assert_eq!(pilot_res["data"]["goals"]["approved"], 1);
+    assert_eq!(
+        pilot_res["data"]["charter_honesty"]["track_b_human_signoff"],
+        "0 / 217"
+    );
+    assert_eq!(
+        pilot_res["data"]["charter_honesty"]["engineering_run_is_not_signoff"],
+        true
+    );
+
+    // Verify system prompt & OpenAI tools array sent to upstream advertise all 9 L0 tools + 1 propose_action
+    // and explicitly instruct quoting `*_formatted` currency strings!
+    {
+        let rec = recorder.lock().map_err(|_| "lock poisoned")?;
+        let first_req = rec.requests.first().ok_or("missing recorded request")?;
+        let tools_sent = first_req["tools"]
+            .as_array()
+            .ok_or("missing tools schema")?;
+        assert_eq!(
+            tools_sent.len(),
+            10,
+            "expected 9 L0 tools + 1 propose_action"
+        );
+        let sys_prompt = first_req["messages"][0]["content"]
+            .as_str()
+            .ok_or("missing system prompt")?;
+        assert!(sys_prompt.contains("*_formatted"));
+        assert!(sys_prompt.contains("*_minor"));
+        assert!(sys_prompt.contains("workspace__list_calendar"));
+        assert!(sys_prompt.contains("workspace__list_approvals"));
+        assert!(sys_prompt.contains("personal__pilot_status"));
+    }
+
+    // Offline deterministic fallback keyword routing for the 3 new tools (ZH + EN keywords).
+    let disable_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({ "model": { "enabled": false } })),
+    )
+    .await?;
+    assert_eq!(disable_resp.status, 200);
+
+    let (st_off, _, _, ev_off) = post_sse_turn(
+        server.addr,
+        &cookie,
+        &thread_id,
+        &json!({ "message": "查看今日日程会议、待办OA审批以及V4.0试点宪章状态" }),
+    )
+    .await?;
+    assert_eq!(st_off, 200);
+    for expected_offline_tool in [
+        "workspace.list_calendar",
+        "workspace.list_approvals",
+        "personal.pilot_status",
+    ] {
+        assert!(
+            ev_off
+                .iter()
+                .any(|e| e.event == "tool_result" && e.data["tool_name"] == expected_offline_tool),
+            "offline fallback did not dispatch {expected_offline_tool}: {ev_off:?}"
+        );
+    }
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_patch_delete_lifecycle_busy_409_and_pending_consent_guards() -> TestResult {
+    let server = spawn_server(None, None).await?;
+    let cookie = setup_owner(server.addr).await?;
+    let auth_hdr = [("Cookie", cookie.as_str())];
+
+    let recorder = Arc::new(Mutex::new(StreamMockRecorder::default()));
+    let (mock_addr, mock_task) = spawn_streaming_agent_mock(Arc::clone(&recorder)).await?;
+
+    let cfg_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "base_url": format!("http://{mock_addr}"),
+                "model": "qwen3-35b-a3b-local"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(cfg_resp.status, 200);
+
+    let create_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/agent/threads",
+        &auth_hdr,
+        Some(&json!({ "title": "Initial Lifecycle Thread" })),
+    )
+    .await?;
+    assert_eq!(create_resp.status, 201);
+    let thread_id = create_resp.json()?["thread"]["id"]
+        .as_str()
+        .ok_or("missing thread id")?
+        .to_owned();
+
+    // 1. Rename + complete/halt/reopen via PATCH.
+    let rename_resp = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({ "title": "Renamed Pilot Thread" })),
+    )
+    .await?;
+    assert_eq!(rename_resp.status, 200, "{}", rename_resp.text()?);
+    assert_eq!(
+        rename_resp.json()?["thread"]["title"],
+        "Renamed Pilot Thread"
+    );
+
+    let complete_resp = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({ "status": "completed" })),
+    )
+    .await?;
+    assert_eq!(complete_resp.status, 200);
+    assert_eq!(complete_resp.json()?["thread"]["status"], "completed");
+
+    // Starting a turn on a completed thread returns 409 Conflict.
+    let closed_turn = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{thread_id}/turns"),
+        &auth_hdr,
+        Some(&json!({ "message": "Should fail while completed" })),
+    )
+    .await?;
+    assert_eq!(closed_turn.status, 409);
+
+    let halt_resp = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({ "status": "halted" })),
+    )
+    .await?;
+    assert_eq!(halt_resp.status, 200);
+    assert_eq!(halt_resp.json()?["thread"]["status"], "halted");
+
+    let reopen_resp = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({ "status": "active" })),
+    )
+    .await?;
+    assert_eq!(reopen_resp.status, 200);
+    assert_eq!(reopen_resp.json()?["thread"]["status"], "active");
+
+    // Invalid empty PATCH or manual `awaiting_consent` status -> 400 Bad Request.
+    let empty_patch = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({})),
+    )
+    .await?;
+    assert_eq!(empty_patch.status, 400);
+
+    let bad_status_patch = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({ "status": "awaiting_consent" })),
+    )
+    .await?;
+    assert_eq!(bad_status_patch.status, 400);
+
+    // 2. Busy 409 Conflict when a streaming turn holds `thread_lock`.
+    let slow_addr = server.addr;
+    let slow_cookie = cookie.clone();
+    let slow_tid = thread_id.clone();
+    let slow_turn_handle = tokio::spawn(async move {
+        post_sse_turn(
+            slow_addr,
+            &slow_cookie,
+            &slow_tid,
+            &json!({ "message": "SLOW_STREAM hold lock briefly" }),
+        )
+        .await
+        .map_err(|e| e.to_string())
+    });
+
+    // Wait briefly until the spawned turn acquires `thread_lock` and begins streaming.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let busy_patch = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({ "title": "Should Conflict While Busy" })),
+    )
+    .await?;
+    assert_eq!(
+        busy_patch.status,
+        409,
+        "expected 409 thread_busy on concurrent PATCH: {}",
+        busy_patch.text()?
+    );
+    assert_eq!(busy_patch.json()?["code"], "thread_busy");
+
+    let busy_delete = http_req(
+        server.addr,
+        "DELETE",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        busy_delete.status,
+        409,
+        "expected 409 thread_busy on concurrent DELETE: {}",
+        busy_delete.text()?
+    );
+    assert_eq!(busy_delete.json()?["code"], "thread_busy");
+
+    let (slow_status, _, _, slow_events) = slow_turn_handle
+        .await?
+        .map_err(|e| format!("slow turn error: {e}"))?;
+    assert_eq!(slow_status, 200);
+    assert!(slow_events.iter().any(|e| e.event == "turn_end"));
+
+    // 3. Pending L1/L2 consent blocks status PATCH and blocks DELETE with 409 Conflict;
+    //    rejecting the pending consent allows DELETE to succeed cleanly!
+    let (st_prop, _, _, prop_events) = post_sse_turn(
+        server.addr,
+        &cookie,
+        &thread_id,
+        &json!({ "message": "PROPOSE_REMINDER before delete check" }),
+    )
+    .await?;
+    assert_eq!(st_prop, 200);
+    let action_id = prop_events
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing consent_required")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("missing action_id")?
+        .to_owned();
+
+    let patch_while_pending = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        Some(&json!({ "status": "completed" })),
+    )
+    .await?;
+    assert_eq!(
+        patch_while_pending.status,
+        409,
+        "expected 409 on status PATCH with pending consent: {}",
+        patch_while_pending.text()?
+    );
+
+    let delete_while_pending = http_req(
+        server.addr,
+        "DELETE",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        delete_while_pending.status,
+        409,
+        "expected 409 on DELETE with pending consent: {}",
+        delete_while_pending.text()?
+    );
+
+    // Reject pending action -> clears pending consent.
+    let reject_resp = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{thread_id}/actions/{action_id}/decision"),
+        &auth_hdr,
+        Some(&json!({ "decision": "reject", "note": "Clear before deleting thread" })),
+    )
+    .await?;
+    assert_eq!(reject_resp.status, 200);
+
+    // DELETE now succeeds and returns `{ deleted: true, thread_id }`.
+    let del_ok = http_req(
+        server.addr,
+        "DELETE",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(del_ok.status, 200, "{}", del_ok.text()?);
+    let del_json = del_ok.json()?;
+    assert_eq!(del_json["deleted"], true);
+    assert_eq!(del_json["thread_id"], thread_id);
+
+    // Thread is gone -> 404.
+    let after_del = http_req(
+        server.addr,
+        "GET",
+        &format!("/api/personal/agent/threads/{thread_id}"),
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(after_del.status, 404);
+
+    // Cordon audit chain records both lifecycle mutations and verifies intact.
+    let audit_resp = http_req(server.addr, "GET", "/api/audit", &auth_hdr, None).await?;
+    assert_eq!(audit_resp.status, 200);
+    let audit_text = audit_resp.text()?;
+    assert!(audit_text.contains("personal.agent.thread.update"));
+    assert!(audit_text.contains("personal.agent.thread.delete"));
+    let verify_resp = http_req(server.addr, "GET", "/api/audit/verify", &auth_hdr, None).await?;
+    assert_eq!(verify_resp.status, 200);
+    assert_eq!(verify_resp.json()?["valid"], true);
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn guided_v4_pilot_evidence_pack_verifies_digest_live_authority_anchor_zero_track_b_and_zero_secret_leaks(
+) -> TestResult {
+    let data_dir = TempDir::new("pilot-pack-data")?;
+    let authority_dir = TempDir::new("pilot-pack-anchor")?;
+    let server = spawn_server(
+        Some(data_dir.path().to_path_buf()),
+        Some(authority_dir.path().to_path_buf()),
+    )
+    .await?;
+    let cookie = setup_owner(server.addr).await?;
+    let auth_hdr = [("Cookie", cookie.as_str())];
+
+    let recorder = Arc::new(Mutex::new(StreamMockRecorder::default()));
+    let (mock_addr, mock_task) = spawn_streaming_agent_mock(Arc::clone(&recorder)).await?;
+    let personal_secret = format!("sk-pilot-personal-{}", Uuid::new_v4().simple());
+    let org_secret = format!("sk-pilot-org-{}", Uuid::new_v4().simple());
+
+    // Configure both org-default and personal API keys to prove ZERO secret leakage in evidence pack.
+    let org_cfg = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/org-defaults",
+        &auth_hdr,
+        Some(&json!({
+            "default_model": {
+                "provider_mode": "openai_compatible",
+                "enabled": true,
+                "base_url": format!("http://{mock_addr}/v1"),
+                "model": "qwen3-35b-a3b-local",
+                "api_key": org_secret
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(org_cfg.status, 200);
+
+    let personal_cfg = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "base_url": format!("http://{mock_addr}"),
+                "model": "qwen3-35b-a3b-local",
+                "api_key": personal_secret
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(personal_cfg.status, 200);
+
+    // Populate detached-anchored OPC + full G0..G5 approved goal chain + Agent Thread turn.
+    let _ = personal_cmd_ok(
+        server.addr,
+        &cookie,
+        1,
+        json!({ "kind": "inbox", "input": { "type": "open_opc" } }),
+    )
+    .await?;
+    let mut rev: u64 = 2;
+    let mut parent: Value = Value::Null;
+    let mut g5_id = String::new();
+    for (level, max_starts, planned_minutes) in [
+        ("g0", 12_u64, 240_u64),
+        ("g1", 10_u64, 180_u64),
+        ("g2", 8_u64, 120_u64),
+        ("g3", 6_u64, 90_u64),
+        ("g4", 4_u64, 60_u64),
+        ("g5", 2_u64, 30_u64),
+    ] {
+        let gid = personal_cmd_ok(
+            server.addr,
+            &cookie,
+            rev,
+            json!({
+                "kind": "goal",
+                "input": {
+                    "type": "propose",
+                    "level": level,
+                    "parent": parent,
+                    "revises": Value::Null,
+                    "purpose": format!("Anchored V4.0 pilot {level} goal"),
+                    "criteria": ["Preserve 0 / 217 Track B truthfulness"],
+                    "effects": ["internal_read"],
+                    "max_starts": max_starts,
+                    "planned_minutes": planned_minutes
+                }
+            }),
+        )
+        .await?;
+        rev += 1;
+        let gid_str = gid.as_str().ok_or("goal uuid")?.to_owned();
+        let _ = personal_cmd_l2_approve(
+            server.addr,
+            &cookie,
+            rev,
+            json!({
+                "kind": "goal",
+                "input": {
+                    "type": "approve",
+                    "id": gid_str,
+                    "version": 1
+                }
+            }),
+        )
+        .await?;
+        rev += 1;
+        parent = json!({ "id": gid_str, "version": 1 });
+        if level == "g5" {
+            g5_id = gid_str;
+        }
+    }
+
+    let create_thread = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/agent/threads",
+        &auth_hdr,
+        Some(&json!({
+            "title": "Pilot Evidence Thread",
+            "goal_key": { "id": g5_id, "version": 1 }
+        })),
+    )
+    .await?;
+    assert_eq!(create_thread.status, 201, "{}", create_thread.text()?);
+    let thread_id = create_thread.json()?["thread"]["id"]
+        .as_str()
+        .ok_or("missing thread id")?
+        .to_owned();
+
+    let (turn_st, _, _, _) = post_sse_turn(
+        server.addr,
+        &cookie,
+        &thread_id,
+        &json!({ "message": "CHECK_OPC_AND_NOTES for pilot pack" }),
+    )
+    .await?;
+    assert_eq!(turn_st, 200);
+
+    // Fetch PilotEvidencePack (`GET /api/personal/pilot/evidence-pack`).
+    let pack_resp = http_req(
+        server.addr,
+        "GET",
+        "/api/personal/pilot/evidence-pack",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(pack_resp.status, 200, "{}", pack_resp.text()?);
+    assert_eq!(
+        pack_resp.headers.get("cache-control").map(String::as_str),
+        Some("private, no-store")
+    );
+    assert!(!pack_resp.headers.contains_key("content-disposition"));
+
+    let raw_pack = pack_resp.text()?;
+    assert!(
+        !raw_pack.contains(&personal_secret),
+        "personal api_key leaked into pilot evidence pack!"
+    );
+    assert!(
+        !raw_pack.contains(&org_secret),
+        "org api_key leaked into pilot evidence pack!"
+    );
+    assert!(
+        !raw_pack.contains("api_key"),
+        "unexpected api_key field present in pilot evidence pack!"
+    );
+
+    let pack = pack_resp.json()?;
+    let digest = pack["pack_digest"]
+        .as_str()
+        .ok_or("missing pack_digest")?
+        .to_owned();
+    assert_eq!(digest.len(), 64);
+    assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
+
+    assert_eq!(pack["track_b_signoff_count"], 0);
+    assert_eq!(pack["track_b_total_nodes"], 217);
+    assert_eq!(
+        pack["blocking_gates"],
+        json!(["G40-H1 / W164 / C01", "G40-H2 / W165 / C03"])
+    );
+    assert_eq!(
+        pack["human_signoff_status"],
+        "unverified_engineering_evidence_pack_not_track_b_signoff"
+    );
+    assert_eq!(pack["authority_anchor"]["active"], true);
+    assert_eq!(pack["authority_anchor"]["detached"], true);
+    assert_eq!(
+        pack["authority_anchor"]["trust_state"],
+        "detached_authority_active"
+    );
+    assert!(pack["authority_anchor"]["entries"]
+        .as_u64()
+        .is_some_and(|n| n >= 2));
+    assert!(pack["authority_anchor"]["head"]
+        .as_str()
+        .is_some_and(|h| h.len() == 64));
+    assert_eq!(pack["goals"]["declared"], 6);
+    assert_eq!(pack["goals"]["approved"], 6);
+    assert_eq!(pack["threads"]["total"], 1);
+    assert_eq!(pack["threads"]["all_chains_valid"], true);
+
+    // Fetch with `?download=1` -> verifies attachment Content-Disposition AND deterministic `pack_digest`!
+    let dl_resp = http_req(
+        server.addr,
+        "GET",
+        "/api/personal/pilot/evidence-pack?download=1",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(dl_resp.status, 200);
+    assert_eq!(
+        dl_resp.headers.get("cache-control").map(String::as_str),
+        Some("private, no-store")
+    );
+    assert_eq!(
+        dl_resp
+            .headers
+            .get("content-disposition")
+            .map(String::as_str),
+        Some("attachment; filename=\"workdeck-pilot-evidence-pack.json\"")
+    );
+    assert_eq!(dl_resp.json()?["pack_digest"], digest);
 
     mock_task.abort();
     Ok(())

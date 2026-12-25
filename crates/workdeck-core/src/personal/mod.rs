@@ -2,10 +2,12 @@
 //! Commands are applied to a disposable candidate, saved and only then published.
 mod agent_thread;
 pub use agent_thread::{
-    compute_agent_event_hash, AgentEventKind, AgentThread, AgentThreadEvent, AgentThreadStatus,
-    AgentThreadSummary, AgentTurnBudget, L0AgentToolKind, L0ToolExecutionResult,
-    ThreadReceiptBundle, ThreadReplayReport, ThreadToolIoRecord, AGENT_THREAD_GENESIS_HASH,
-    MAX_AGENT_THREADS, MAX_AGENT_THREAD_EVENTS, THREAD_RECEIPT_SCHEMA_VERSION,
+    compute_agent_event_hash, format_minor_currency, AgentEventKind, AgentThread, AgentThreadEvent,
+    AgentThreadStatus, AgentThreadSummary, AgentTurnBudget, L0AgentToolKind, L0ToolExecutionResult,
+    PilotAnchorStatus, PilotEvidencePack, PilotGoalItem, PilotGoalsSummary, PilotRoundItem,
+    PilotRoundsSummary, PilotThreadsSummary, ThreadReceiptBundle, ThreadReplayReport,
+    ThreadToolIoRecord, AGENT_THREAD_GENESIS_HASH, MAX_AGENT_THREADS, MAX_AGENT_THREAD_EVENTS,
+    PILOT_EVIDENCE_PACK_SCHEMA_VERSION, THREAD_RECEIPT_SCHEMA_VERSION, TRACK_B_TOTAL_NODES,
 };
 mod assistant;
 pub use assistant::{

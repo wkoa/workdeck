@@ -162,7 +162,7 @@ const I18N = {
     'docs.tabBlocks': 'Blocks',
     'docs.tabMarkdown': 'Markdown',
     'docs.tabHistory': 'History',
-    'docs.toOmlxBtn': '✨ Send to oMLX',
+    'docs.toOmlxBtn': '✨ Ask Agent',
     'docs.blockType': 'Block Type',
     'docs.blockHeading': 'Heading',
     'docs.blockParagraph': 'Paragraph',
@@ -585,7 +585,7 @@ const I18N = {
     'mail.markReadBtn': 'Mark Read',
     'mail.archiveBtn': 'Archive',
     'mail.toTaskBtn': '✅ Convert to Kanban Task',
-    'mail.toOmlxBtn': '✨ Send to oMLX',
+    'mail.toOmlxBtn': '✨ Ask Agent',
     'mail.forwardChannelLabel': 'Target channel',
     'mail.forwardChannelBtn': '💬 Forward to Channel',
     'mail.icsAttachmentTitle': 'Calendar Invitation (.ics)',
@@ -809,7 +809,7 @@ const I18N = {
     'docs.tabBlocks': '块编辑视图',
     'docs.tabMarkdown': 'Markdown 源码',
     'docs.tabHistory': '版本历史',
-    'docs.toOmlxBtn': '✨ 交给 oMLX 助理',
+    'docs.toOmlxBtn': '✨ 交给助理',
     'docs.blockType': '块类型',
     'docs.blockHeading': '标题',
     'docs.blockParagraph': '正文段落',
@@ -1232,7 +1232,7 @@ const I18N = {
     'mail.markReadBtn': '标为已读',
     'mail.archiveBtn': '归档',
     'mail.toTaskBtn': '✅ 转为看板任务',
-    'mail.toOmlxBtn': '✨ 交给 oMLX 助理',
+    'mail.toOmlxBtn': '✨ 交给助理',
     'mail.forwardChannelLabel': '目标频道',
     'mail.forwardChannelBtn': '💬 转发到频道',
     'mail.icsAttachmentTitle': '日历邀请附件 (.ics)',
@@ -5570,8 +5570,8 @@ function initDocsHandlers() {
     });
     showToast(
       state.lang === 'zh'
-        ? `✨ 已将文档「${title}」附加到 oMLX 助理`
-        : `✨ Attached document "${title}" to oMLX Assistant.`,
+        ? `✨ 已将文档「${title}」填入助理对话`
+        : `✨ Loaded document "${title}" into Agent Thread.`,
       'info',
     );
   });
@@ -5835,12 +5835,42 @@ function renderTasksView() {
             'div',
             { className: 'task-card-actions' },
             el('div', { className: 'btn-group' }, moveBtns),
-            el('button', {
-              type: 'button',
-              className: 'btn btn-danger-outline btn-xs',
-              text: t('common.delete'),
-              onClick: () => deleteTask(tk.id),
-            }),
+            el(
+              'div',
+              { className: 'btn-group' },
+              el('button', {
+                type: 'button',
+                className: 'btn btn-omlx btn-xs',
+                title: state.lang === 'zh' ? '交给助理拆解与跟进' : 'Ask Agent about this task',
+                text: state.lang === 'zh' ? '✨ 交给助理' : '✨ Ask Agent',
+                onClick: () => {
+                  const dueNote = tk.due_date ? ` (due ${tk.due_date})` : '';
+                  const suggestedInstruction =
+                    state.lang === 'zh'
+                      ? `请查看我的待办任务「${tk.title}」（状态：${tk.status}，优先级：${tk.priority || 'medium'}${tk.due_date ? `，截止 ${tk.due_date}` : ''}），调用只读工具核对相关邮件、文档和日程，给出拆解步骤与下一步建议。`
+                      : `Review my task "${tk.title}" (status: ${tk.status}, priority: ${tk.priority || 'medium'}${dueNote}). Use L0 read tools to inspect related mail, docs, and calendar events, then suggest concrete next steps.`;
+                  switchView('today');
+                  personalDesk?.prefillContext?.({
+                    taskId: tk.id,
+                    label: tk.title,
+                    suggestedKind: 'daily_briefing',
+                    suggestedInstruction,
+                  });
+                  showToast(
+                    state.lang === 'zh'
+                      ? `✨ 已将任务「${tk.title}」填入助理对话`
+                      : `✨ Loaded task "${tk.title}" into Agent Thread.`,
+                    'info',
+                  );
+                },
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-danger-outline btn-xs',
+                text: t('common.delete'),
+                onClick: () => deleteTask(tk.id),
+              }),
+            ),
           ),
         );
 
@@ -6609,6 +6639,32 @@ function renderCalendarView() {
           el(
             'div',
             { className: 'btn-group' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-omlx btn-xs',
+              title: state.lang === 'zh' ? '交给助理准备会议纪要与议程' : 'Ask Agent to prep for this event',
+              text: state.lang === 'zh' ? '✨ 交给助理' : '✨ Ask Agent',
+              onClick: () => {
+                const whenText = `${formatTimestamp(ev.start_at)} → ${formatTimestamp(ev.end_at)}`;
+                const suggestedInstruction =
+                  state.lang === 'zh'
+                    ? `请为即将开始的日程「${ev.title}」（时间：${whenText}${ev.meeting_room_code ? `，会议室 ${ev.meeting_room_code}` : ''}）调用只读工具检索相关邮件、文档与待办，整理一份简洁的会前简报和行动清单。`
+                    : `Prepare a concise meeting brief and action checklist for "${ev.title}" (${whenText}${ev.meeting_room_code ? `, room ${ev.meeting_room_code}` : ''}). Use L0 read tools to check related mail, docs, and open tasks.`;
+                switchView('today');
+                personalDesk?.prefillContext?.({
+                  eventId: ev.id,
+                  label: ev.title,
+                  suggestedKind: 'daily_briefing',
+                  suggestedInstruction,
+                });
+                showToast(
+                  state.lang === 'zh'
+                    ? `✨ 已将日程「${ev.title}」填入助理对话`
+                    : `✨ Loaded event "${ev.title}" into Agent Thread.`,
+                  'info',
+                );
+              },
+            }),
             el('button', {
               type: 'button',
               className: 'btn btn-primary btn-xs',
@@ -10882,8 +10938,8 @@ function initMailHandlers() {
     });
     showToast(
       state.lang === 'zh'
-        ? `✨ 已将邮件「${subject}」附加到 oMLX 助理`
-        : `✨ Attached email "${subject}" to oMLX Assistant.`,
+        ? `✨ 已将邮件「${subject}」填入助理对话`
+        : `✨ Loaded email "${subject}" into Agent Thread.`,
       'info',
     );
   });

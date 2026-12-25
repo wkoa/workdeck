@@ -617,7 +617,9 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route(
             "/api/personal/agent/threads/{id}",
-            get(personal::agent_runtime::agent_thread_get),
+            get(personal::agent_runtime::agent_thread_get)
+                .patch(personal::agent_runtime::agent_thread_update)
+                .delete(personal::agent_runtime::agent_thread_delete),
         )
         .route(
             "/api/personal/agent/threads/{id}/turns",
@@ -634,6 +636,10 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/api/personal/agent/threads/{id}/replay",
             post(personal::agent_runtime::agent_thread_replay),
+        )
+        .route(
+            "/api/personal/pilot/evidence-pack",
+            get(personal::agent_runtime::pilot_evidence_pack_get),
         )
         // Conference Panel Operations, Provisioning Bundle, Cordon L0-L3, Waybook SOPs, Weir OTA
         .route("/api/panels", get(api_list_panels))

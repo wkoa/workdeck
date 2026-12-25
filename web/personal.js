@@ -5105,15 +5105,18 @@ export function createPersonalDesk({
         const editBtn = button(tr('编辑金额/跟进', 'Edit'), () => openDealEditModal(dl), 'secondary');
         editBtn.classList.add('btn-sm');
         const toOmlxBtn = button(
-          tr('起草报价', 'Draft Proposal'),
+          tr('✨ 交给助理', '✨ Ask Agent'),
           () => {
+            const quotedStr = formatMinorAmount(dl.quoted_minor, dl.currency);
+            const paidStr = formatMinorAmount(dl.paid_minor, dl.currency);
+            const recvStr = formatMinorAmount(receivable, dl.currency);
             prefillContext({
               dealId: dl.id,
               label: `${dl.client_name} · ${dl.project_title}`,
               suggestedKind: 'opc_deal_proposal',
               suggestedInstruction: tr(
-                `请为客户「${dl.client_name}」的项目「${dl.project_title}」起草结构化报价方案与交付里程碑清单。`,
-                `Draft a structured OPC proposal and milestone plan for ${dl.client_name} (${dl.project_title}).`,
+                `请分析客户「${dl.client_name}」的 OPC 商机「${dl.project_title}」（阶段：${s5DealStageLabel(dl.stage)}，报价 ${quotedStr}，已收 ${paidStr}${receivable > 0 ? `，应收 ${recvStr}` : ''}），调用只读工具核对相关笔记/邮件/提醒，并起草报价方案与跟进清单。`,
+                `Review OPC deal "${dl.project_title}" for client "${dl.client_name}" (stage: ${s5DealStageLabel(dl.stage)}, quoted ${quotedStr}, paid ${paidStr}${receivable > 0 ? `, receivable ${recvStr}` : ''}). Use L0 read tools to check related notes/mail/reminders and draft a proposal and follow-up checklist.`,
               ),
             });
           },
@@ -5423,7 +5426,8 @@ export function createPersonalDesk({
 
   function prefillContext(ctx = {}) {
     s5Tab = 'assistant';
-    s5LegacyToolsOpen = true;
+    const useLegacy = Boolean(ctx.legacy);
+    s5LegacyToolsOpen = useLegacy;
     if (ctx.mailId) attachContextItem('mail', ctx.mailId, ctx.label || ctx.mailId);
     if (ctx.docId) attachContextItem('doc', ctx.docId, ctx.label || ctx.docId);
     if (ctx.noteId) attachContextItem('note', ctx.noteId, ctx.label || ctx.noteId);
@@ -5431,18 +5435,35 @@ export function createPersonalDesk({
     if (ctx.taskId) attachContextItem('task', ctx.taskId, ctx.label || ctx.taskId);
     if (ctx.eventId) attachContextItem('event', ctx.eventId, ctx.label || ctx.eventId);
     if (ctx.suggestedKind) s5TaskKind = ctx.suggestedKind;
-    if (ctx.suggestedInstruction) s5Instruction = ctx.suggestedInstruction;
-    s5PendingFocus = 'pd-s5-instruction';
+    const promptText = String(ctx.suggestedInstruction || '').trim();
+    if (promptText) s5Instruction = promptText;
+    if (useLegacy) {
+      s5PendingFocus = 'pd-s5-instruction';
+    } else {
+      agentWorkbench.ensureLoaded();
+      if (promptText) {
+        agentWorkbench.prefillDraft(promptText, { autoFocus: true });
+      }
+      s5PendingFocus = null;
+    }
     if (view && isActive()) {
       render();
+      if (!useLegacy && promptText) {
+        agentWorkbench.prefillDraft(promptText, { autoFocus: true });
+      }
     }
   }
 
   function focusAssistant() {
     s5Tab = 'assistant';
-    s5PendingFocus = 'pd-s5-instruction';
+    s5PendingFocus = null;
     if (view && isActive()) {
       render();
+      const inputEl = agentWorkbench.el.querySelector('textarea.pd-ag-textarea');
+      if (inputEl) {
+        inputEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+        inputEl.focus?.();
+      }
     }
   }
 
