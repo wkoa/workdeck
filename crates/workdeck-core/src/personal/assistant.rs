@@ -1,7 +1,10 @@
-//! Personal Assistant powered by local loopback oMLX, reminders lifecycle,
+//! Personal Assistant powered by local loopback oMLX, OpenAI-compatible providers,
+//! or organization defaults, plus personal preferences, reminders lifecycle,
 //! daily briefing records, and owner-local goal binding verification.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::net::IpAddr;
 use std::path::{Component, Path};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -10,6 +13,10 @@ use uuid::Uuid;
 
 use super::opc_crm::{validate_currency_code, CashflowCategory, CashflowKind};
 use super::{absent, conflict, field, invalid, Desk, LoadedGoalState, LocalGoalKey, Result};
+use crate::webhooks::{
+    is_forbidden_internal_hostname, is_ssrf_forbidden_ipv4, is_ssrf_forbidden_ipv6, parse_http_url,
+    validate_public_dns_hostname,
+};
 
 /// Maximum number of recent [`AssistantRun`] records retained per owner desk.
 pub const MAX_ASSISTANT_RUNS: usize = 100;
@@ -21,10 +28,11 @@ pub const MAX_REMINDERS: usize = 500;
 pub const MAX_BRIEFINGS: usize = 60;
 
 const DEFAULT_OMLX_BASE_URL: &str = "http://127.0.0.1:8000";
-const DEFAULT_OMLX_MAX_TOKENS: u32 = 1024;
 const MIN_OMLX_MAX_TOKENS: u32 = 128;
-const MAX_OMLX_MAX_TOKENS: u32 = 4096;
-const DEFAULT_OMLX_TEMPERATURE_PCT: u8 = 20;
+const MAX_OMLX_MAX_TOKENS: u32 = 131_072;
+const MAX_OMLX_TEMPERATURE_PCT: u8 = 200;
+const MAX_PROVIDER_NAME_CHARS: usize = 80;
+const MAX_API_KEY_BYTES: usize = 4096;
 const MAX_PROPOSED_ACTIONS_PER_RUN: usize = 25;
 
 fn default_omlx_enabled() -> bool {
@@ -35,16 +43,20 @@ fn default_omlx_base_url() -> String {
     DEFAULT_OMLX_BASE_URL.to_owned()
 }
 
-fn default_omlx_max_tokens() -> u32 {
-    DEFAULT_OMLX_MAX_TOKENS
-}
-
-fn default_omlx_temperature_pct() -> u8 {
-    DEFAULT_OMLX_TEMPERATURE_PCT
-}
-
 fn default_kanban_priority() -> String {
     "medium".to_owned()
+}
+
+fn default_pref_currency() -> String {
+    "CNY".to_owned()
+}
+
+fn default_pref_landing_view() -> String {
+    "today".to_owned()
+}
+
+fn default_briefing_hour() -> u8 {
+    9
 }
 
 fn plain_bounded(value: &str, max: usize, label: &str) -> Result<()> {
@@ -62,43 +74,94 @@ fn optional_multiline_bounded(value: &str, max: usize, label: &str) -> Result<()
     Ok(())
 }
 
-/// Local loopback oMLX inference configuration for the Personal Assistant.
+/// Inference provider transport and ownership mode for the Personal Assistant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProviderMode {
+    /// Local loopback-only oMLX HTTP server (`http://127.0.0.1:<port>`, `localhost`, `[::1]`).
+    #[default]
+    LocalOmlx,
+    /// OpenAI-compatible HTTPS API endpoint (SSRF-protected) or explicit loopback gateway,
+    /// with optional server-side redacted Bearer API key.
+    #[serde(alias = "openai_compatible")]
+    OpenAiCompatible,
+    /// Inherit the organization's configured company-wide default model without exposing
+    /// company API keys to individual users.
+    CompanyDefault,
+}
+
+/// Model inference configuration for the Personal Assistant (and organization default model).
 ///
-/// API keys are strictly NEVER stored in [`OmlxConfig`]. Only loopback HTTP
-/// endpoints (`127.0.0.1`, `localhost`, or `[::1]`) with an explicit port are
-/// accepted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Supports three provider modes ([`ModelProviderMode::LocalOmlx`],
+/// [`ModelProviderMode::OpenAiCompatible`], and [`ModelProviderMode::CompanyDefault`]).
+/// Inference parameters (`max_tokens`, `temperature_pct`) default to `None` so requests
+/// follow oMLX or provider-configured defaults unless explicitly overridden.
+///
+/// Implements a custom [`fmt::Debug`] that always redacts `api_key`. Public API responses
+/// MUST use [`OmlxConfig::to_public_view`] or [`OmlxConfig::redacted`] so `api_key` is
+/// never serialized back to clients.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OmlxConfig {
-    /// Whether local oMLX inference is enabled for personal assistant tasks.
+    /// Selected model provider mode (defaults to [`ModelProviderMode::LocalOmlx`]).
+    #[serde(default)]
+    pub provider_mode: ModelProviderMode,
+    /// Whether assistant model inference is enabled.
     #[serde(default = "default_omlx_enabled")]
     pub enabled: bool,
-    /// Loopback-only oMLX HTTP base URL (default: `"http://127.0.0.1:8000"`).
+    /// Optional human-readable provider label (e.g. `"oMLX"`, `"OpenAI"`, `"DeepSeek"`,
+    /// `"DashScope"`, `"OpenRouter"`, `"Custom"`).
+    #[serde(default)]
+    pub provider_name: String,
+    /// Provider API base URL (default: `"http://127.0.0.1:8000"`).
     #[serde(default = "default_omlx_base_url")]
     pub base_url: String,
     /// Preferred model identifier (empty means auto-pick first discovered model from `/v1/models`).
     #[serde(default)]
     pub model: String,
-    /// Maximum completion tokens per assistant run (`128..=4096`, default `1024`).
-    #[serde(default = "default_omlx_max_tokens")]
-    pub max_tokens: u32,
-    /// Sampling temperature expressed as an integer percentage (`0..=100`, default `20` = `0.20`).
-    #[serde(default = "default_omlx_temperature_pct")]
-    pub temperature_pct: u8,
-    /// Optional absolute filesystem path to local oMLX `settings.json` (never stores API keys).
+    /// Optional completion token override (`128..=131_072`; `None` follows provider defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Optional sampling temperature in integer percent (`0..=200` = `0.00..=2.00`;
+    /// `None` follows provider defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_pct: Option<u8>,
+    /// Optional absolute filesystem path to local oMLX `settings.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_path: Option<String>,
+    /// Optional server-side Bearer API key (redacted in [`fmt::Debug`] and stripped from public views).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
 }
 
 impl Default for OmlxConfig {
     fn default() -> Self {
         Self {
+            provider_mode: ModelProviderMode::LocalOmlx,
             enabled: default_omlx_enabled(),
+            provider_name: String::new(),
             base_url: default_omlx_base_url(),
             model: String::new(),
-            max_tokens: default_omlx_max_tokens(),
-            temperature_pct: default_omlx_temperature_pct(),
+            max_tokens: None,
+            temperature_pct: None,
             settings_path: None,
+            api_key: None,
         }
+    }
+}
+
+impl fmt::Debug for OmlxConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OmlxConfig")
+            .field("provider_mode", &self.provider_mode)
+            .field("enabled", &self.enabled)
+            .field("provider_name", &self.provider_name)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("max_tokens", &self.max_tokens)
+            .field("temperature_pct", &self.temperature_pct)
+            .field("settings_path", &self.settings_path)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
     }
 }
 
@@ -113,28 +176,83 @@ impl OmlxConfig {
         self.base_url.trim().trim_end_matches('/').to_owned()
     }
 
-    /// Converts `temperature_pct` (`0..=100`) into a floating-point sampling temperature (`0.0..=1.0`).
-    pub fn temperature(&self) -> f32 {
-        f32::from(self.temperature_pct) / 100.0
+    /// Converts optional `temperature_pct` (`0..=200`) into a floating-point sampling
+    /// temperature (`0.0..=2.0`), returning `None` when following provider defaults.
+    pub fn temperature(&self) -> Option<f32> {
+        self.temperature_pct.map(|p| f32::from(p) / 100.0)
     }
 
-    /// Strictly validates loopback-only oMLX transport, path safety, and inference bounds.
+    /// Returns `true` when both `max_tokens` and `temperature_pct` are `None`
+    /// (requests omit both parameters and follow oMLX/provider defaults).
+    pub fn follow_provider_defaults(&self) -> bool {
+        self.max_tokens.is_none() && self.temperature_pct.is_none()
+    }
+
+    /// Returns `true` when a non-empty server-side `api_key` is currently stored.
+    pub fn api_key_configured(&self) -> bool {
+        self.api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+    }
+
+    /// Converts this configuration into a secret-free [`PublicOmlxConfigView`].
+    pub fn to_public_view(&self) -> PublicOmlxConfigView {
+        PublicOmlxConfigView::from(self)
+    }
+
+    /// Returns a clone with `api_key` stripped (`None`) for API-safe serialization.
+    pub fn redacted(&self) -> Self {
+        let mut copy = self.clone();
+        copy.api_key = None;
+        copy
+    }
+
+    /// Strictly validates provider-mode transport rules, SSRF defenses, path safety,
+    /// secret hygiene, and optional inference bounds.
     ///
     /// Enforces:
-    /// - `base_url` MUST be `http://127.0.0.1:<port>`, `http://localhost:<port>`,
-    ///   or `http://[::1]:<port>` (optionally followed by a clean path such as `/v1`).
-    /// - Rejects remote hosts, non-`http` schemes, missing/zero ports, credentials (`@`),
-    ///   control characters, whitespace, query/fragment injection, and path traversal (`..`, `%`, `\`).
-    /// - `max_tokens` in `128..=4096`, `temperature_pct` in `0..=100`.
-    /// - Optional `settings_path` must be an absolute path without control characters or `..` components.
+    /// - [`ModelProviderMode::LocalOmlx`]: `base_url` MUST be `http://127.0.0.1:<port>`,
+    ///   `http://localhost:<port>`, or `http://[::1]:<port>` (optionally followed by a clean path).
+    /// - [`ModelProviderMode::OpenAiCompatible`]: `base_url` MUST pass
+    ///   [`validate_openai_compatible_url`] (public `https://` blocking RFC 1918 / link-local /
+    ///   CGNAT / unspecified / multicast / internal hosts, or explicit loopback `http://`).
+    /// - [`ModelProviderMode::CompanyDefault`]: skips `base_url` check when empty; validates via
+    ///   [`validate_openai_compatible_url`] when non-empty.
+    /// - Optional `max_tokens` in `128..=131_072`, optional `temperature_pct` in `0..=200`.
+    /// - `provider_name` at most 80 characters with no control characters.
+    /// - `model` at most 256 characters with no control characters or `..`.
+    /// - Optional `settings_path` must be an absolute path without control characters or `..`.
+    /// - Optional `api_key` at most 4096 bytes with no control characters.
     pub fn validate(&self) -> Result<()> {
-        validate_omlx_loopback_url(&self.base_url)?;
-
-        if !(MIN_OMLX_MAX_TOKENS..=MAX_OMLX_MAX_TOKENS).contains(&self.max_tokens) {
-            return Err(invalid("oMLX max_tokens must be between 128 and 4096"));
+        match self.provider_mode {
+            ModelProviderMode::LocalOmlx => validate_omlx_loopback_url(&self.base_url)?,
+            ModelProviderMode::OpenAiCompatible => {
+                validate_openai_compatible_url(&self.base_url)?;
+            }
+            ModelProviderMode::CompanyDefault => {
+                if !self.base_url.trim().is_empty() {
+                    validate_openai_compatible_url(&self.base_url)?;
+                }
+            }
         }
-        if self.temperature_pct > 100 {
-            return Err(invalid("oMLX temperature_pct must be between 0 and 100"));
+
+        if let Some(max_tokens) = self.max_tokens {
+            if !(MIN_OMLX_MAX_TOKENS..=MAX_OMLX_MAX_TOKENS).contains(&max_tokens) {
+                return Err(invalid("oMLX max_tokens must be between 128 and 131072"));
+            }
+        }
+        if let Some(temperature_pct) = self.temperature_pct {
+            if temperature_pct > MAX_OMLX_TEMPERATURE_PCT {
+                return Err(invalid("oMLX temperature_pct must be between 0 and 200"));
+            }
+        }
+
+        if self.provider_name.chars().any(char::is_control)
+            || self.provider_name.chars().count() > MAX_PROVIDER_NAME_CHARS
+        {
+            return Err(invalid(
+                "provider_name must be at most 80 characters without control characters",
+            ));
         }
 
         if self.model.chars().any(char::is_control)
@@ -148,8 +266,355 @@ impl OmlxConfig {
             validate_omlx_settings_path(path_str)?;
         }
 
+        if let Some(key) = &self.api_key {
+            if key.len() > MAX_API_KEY_BYTES || key.chars().any(char::is_control) {
+                return Err(invalid(
+                    "api_key must be at most 4096 bytes without control characters",
+                ));
+            }
+        }
+
         Ok(())
     }
+}
+
+/// Public, API-safe view of [`OmlxConfig`] guaranteed never to expose `api_key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicOmlxConfigView {
+    /// Selected model provider mode.
+    pub provider_mode: ModelProviderMode,
+    /// Whether assistant model inference is enabled.
+    pub enabled: bool,
+    /// Human-readable provider display name.
+    pub provider_name: String,
+    /// Configured API base URL.
+    pub base_url: String,
+    /// Preferred model identifier.
+    pub model: String,
+    /// Optional completion token override (`None` = follow provider defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Optional temperature override in integer percent `0..=200` (`None` = follow provider defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_pct: Option<u8>,
+    /// `true` when both `max_tokens` and `temperature_pct` are `None`.
+    pub follow_provider_defaults: bool,
+    /// Optional absolute filesystem path to local oMLX `settings.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    /// `true` when a non-empty server-side `api_key` is stored.
+    pub api_key_configured: bool,
+}
+
+impl From<&OmlxConfig> for PublicOmlxConfigView {
+    fn from(cfg: &OmlxConfig) -> Self {
+        Self {
+            provider_mode: cfg.provider_mode,
+            enabled: cfg.enabled,
+            provider_name: cfg.provider_name.clone(),
+            base_url: cfg.base_url.clone(),
+            model: cfg.model.clone(),
+            max_tokens: cfg.max_tokens,
+            temperature_pct: cfg.temperature_pct,
+            follow_provider_defaults: cfg.follow_provider_defaults(),
+            settings_path: cfg.settings_path.clone(),
+            api_key_configured: cfg.api_key_configured(),
+        }
+    }
+}
+
+impl From<OmlxConfig> for PublicOmlxConfigView {
+    fn from(cfg: OmlxConfig) -> Self {
+        Self::from(&cfg)
+    }
+}
+
+/// Update payload for [`OmlxConfig`] supporting safe server-side `api_key` preservation,
+/// replacement, or explicit removal via `clear_api_key`.
+///
+/// Implements a custom [`fmt::Debug`] that always redacts `api_key`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OmlxConfigUpdate {
+    /// Target model provider mode.
+    #[serde(default)]
+    pub provider_mode: ModelProviderMode,
+    /// Whether assistant model inference is enabled.
+    #[serde(default = "default_omlx_enabled")]
+    pub enabled: bool,
+    /// Optional provider display name (e.g., `"oMLX"`, `"OpenAI"`, `"DeepSeek"`).
+    #[serde(default)]
+    pub provider_name: String,
+    /// Configured API base URL.
+    #[serde(default = "default_omlx_base_url")]
+    pub base_url: String,
+    /// Preferred model identifier.
+    #[serde(default)]
+    pub model: String,
+    /// Optional completion token override (`None` = follow provider defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Optional temperature override in integer percent `0..=200` (`None` = follow provider defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_pct: Option<u8>,
+    /// Optional absolute filesystem path to local oMLX `settings.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    /// Optional new Bearer API key; when `None` (or blank) and `!clear_api_key`, preserves existing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// When `true`, explicitly removes any previously stored server-side `api_key`.
+    #[serde(default)]
+    pub clear_api_key: bool,
+}
+
+/// Type alias for [`OmlxConfigUpdate`] for caller ergonomics.
+pub type OmlxConfigUpdateInput = OmlxConfigUpdate;
+
+impl Default for OmlxConfigUpdate {
+    fn default() -> Self {
+        let base = OmlxConfig::default();
+        Self {
+            provider_mode: base.provider_mode,
+            enabled: base.enabled,
+            provider_name: base.provider_name,
+            base_url: base.base_url,
+            model: base.model,
+            max_tokens: base.max_tokens,
+            temperature_pct: base.temperature_pct,
+            settings_path: base.settings_path,
+            api_key: None,
+            clear_api_key: false,
+        }
+    }
+}
+
+impl fmt::Debug for OmlxConfigUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OmlxConfigUpdate")
+            .field("provider_mode", &self.provider_mode)
+            .field("enabled", &self.enabled)
+            .field("provider_name", &self.provider_name)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("max_tokens", &self.max_tokens)
+            .field("temperature_pct", &self.temperature_pct)
+            .field("settings_path", &self.settings_path)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("clear_api_key", &self.clear_api_key)
+            .finish()
+    }
+}
+
+impl OmlxConfigUpdate {
+    /// Applies this update onto `existing`, preserving `existing.api_key` when
+    /// `self.api_key` is `None` (or blank) and `!self.clear_api_key`, clearing it when
+    /// `self.clear_api_key` is `true`, or replacing it when `self.api_key` is `Some(non_empty)`.
+    ///
+    /// Validates and normalizes the resulting [`OmlxConfig`] before returning it.
+    pub fn apply_onto(&self, existing: &OmlxConfig) -> Result<OmlxConfig> {
+        let next_api_key = if self.clear_api_key {
+            None
+        } else if let Some(ref raw_key) = self.api_key {
+            if raw_key.len() > MAX_API_KEY_BYTES || raw_key.chars().any(char::is_control) {
+                return Err(invalid(
+                    "api_key must be at most 4096 bytes without control characters",
+                ));
+            }
+            let trimmed = raw_key.trim();
+            if trimmed.is_empty() {
+                existing.api_key.clone()
+            } else {
+                Some(trimmed.to_owned())
+            }
+        } else {
+            existing.api_key.clone()
+        };
+
+        let mut next = OmlxConfig {
+            provider_mode: self.provider_mode,
+            enabled: self.enabled,
+            provider_name: self.provider_name.clone(),
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            max_tokens: self.max_tokens,
+            temperature_pct: self.temperature_pct,
+            settings_path: self.settings_path.clone(),
+            api_key: next_api_key,
+        };
+        next.validate()?;
+        next.provider_name = next.provider_name.trim().to_owned();
+        next.model = next.model.trim().to_owned();
+        if let Some(ref mut path) = next.settings_path {
+            *path = path.trim().to_owned();
+        }
+        Ok(next)
+    }
+}
+
+/// Owner-local base UI preferences and first-launch onboarding state stored on [`Desk`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalPreferences {
+    /// Whether the owner has completed or dismissed first-launch onboarding.
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    /// Preferred 3-letter uppercase ISO currency code (default: `"CNY"`).
+    #[serde(default = "default_pref_currency")]
+    pub default_currency: String,
+    /// Preferred UI language (`""` = inherit organization/browser default, `"zh"`, or `"en"`).
+    #[serde(default)]
+    pub default_language: String,
+    /// Default landing workspace view (`"today"`, `"messenger"`, `"mail"`, `"docs"`, `"tasks"`, `"settings"`).
+    #[serde(default = "default_pref_landing_view")]
+    pub landing_view: String,
+    /// Whether desktop notification alerts are enabled for reminders and briefings.
+    #[serde(default)]
+    pub desktop_notifications: bool,
+    /// Local wall-clock hour (`0..=23`, default `9`) for morning daily briefings.
+    #[serde(default = "default_briefing_hour")]
+    pub briefing_hour_local: u8,
+}
+
+impl Default for PersonalPreferences {
+    fn default() -> Self {
+        Self {
+            onboarding_completed: false,
+            default_currency: default_pref_currency(),
+            default_language: String::new(),
+            landing_view: default_pref_landing_view(),
+            desktop_notifications: false,
+            briefing_hour_local: default_briefing_hour(),
+        }
+    }
+}
+
+impl PersonalPreferences {
+    /// Returns `true` when this preference set equals [`PersonalPreferences::default`].
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Validates currency code, language, landing view, and briefing hour bounds.
+    pub fn validate(&self) -> Result<()> {
+        validate_currency_code(&self.default_currency)?;
+        if !matches!(self.default_language.as_str(), "" | "zh" | "en") {
+            return Err(invalid("default_language must be '', 'zh', or 'en'"));
+        }
+        if !matches!(
+            self.landing_view.as_str(),
+            "today" | "messenger" | "mail" | "docs" | "tasks" | "settings"
+        ) {
+            return Err(invalid(
+                "landing_view must be one of 'today', 'messenger', 'mail', 'docs', 'tasks', or 'settings'",
+            ));
+        }
+        if self.briefing_hour_local > 23 {
+            return Err(invalid("briefing_hour_local must be between 0 and 23"));
+        }
+        Ok(())
+    }
+}
+
+fn validate_clean_url_path(path: &str, label: &str) -> Result<()> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    if path.contains("..") {
+        return Err(invalid(&format!("{label} must not contain path traversal")));
+    }
+    for segment in path.split('/') {
+        if segment == "." || segment == ".." {
+            return Err(invalid(&format!(
+                "{label} must not contain relative path segments"
+            )));
+        }
+        if !segment.is_empty()
+            && !segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(invalid(&format!(
+                "{label} contains invalid path characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates an OpenAI-compatible provider base URL with strict SSRF protection.
+///
+/// Accepts:
+/// - `https://<public-host>[:port][/clean-path]` (rejecting RFC 1918 private networks,
+///   loopback, link-local / cloud metadata `169.254/16`, CGNAT `100.64/10`, unspecified,
+///   multicast, unique-local IPv6, internal hostnames `.local`/`.internal`/`localhost`,
+///   and non-canonical numeric IP encodings), OR
+/// - Explicit loopback gateways `http://127.0.0.1:<port>[/path]`,
+///   `http://localhost:<port>[/path]`, or `http://[::1]:<port>[/path]`.
+///
+/// Rejects embedded credentials (`@`), whitespace, control characters, queries (`?`),
+/// fragments (`#`), backslashes (`\`), percent-encoding (`%`), and path traversal (`..`).
+pub fn validate_openai_compatible_url(raw: &str) -> Result<()> {
+    if raw.is_empty() {
+        return Err(invalid("OpenAI-compatible base_url must not be empty"));
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(invalid(
+            "OpenAI-compatible base_url must not contain control characters or whitespace",
+        ));
+    }
+    if raw.contains('@') {
+        return Err(invalid(
+            "OpenAI-compatible base_url must not contain credentials",
+        ));
+    }
+    if raw.contains('\\') || raw.contains('?') || raw.contains('#') || raw.contains('%') {
+        return Err(invalid(
+            "OpenAI-compatible base_url must not contain backslashes, percent-encoding, queries, or fragments",
+        ));
+    }
+
+    let parsed = parse_http_url(raw)?;
+    if parsed.scheme == "http" {
+        return validate_omlx_loopback_url(raw);
+    }
+
+    // Scheme is guaranteed "https" by parse_http_url.
+    let (_, rest) = raw
+        .split_once("://")
+        .ok_or_else(|| invalid("OpenAI-compatible base_url must include scheme"))?;
+    let path = match rest.find('/') {
+        Some(idx) => &rest[idx..],
+        None => "",
+    };
+    validate_clean_url_path(path, "OpenAI-compatible base_url")?;
+
+    if is_forbidden_internal_hostname(&parsed.host) {
+        return Err(invalid(&format!(
+            "OpenAI-compatible host '{}' is blocked by SSRF policy",
+            parsed.host
+        )));
+    }
+
+    if let Ok(ip) = parsed.host.parse::<IpAddr>() {
+        let forbidden = match ip {
+            IpAddr::V4(v4) => is_ssrf_forbidden_ipv4(v4),
+            IpAddr::V6(v6) => is_ssrf_forbidden_ipv6(v6),
+        };
+        if forbidden {
+            return Err(invalid(&format!(
+                "OpenAI-compatible IP '{}' is blocked by SSRF policy",
+                parsed.host
+            )));
+        }
+        return Ok(());
+    }
+
+    if parsed.is_ipv6_literal {
+        return Err(invalid(
+            "invalid IPv6 literal in OpenAI-compatible base_url",
+        ));
+    }
+
+    validate_public_dns_hostname(&parsed.host)
 }
 
 fn validate_omlx_loopback_url(raw: &str) -> Result<()> {
@@ -219,27 +684,7 @@ fn validate_omlx_loopback_url(raw: &str) -> Result<()> {
         validate_nonzero_port(port_str)?;
     }
 
-    if !path.is_empty() {
-        if path.contains("..") {
-            return Err(invalid("oMLX base_url must not contain path traversal"));
-        }
-        for segment in path.split('/') {
-            if segment == "." || segment == ".." {
-                return Err(invalid(
-                    "oMLX base_url must not contain relative path segments",
-                ));
-            }
-            if !segment.is_empty()
-                && !segment
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            {
-                return Err(invalid("oMLX base_url contains invalid path characters"));
-            }
-        }
-    }
-
-    Ok(())
+    validate_clean_url_path(path, "oMLX base_url")
 }
 
 fn validate_nonzero_port(port_str: &str) -> Result<()> {
@@ -652,9 +1097,13 @@ fn validate_briefing_record(record: &DailyBriefingRecord) -> Result<()> {
         ));
     }
     plain_bounded(&record.generated_by, 256, "briefing generated_by")?;
-    if record.generated_by != "deterministic" && !record.generated_by.starts_with("omlx:") {
+    if record.generated_by != "deterministic"
+        && !record.generated_by.starts_with("omlx:")
+        && !record.generated_by.starts_with("openai:")
+        && !record.generated_by.starts_with("company:")
+    {
         return Err(invalid(
-            "briefing generated_by must be 'deterministic' or 'omlx:<model>'",
+            "briefing generated_by must be 'deterministic' or prefixed with 'omlx:', 'openai:', or 'company:'",
         ));
     }
     optional_multiline_bounded(&record.markdown, 64_000, "briefing markdown")?;
@@ -1014,6 +1463,7 @@ impl Desk {
 
     pub(super) fn validate_assistant(&self) -> Result<()> {
         self.omlx.validate()?;
+        self.preferences.validate()?;
 
         if self.assistant_runs.len() > MAX_ASSISTANT_RUNS {
             return Err(invalid("too many stored assistant runs"));
@@ -1064,15 +1514,33 @@ mod tests {
     #[test]
     fn omlx_config_enforces_strict_loopback_and_bounds(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        // Default config is valid.
+        // Default config follows oMLX/provider defaults (max_tokens & temperature_pct are None).
         let default_cfg = OmlxConfig::default();
+        assert_eq!(default_cfg.provider_mode, ModelProviderMode::LocalOmlx);
         assert!(default_cfg.enabled);
+        assert_eq!(default_cfg.provider_name, "");
         assert_eq!(default_cfg.base_url, "http://127.0.0.1:8000");
         assert_eq!(default_cfg.model, "");
-        assert_eq!(default_cfg.max_tokens, 1024);
-        assert_eq!(default_cfg.temperature_pct, 20);
+        assert_eq!(default_cfg.max_tokens, None);
+        assert_eq!(default_cfg.temperature_pct, None);
+        assert_eq!(default_cfg.temperature(), None);
+        assert!(default_cfg.follow_provider_defaults());
+        assert!(!default_cfg.api_key_configured());
         assert!(default_cfg.settings_path.is_none());
+        assert!(default_cfg.api_key.is_none());
         default_cfg.validate()?;
+
+        // Backward compatibility: older snapshots with numeric max_tokens & temperature_pct
+        // and no provider_mode / provider_name / api_key deserialize cleanly.
+        let legacy: OmlxConfig = serde_json::from_str(
+            r#"{"enabled":true,"base_url":"http://127.0.0.1:8000","model":"qwen3","max_tokens":1024,"temperature_pct":20}"#,
+        )?;
+        assert_eq!(legacy.provider_mode, ModelProviderMode::LocalOmlx);
+        assert_eq!(legacy.max_tokens, Some(1024));
+        assert_eq!(legacy.temperature_pct, Some(20));
+        assert_eq!(legacy.temperature(), Some(0.2));
+        assert!(!legacy.follow_provider_defaults());
+        legacy.validate()?;
 
         // Accepted loopback variants.
         for valid_url in [
@@ -1089,9 +1557,9 @@ mod tests {
             cfg.validate()?;
         }
 
-        // Rejected URLs: remote, HTTPS, TEST-NET, credentials, control chars, traversal, zero/missing port.
+        // Rejected URLs in LocalOmlx mode: remote, HTTPS, TEST-NET, credentials, control chars, traversal, zero/missing port.
         for invalid_url in [
-            "https://api.openai.com",
+            "https://api.example.com/v1",
             "https://127.0.0.1:8000",
             "http://198.51.100.1:8000",
             "http://example.com:8000",
@@ -1114,21 +1582,60 @@ mod tests {
             );
         }
 
-        // Bounds checks on max_tokens, temperature_pct, and settings_path.
+        // Bounds checks on optional max_tokens (128..=131_072), temperature_pct (0..=200),
+        // provider_name, api_key, and settings_path.
         assert!(OmlxConfig {
-            max_tokens: 127,
+            max_tokens: Some(128),
+            temperature_pct: Some(0),
+            ..OmlxConfig::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(OmlxConfig {
+            max_tokens: Some(131_072),
+            temperature_pct: Some(200),
+            ..OmlxConfig::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(OmlxConfig {
+            max_tokens: Some(127),
             ..OmlxConfig::default()
         }
         .validate()
         .is_err());
         assert!(OmlxConfig {
-            max_tokens: 4097,
+            max_tokens: Some(131_073),
             ..OmlxConfig::default()
         }
         .validate()
         .is_err());
         assert!(OmlxConfig {
-            temperature_pct: 101,
+            temperature_pct: Some(201),
+            ..OmlxConfig::default()
+        }
+        .validate()
+        .is_err());
+        assert!(OmlxConfig {
+            provider_name: "x".repeat(81),
+            ..OmlxConfig::default()
+        }
+        .validate()
+        .is_err());
+        assert!(OmlxConfig {
+            provider_name: "bad\nname".into(),
+            ..OmlxConfig::default()
+        }
+        .validate()
+        .is_err());
+        assert!(OmlxConfig {
+            api_key: Some("k".repeat(4097)),
+            ..OmlxConfig::default()
+        }
+        .validate()
+        .is_err());
+        assert!(OmlxConfig {
+            api_key: Some("sk-bad\r\nheader".into()),
             ..OmlxConfig::default()
         }
         .validate()
@@ -1156,6 +1663,205 @@ mod tests {
         }
         .validate()
         .is_ok());
+
+        Ok(())
+    }
+
+    #[test]
+    fn openai_compatible_ssrf_and_api_key_redaction_work(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        // Accepted HTTPS public providers & explicit loopback gateways.
+        for valid_url in [
+            "https://api.example.com/v1",
+            "https://gateway.example.org:8443/compatible-mode/v1",
+            "https://203.0.113.10/v1",
+            "https://[2001:db8::1]:8443/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:8000/v1",
+            "http://[::1]:8000/v1",
+        ] {
+            let cfg = OmlxConfig {
+                provider_mode: ModelProviderMode::OpenAiCompatible,
+                provider_name: "Example AI".into(),
+                base_url: valid_url.to_owned(),
+                model: "gpt-4o-mini".into(),
+                api_key: Some("sk-test-ephemeral-secret-0001".into()),
+                ..OmlxConfig::default()
+            };
+            cfg.validate()?;
+        }
+
+        // Rejected SSRF targets, plaintext remote HTTP, credentials, queries, fragments, traversal.
+        let rfc1918_10 = format!("https://{}/v1", std::net::Ipv4Addr::new(10, 0, 0, 5));
+        let rfc1918_172 = format!("https://{}/v1", std::net::Ipv4Addr::new(172, 16, 0, 1));
+        let rfc1918_192 = format!("https://{}/v1", std::net::Ipv4Addr::new(192, 168, 1, 10));
+        let rfc1918_v4mapped = format!(
+            "https://[::ffff:{}]/v1",
+            std::net::Ipv4Addr::new(10, 0, 0, 1)
+        );
+        for blocked_url in [
+            "http://169.254.169.254/latest/meta-data",
+            "https://169.254.169.254/latest/meta-data",
+            rfc1918_10.as_str(),
+            rfc1918_172.as_str(),
+            rfc1918_192.as_str(),
+            "https://100.64.0.1/v1",
+            "https://0.0.0.0/v1",
+            "https://224.0.0.1/v1",
+            "https://127.0.0.1/v1",
+            "https://[::1]/v1",
+            "https://[fe80::1]/v1",
+            "https://[fc00::1]/v1",
+            rfc1918_v4mapped.as_str(),
+            "https://localhost/v1",
+            "https://metadata.google.internal/v1",
+            "https://service.local/v1",
+            "http://api.example.com/v1",
+            "http://127.0.0.1/v1",
+            "https://user:pass@api.example.com/v1",
+            "https://api.example.com/v1?api_key=leak",
+            "https://api.example.com/v1#frag",
+            "https://api.example.com/v1/../secret",
+            "https://api.example.com/v1\r\nX-Inject: 1",
+            "https://api.example.com /v1",
+            "https://0177.0.0.1/v1",
+        ] {
+            let cfg = OmlxConfig {
+                provider_mode: ModelProviderMode::OpenAiCompatible,
+                base_url: blocked_url.to_owned(),
+                ..OmlxConfig::default()
+            };
+            assert!(
+                cfg.validate().is_err(),
+                "expected SSRF/invalid OpenAI-compatible URL to fail: {blocked_url}"
+            );
+        }
+
+        // CompanyDefault allows empty base_url, and validates if non-empty.
+        let company_empty = OmlxConfig {
+            provider_mode: ModelProviderMode::CompanyDefault,
+            base_url: String::new(),
+            ..OmlxConfig::default()
+        };
+        company_empty.validate()?;
+
+        let company_ssrf = OmlxConfig {
+            provider_mode: ModelProviderMode::CompanyDefault,
+            base_url: rfc1918_10,
+            ..OmlxConfig::default()
+        };
+        assert!(company_ssrf.validate().is_err());
+
+        // Debug & PublicOmlxConfigView MUST redact/strip api_key.
+        let secret_cfg = OmlxConfig {
+            provider_mode: ModelProviderMode::OpenAiCompatible,
+            provider_name: "OpenRouter".into(),
+            base_url: "https://api.example.com/v1".into(),
+            model: "qwen/qwen3-32b".into(),
+            api_key: Some("sk-test-ephemeral-secret-9999".into()),
+            ..OmlxConfig::default()
+        };
+        let dbg = format!("{secret_cfg:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("sk-test-ephemeral-secret-9999"));
+
+        let public_view = secret_cfg.to_public_view();
+        assert!(public_view.api_key_configured);
+        assert!(public_view.follow_provider_defaults);
+        let view_json = serde_json::to_string(&public_view)?;
+        assert!(!view_json.contains("sk-test-ephemeral-secret-9999"));
+        assert!(!view_json.contains("\"api_key\""));
+
+        // OmlxConfigUpdate preserves, replaces, or clears api_key safely.
+        let preserve_update = OmlxConfigUpdate {
+            provider_mode: ModelProviderMode::OpenAiCompatible,
+            provider_name: "OpenRouter".into(),
+            base_url: "https://api.example.com/v1".into(),
+            model: "qwen/qwen3-72b".into(),
+            api_key: None,
+            clear_api_key: false,
+            ..OmlxConfigUpdate::default()
+        };
+        let preserved = preserve_update.apply_onto(&secret_cfg)?;
+        assert_eq!(
+            preserved.api_key.as_deref(),
+            Some("sk-test-ephemeral-secret-9999")
+        );
+        assert_eq!(preserved.model, "qwen/qwen3-72b");
+
+        let replace_update = OmlxConfigUpdate {
+            api_key: Some("sk-test-ephemeral-secret-new".into()),
+            ..preserve_update.clone()
+        };
+        let dbg_update = format!("{replace_update:?}");
+        assert!(dbg_update.contains("[REDACTED]"));
+        assert!(!dbg_update.contains("sk-test-ephemeral-secret-new"));
+        let replaced = replace_update.apply_onto(&preserved)?;
+        assert_eq!(
+            replaced.api_key.as_deref(),
+            Some("sk-test-ephemeral-secret-new")
+        );
+
+        let clear_update = OmlxConfigUpdate {
+            api_key: None,
+            clear_api_key: true,
+            ..preserve_update
+        };
+        let cleared = clear_update.apply_onto(&replaced)?;
+        assert!(cleared.api_key.is_none());
+        assert!(!cleared.to_public_view().api_key_configured);
+
+        Ok(())
+    }
+
+    #[test]
+    fn personal_preferences_validation_and_defaults_work(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let prefs = PersonalPreferences::default();
+        assert!(prefs.is_default());
+        assert!(!prefs.onboarding_completed);
+        assert_eq!(prefs.default_currency, "CNY");
+        assert_eq!(prefs.default_language, "");
+        assert_eq!(prefs.landing_view, "today");
+        assert!(!prefs.desktop_notifications);
+        assert_eq!(prefs.briefing_hour_local, 9);
+        prefs.validate()?;
+
+        let custom = PersonalPreferences {
+            onboarding_completed: true,
+            default_currency: "USD".into(),
+            default_language: "en".into(),
+            landing_view: "tasks".into(),
+            desktop_notifications: true,
+            briefing_hour_local: 23,
+        };
+        assert!(!custom.is_default());
+        custom.validate()?;
+
+        assert!(PersonalPreferences {
+            default_currency: "usd".into(),
+            ..PersonalPreferences::default()
+        }
+        .validate()
+        .is_err());
+        assert!(PersonalPreferences {
+            default_language: "fr".into(),
+            ..PersonalPreferences::default()
+        }
+        .validate()
+        .is_err());
+        assert!(PersonalPreferences {
+            landing_view: "admin_secret".into(),
+            ..PersonalPreferences::default()
+        }
+        .validate()
+        .is_err());
+        assert!(PersonalPreferences {
+            briefing_hour_local: 24,
+            ..PersonalPreferences::default()
+        }
+        .validate()
+        .is_err());
 
         Ok(())
     }

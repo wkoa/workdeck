@@ -1,6 +1,8 @@
 //! Principal-local commands. This registry has no MCP or Copilot projection.
 //! It shares the audit log, but does not broadcast private content or put an
 //! approval card into an organization-wide channel.
+use std::fmt;
+
 use super::*;
 use async_trait::async_trait;
 use cordon_core::{
@@ -13,7 +15,8 @@ use workdeck_core::personal::{
 };
 use workdeck_core::{
     AssistantContextRefs, AssistantTaskKind, AuthorityAnchorManager, AuthorityScopeStatus,
-    CreateOpcDealInput, CreateReminderInput, OmlxConfig, ProposedActionKind, ProposedActionStatus,
+    CreateOpcDealInput, CreateReminderInput, ModelProviderMode, OmlxConfig, OmlxConfigUpdate,
+    OrgDefaultsUpdate, PersonalPreferences, ProposedActionKind, ProposedActionStatus,
     RecordOpcCashflowInput, ReminderStatus, UpdateOpcDealInput, UpdateReminderInput,
 };
 use workgraph_schema::authority_log::{AuthorityPayload, GoalDecisionKind, SignedAuthorityHead};
@@ -519,6 +522,19 @@ impl ActionHandler for PrivateAction {
         }
         if action == READ {
             let desk = self.core.personal_desk(owner).map_err(failure)?;
+            let is_admin = ctx.principal.scopes.contains("office:admin");
+            let org_defaults = self.core.org_defaults_public().map_err(failure)?;
+            let effective_model = self
+                .core
+                .resolve_effective_assistant_model(owner, is_admin)
+                .map_err(failure)?
+                .to_public_summary();
+            let model = self
+                .core
+                .personal_omlx_config_public(owner)
+                .map_err(failure)?;
+            let can_override_model = is_admin || org_defaults.allow_personal_model_override;
+            let preferences = desk.preferences.clone();
             let now = Utc::now();
             let opc_summary = self
                 .core
@@ -535,12 +551,12 @@ impl ActionHandler for PrivateAction {
                 None => AuthorityScopeStatus::unconfigured(owner),
             };
             return Ok(
-                json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"source_impact_preview":true,"goal_declarations":true,"dated_preview":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
+                json!({"desk":desk,"preferences":preferences,"model":model,"org_defaults":org_defaults,"effective_model":effective_model,"is_admin":is_admin,"can_override_model":can_override_model,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"source_impact_preview":true,"goal_declarations":true,"dated_preview":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "authority_anchor":authority_anchor,
               "opc_summary":opc_summary,
               "briefing_stats":briefing_stats,
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
-              "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
+              "can_review_workflows":is_admin,
               "connections":self.workers.options(&self.core,owner),
               "demo":self.core.is_demo(),"persistent":self.store.is_some()}),
             );
@@ -977,13 +993,82 @@ fn parse_kanban_priority(raw: &str) -> TaskPriority {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+fn same_url_origin(a: &str, b: &str) -> bool {
+    let Ok(ua) = a.trim().parse::<hyper::Uri>() else {
+        return false;
+    };
+    let Ok(ub) = b.trim().parse::<hyper::Uri>() else {
+        return false;
+    };
+    let scheme_a = ua.scheme_str().map(str::to_ascii_lowercase);
+    let scheme_b = ub.scheme_str().map(str::to_ascii_lowercase);
+    if scheme_a.is_none() || scheme_a != scheme_b {
+        return false;
+    }
+    let host_a = ua.host().map(str::to_ascii_lowercase);
+    let host_b = ub.host().map(str::to_ascii_lowercase);
+    if host_a.is_none() || host_a != host_b {
+        return false;
+    }
+    let default_port = if scheme_a.as_deref() == Some("https") {
+        443
+    } else {
+        80
+    };
+    let port_a = ua.port_u16().unwrap_or(default_port);
+    let port_b = ub.port_u16().unwrap_or(default_port);
+    port_a == port_b
+}
+
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OmlxDiscoverRequest {
+    #[serde(default)]
+    provider_mode: Option<ModelProviderMode>,
     #[serde(default)]
     base_url: Option<String>,
     #[serde(default)]
     settings_path: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+impl fmt::Debug for OmlxDiscoverRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OmlxDiscoverRequest")
+            .field("provider_mode", &self.provider_mode)
+            .field("base_url", &self.base_url)
+            .field("settings_path", &self.settings_path)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
+async fn probe_saved_company_default(state: &ServerState) -> Response {
+    let org_defaults = match state.core.org_defaults_internal() {
+        Ok(d) => d,
+        Err(err) => return map_workdeck_error(err),
+    };
+    if !org_defaults.default_model.enabled {
+        return private_json(json!(omlx_agent::OmlxDiscoveryResult {
+            reachable: false,
+            provider_mode: org_defaults.default_model.provider_mode,
+            base_url: org_defaults.default_model.normalized_base_url(),
+            models: Vec::new(),
+            selected_model: None,
+            settings_file_found: false,
+            latency_ms: 0,
+            error: Some("company default model is not configured or disabled".into()),
+        }));
+    }
+    if let Err(err) = org_defaults.default_model.validate() {
+        return map_workdeck_error(err);
+    }
+    let result = omlx_agent::discover_model_provider(&org_defaults.default_model).await;
+    private_json(json!(result))
 }
 
 pub(super) async fn omlx_discover(
@@ -999,53 +1084,162 @@ pub(super) async fn omlx_discover(
         return resp;
     }
 
-    let desk = match state.core.personal_desk(&auth.user.id) {
-        Ok(d) => d,
-        Err(err) => return map_workdeck_error(err),
-    };
-
-    let base_url = req
-        .base_url
+    let scope = req
+        .scope
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| desk.omlx.base_url.clone());
+        .unwrap_or("personal");
 
-    let settings_path = req
-        .settings_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| desk.omlx.settings_path.clone());
-
-    // Strict loopback validation before making any network call.
-    let probe_cfg = OmlxConfig {
-        enabled: true,
-        base_url: base_url.clone(),
-        settings_path: settings_path.clone(),
-        ..OmlxConfig::default()
+    let inline_api_key = match req.api_key.as_deref() {
+        Some(raw) => {
+            if raw.len() > 4096 || raw.chars().any(char::is_control) {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    "api_key must be at most 4096 bytes without control characters",
+                );
+            }
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        None => None,
     };
-    if let Err(err) = probe_cfg.validate() {
-        return map_workdeck_error(err);
-    }
 
-    let mut result = omlx_agent::discover_omlx(&base_url, settings_path.as_deref()).await;
-    if result.reachable
-        && !desk.omlx.model.trim().is_empty()
-        && result.models.iter().any(|m| m == desk.omlx.model.trim())
-    {
-        result.selected_model = Some(desk.omlx.model.trim().to_owned());
-    }
+    match scope {
+        "company_default" => probe_saved_company_default(&state).await,
+        "org_defaults" => {
+            if let Err(resp) = require_admin(&auth) {
+                return resp;
+            }
+            let org_defaults = match state.core.org_defaults_internal() {
+                Ok(d) => d,
+                Err(err) => return map_workdeck_error(err),
+            };
+            let saved = &org_defaults.default_model;
+            let effective_mode = req.provider_mode.unwrap_or(saved.provider_mode);
+            if effective_mode == ModelProviderMode::CompanyDefault {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    "organization default_model cannot use provider_mode 'company_default'",
+                );
+            }
 
-    private_json(json!(result))
+            let base_url = req
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| saved.base_url.clone());
+
+            let settings_path = req
+                .settings_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| saved.settings_path.clone());
+
+            let same_origin = same_url_origin(&base_url, &saved.base_url);
+            let api_key = inline_api_key.or_else(|| {
+                if same_origin {
+                    saved.api_key.clone()
+                } else {
+                    None
+                }
+            });
+            let model = if same_origin {
+                saved.model.clone()
+            } else {
+                String::new()
+            };
+
+            let probe_cfg = OmlxConfig {
+                provider_mode: effective_mode,
+                enabled: true,
+                base_url,
+                model,
+                settings_path,
+                api_key,
+                ..OmlxConfig::default()
+            };
+            if let Err(err) = probe_cfg.validate() {
+                return map_workdeck_error(err);
+            }
+
+            let result = omlx_agent::discover_model_provider(&probe_cfg).await;
+            private_json(json!(result))
+        }
+        "personal" => {
+            let saved = match state.core.personal_omlx_config_secret(&auth.user.id) {
+                Ok(c) => c,
+                Err(err) => return map_workdeck_error(err),
+            };
+            let effective_mode = req.provider_mode.unwrap_or(saved.provider_mode);
+            if effective_mode == ModelProviderMode::CompanyDefault {
+                return probe_saved_company_default(&state).await;
+            }
+
+            let base_url = req
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| saved.base_url.clone());
+
+            let settings_path = req
+                .settings_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| saved.settings_path.clone());
+
+            let same_origin = same_url_origin(&base_url, &saved.base_url);
+            let api_key = inline_api_key.or_else(|| {
+                if same_origin {
+                    saved.api_key.clone()
+                } else {
+                    None
+                }
+            });
+            let model = if same_origin {
+                saved.model.clone()
+            } else {
+                String::new()
+            };
+
+            let probe_cfg = OmlxConfig {
+                provider_mode: effective_mode,
+                enabled: true,
+                base_url,
+                model,
+                settings_path,
+                api_key,
+                ..OmlxConfig::default()
+            };
+            if let Err(err) = probe_cfg.validate() {
+                return map_workdeck_error(err);
+            }
+
+            let result = omlx_agent::discover_model_provider(&probe_cfg).await;
+            private_json(json!(result))
+        }
+        _ => api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "scope must be 'personal', 'company_default', or 'org_defaults'",
+        ),
+    }
 }
 
 pub(super) async fn omlx_config(
     State(state): State<ServerState>,
     headers: HeaderMap,
-    Json(config): Json<OmlxConfig>,
+    Json(update): Json<OmlxConfigUpdate>,
 ) -> Response {
     let auth = match require_auth(&state, &headers) {
         Ok(a) => a,
@@ -1055,14 +1249,239 @@ pub(super) async fn omlx_config(
         return resp;
     }
 
-    match state
-        .core
-        .update_personal_omlx_config(&auth.user.id, config, |snap| {
-            save(state.snapshot_store.as_deref(), snap)
-        }) {
+    match state.core.update_personal_omlx_config_v2(
+        &auth.user.id,
+        auth.is_admin_or_owner(),
+        update,
+        |snap| save(state.snapshot_store.as_deref(), snap),
+    ) {
         Ok(updated) => private_json(json!(updated)),
         Err(err) => map_workdeck_error(err),
     }
+}
+
+fn build_settings_payload(
+    state: &ServerState,
+    auth: &AuthenticatedUser,
+) -> Result<Value, WorkdeckError> {
+    let owner = &auth.user.id;
+    let is_admin = auth.is_admin_or_owner();
+    let desk = state.core.personal_desk(owner)?;
+    let model = state.core.personal_omlx_config_public(owner)?;
+    let effective_model = state
+        .core
+        .resolve_effective_assistant_model(owner, is_admin)?
+        .to_public_summary();
+    let org_defaults = state.core.org_defaults_public()?;
+    let can_override_model = is_admin || org_defaults.allow_personal_model_override;
+    let authority_anchor = match &state.authority_anchor {
+        Some(anchor) => {
+            let scope_status = anchor.scope_status(owner, desk.authority_anchor_seq);
+            let entries = if is_admin {
+                anchor.verify_all().total_records
+            } else {
+                scope_status.sequence
+            };
+            let path = is_admin.then(|| anchor.authority_dir().to_string_lossy().into_owned());
+            json!({
+                "active": scope_status.configured
+                    && scope_status.verified
+                    && !scope_status.rollback_detected,
+                "detached": true,
+                "path": path,
+                "entries": entries,
+            })
+        }
+        None => json!({
+            "active": false,
+            "detached": false,
+            "path": Value::Null,
+            "entries": 0_u64,
+        }),
+    };
+
+    Ok(json!({
+        "preferences": desk.preferences,
+        "model": model,
+        "effective_model": effective_model,
+        "org_defaults": org_defaults,
+        "is_admin": is_admin,
+        "can_override_model": can_override_model,
+        "demo": state.core.is_demo(),
+        "authority_anchor": authority_anchor,
+    }))
+}
+
+pub(super) async fn settings_get(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
+
+    match build_settings_payload(&state, &auth) {
+        Ok(payload) => private_json(payload),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PersonalPreferencesPatch {
+    #[serde(default)]
+    onboarding_completed: Option<bool>,
+    #[serde(default)]
+    default_currency: Option<String>,
+    #[serde(default)]
+    default_language: Option<String>,
+    #[serde(default)]
+    landing_view: Option<String>,
+    #[serde(default)]
+    desktop_notifications: Option<bool>,
+    #[serde(default)]
+    briefing_hour_local: Option<u8>,
+}
+
+impl PersonalPreferencesPatch {
+    fn apply_onto(&self, existing: &PersonalPreferences) -> PersonalPreferences {
+        PersonalPreferences {
+            onboarding_completed: self
+                .onboarding_completed
+                .unwrap_or(existing.onboarding_completed),
+            default_currency: self
+                .default_currency
+                .as_ref()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_else(|| existing.default_currency.clone()),
+            default_language: self
+                .default_language
+                .as_ref()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_else(|| existing.default_language.clone()),
+            landing_view: self
+                .landing_view
+                .as_ref()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_else(|| existing.landing_view.clone()),
+            desktop_notifications: self
+                .desktop_notifications
+                .unwrap_or(existing.desktop_notifications),
+            briefing_hour_local: self
+                .briefing_hour_local
+                .unwrap_or(existing.briefing_hour_local),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PersonalSettingsUpdateRequest {
+    #[serde(default)]
+    preferences: Option<PersonalPreferencesPatch>,
+    #[serde(default)]
+    model: Option<OmlxConfigUpdate>,
+}
+
+impl fmt::Debug for PersonalSettingsUpdateRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PersonalSettingsUpdateRequest")
+            .field("preferences", &self.preferences)
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+pub(super) async fn settings_personal_update(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<PersonalSettingsUpdateRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    // Pre-validate preferences before committing model changes so invalid input never half-applies.
+    let next_prefs = if let Some(patch) = &req.preferences {
+        let desk = match state.core.personal_desk(&auth.user.id) {
+            Ok(d) => d,
+            Err(err) => return map_workdeck_error(err),
+        };
+        let merged = patch.apply_onto(&desk.preferences);
+        if let Err(err) = merged.validate() {
+            return map_workdeck_error(err);
+        }
+        Some(merged)
+    } else {
+        None
+    };
+
+    if let Some(model_update) = req.model {
+        if let Err(err) = state.core.update_personal_omlx_config_v2(
+            &auth.user.id,
+            auth.is_admin_or_owner(),
+            model_update,
+            |snap| save(state.snapshot_store.as_deref(), snap),
+        ) {
+            return map_workdeck_error(err);
+        }
+    }
+
+    if let Some(prefs) = next_prefs {
+        if let Err(err) = state
+            .core
+            .update_personal_preferences(&auth.user.id, prefs, |snap| {
+                save(state.snapshot_store.as_deref(), snap)
+            })
+        {
+            return map_workdeck_error(err);
+        }
+    }
+
+    match build_settings_payload(&state, &auth) {
+        Ok(payload) => private_json(payload),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+pub(super) async fn settings_org_defaults_update(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(update): Json<OrgDefaultsUpdate>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+
+    let org_defaults = match state.core.update_org_defaults(&auth.user.id, update) {
+        Ok(view) => view,
+        Err(err) => return map_workdeck_error(err),
+    };
+    if let Err(err) = state.persist_snapshot() {
+        return map_workdeck_error(err);
+    }
+
+    let effective_model = match state
+        .core
+        .resolve_effective_assistant_model(&auth.user.id, true)
+    {
+        Ok(m) => m.to_public_summary(),
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    private_json(json!({
+        "org_defaults": org_defaults,
+        "effective_model": effective_model,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1092,10 +1511,11 @@ pub(super) async fn assistant_run(
         return resp;
     }
 
-    let run = match omlx_agent::run_omlx_assistant(
+    let run = match omlx_agent::run_assistant_task(
         &state.core,
         state.authority_anchor.as_ref(),
         &auth.user.id,
+        auth.is_admin_or_owner(),
         req.kind,
         req.instruction,
         req.context_refs,
@@ -1485,7 +1905,14 @@ pub(super) async fn briefing_generate(
         .filter(|s| !s.is_empty())
         .unwrap_or("morning");
 
-    let record = match omlx_agent::generate_daily_briefing(&state.core, &auth.user.id, mode).await {
+    let record = match omlx_agent::generate_daily_briefing(
+        &state.core,
+        &auth.user.id,
+        auth.is_admin_or_owner(),
+        mode,
+    )
+    .await
+    {
         Ok(r) => r,
         Err(err) => return map_workdeck_error(err),
     };

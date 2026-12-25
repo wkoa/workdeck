@@ -1203,6 +1203,79 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
   font-size: 0.84rem;
 }
 
+/* Slim Single-Row Model Status Bar in #today Assistant tab */
+.pd-model-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding: 0.65rem 0.95rem;
+  background: var(--bg-elevated);
+  border: var(--pd-line);
+  border-radius: 0.85rem;
+  min-inline-size: 0;
+}
+
+.pd-model-bar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  min-inline-size: 0;
+  flex: 1 1 14rem;
+}
+
+.pd-model-dot {
+  inline-size: 0.56rem;
+  block-size: 0.56rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-secondary);
+}
+
+.pd-model-dot.is-online {
+  background: var(--l0-fg);
+}
+
+.pd-model-dot.is-company {
+  background: var(--l1-fg);
+}
+
+.pd-model-dot.is-fallback {
+  background: var(--l2-fg);
+}
+
+.pd-model-label {
+  font-size: 0.92rem;
+  font-weight: 640;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pd-model-settings-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* V4.0 Charter Self-Recorded Ledger Honesty Notice */
+.pd-ledger-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.8rem 1rem;
+  background: var(--bg-elevated);
+  border: var(--pd-line);
+  border-inline-start: 3px solid var(--l2-fg);
+  border-radius: 0.72rem;
+  min-inline-size: 0;
+}
+
+.pd-ledger-notice strong {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+
 @container desk (max-width: 56rem) {
   .pd-s5-hub {
     padding: 1rem;

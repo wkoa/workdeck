@@ -18,6 +18,9 @@ const STRINGS = {
     activeAuthorityPill: 'Detached Anti-Rollback Anchor',
     activeAuthorityPrefix: 'Authority anchor: ',
     openActiveToday: 'Personal Assistant (#today)',
+    openSettingsBtn: 'Settings',
+    openSettingsTitle: 'Open Settings (#settings)',
+    settingsStartingBtn: 'Opening...',
     openWorkspace: 'Open Workspace',
     stopServer: 'Stop Server',
     localTag: 'Option 1 · Built-In',
@@ -84,6 +87,7 @@ const STRINGS = {
     statusNoTauri: 'Browser preview mode: native sidecar launch requires running inside the Workdeck Desktop (Tauri) application.',
     statusStartingLocal: 'Starting built-in local server with detached authority anchor and waiting for /api/health...',
     statusStartingPersonal: 'Starting local persistent server with detached authority anchor and opening #today...',
+    statusStartingSettings: 'Starting local persistent server with detached authority anchor and opening #settings...',
     statusStartingDemo: 'Starting instant demo workspace (--demo) and waiting for /api/health...',
     statusStoppedLocal: 'Local server stopped.',
     statusProfileSaved: 'Saved server profile.',
@@ -151,6 +155,9 @@ const STRINGS = {
     activeAuthorityPill: '独立防回滚锚点已启用',
     activeAuthorityPrefix: '防回滚锚点目录：',
     openActiveToday: '直达每日助手 (#today)',
+    openSettingsBtn: '设置',
+    openSettingsTitle: '打开设置中心 (#settings)',
+    settingsStartingBtn: '正在打开...',
     openWorkspace: '进入工作台',
     stopServer: '停止服务',
     localTag: '选项 1 · 内置本地服务',
@@ -217,6 +224,7 @@ const STRINGS = {
     statusNoTauri: '浏览器预览模式：启动内置本地服务需要在 Workdeck 桌面端（Tauri）内运行。',
     statusStartingLocal: '正在启动内置本地服务端（自动启用独立防回滚锚点）并等待 /api/health 就绪...',
     statusStartingPersonal: '正在启动本地持久化服务端（含防回滚锚点）并直达 #today 个人助手...',
+    statusStartingSettings: '正在启动本地持久化服务端（含防回滚锚点）并直达 #settings 设置中心...',
     statusStartingDemo: '正在启动即时演示沙箱 (--demo) 并等待 /api/health 就绪...',
     statusStoppedLocal: '已停止本地服务端。',
     statusProfileSaved: '已保存服务器配置。',
@@ -410,10 +418,12 @@ function setUrlFieldError(errorKey) {
 function updateBusyUi() {
   const noSidecar = !state.sidecarAvailable;
   dom.btnLaunchPersonal.disabled = state.busy || noSidecar;
+  dom.btnLaunchSettings.disabled = state.busy || noSidecar;
   dom.btnLaunchLocal.disabled = state.busy || noSidecar;
   dom.btnLaunchDemo.disabled = state.busy || noSidecar;
   dom.btnStopLocal.disabled = state.busy;
   dom.btnOpenActiveToday.disabled = state.busy;
+  dom.btnOpenActiveSettings.disabled = state.busy;
   dom.btnOpenActive.disabled = state.busy;
   dom.btnProbeOmlx.disabled = state.probingOmlx;
   dom.btnConnectRemote.disabled = state.busy;
@@ -446,6 +456,8 @@ function renderActiveServer() {
     dom.activeAuthorityDirText.hidden = true;
   }
   dom.btnOpenActiveToday.textContent = t('openActiveToday');
+  dom.btnOpenActiveSettingsLabel.textContent = t('openSettingsBtn');
+  dom.btnOpenActiveSettings.title = t('openSettingsTitle');
   dom.btnOpenActive.textContent = t('openWorkspace');
   dom.btnStopLocal.textContent = t('stopServer');
 }
@@ -669,6 +681,10 @@ function applyLanguage() {
   dom.cardLocalHeading.textContent = t('localHeading');
   dom.cardLocalDesc.textContent = t('localDesc');
   dom.btnLaunchPersonal.textContent = t('personalLaunchBtn');
+  dom.btnLaunchSettingsLabel.textContent = t('openSettingsBtn');
+  dom.btnLaunchSettings.title = t('openSettingsTitle');
+  dom.btnOpenActiveSettingsLabel.textContent = t('openSettingsBtn');
+  dom.btnOpenActiveSettings.title = t('openSettingsTitle');
   dom.btnLaunchLocal.textContent = t('localLaunchBtn');
 
   dom.omlxTag.textContent = t('omlxTag');
@@ -987,27 +1003,58 @@ async function openPersonalWorkspace(url) {
   }
 }
 
+async function openSettingsWorkspace(url) {
+  if (state.busy) {
+    return;
+  }
+  state.busy = true;
+  updateBusyUi();
+  try {
+    await invokeTauri('open_workspace_url', { url, fragment: 'settings' });
+  } catch (err) {
+    showStatusBanner(String(err), 'error');
+  } finally {
+    state.busy = false;
+    updateBusyUi();
+    renderProfiles();
+  }
+}
+
 async function startLocalServer(demo, targetView) {
   if (state.busy) {
     return;
   }
   const isPersonal = !demo && targetView === 'today';
-  if (isPersonal && state.localServer && state.localServer.running && !state.localServer.demo && state.localServer.url) {
+  const isSettings = !demo && targetView === 'settings';
+  const persistentRunning =
+    state.localServer &&
+    state.localServer.running &&
+    !state.localServer.demo &&
+    state.localServer.url;
+  if (isPersonal && persistentRunning) {
     await openPersonalWorkspace(state.localServer.url);
+    return;
+  }
+  if (isSettings && persistentRunning) {
+    await openSettingsWorkspace(state.localServer.url);
     return;
   }
 
   state.busy = true;
   updateBusyUi();
   dom.btnLaunchPersonal.textContent = isPersonal ? t('personalStartingBtn') : t('personalLaunchBtn');
-  dom.btnLaunchLocal.textContent = !demo && !isPersonal ? t('localStartingBtn') : t('localLaunchBtn');
+  dom.btnLaunchSettingsLabel.textContent = isSettings ? t('settingsStartingBtn') : t('openSettingsBtn');
+  dom.btnLaunchLocal.textContent =
+    !demo && !isPersonal && !isSettings ? t('localStartingBtn') : t('localLaunchBtn');
   dom.btnLaunchDemo.textContent = demo ? t('demoStartingBtn') : t('demoLaunchBtn');
   showStatusBanner(
     demo
       ? t('statusStartingDemo')
       : isPersonal
         ? t('statusStartingPersonal')
-        : t('statusStartingLocal'),
+        : isSettings
+          ? t('statusStartingSettings')
+          : t('statusStartingLocal'),
     'info'
   );
 
@@ -1018,6 +1065,8 @@ async function startLocalServer(demo, targetView) {
     if (status && status.url) {
       if (isPersonal) {
         await invokeTauri('open_personal_workspace', { url: status.url });
+      } else if (isSettings) {
+        await invokeTauri('open_workspace_url', { url: status.url, fragment: 'settings' });
       } else {
         await invokeTauri('open_workspace_url', { url: status.url });
       }
@@ -1027,6 +1076,7 @@ async function startLocalServer(demo, targetView) {
   } finally {
     state.busy = false;
     dom.btnLaunchPersonal.textContent = t('personalLaunchBtn');
+    dom.btnLaunchSettingsLabel.textContent = t('openSettingsBtn');
     dom.btnLaunchLocal.textContent = t('localLaunchBtn');
     dom.btnLaunchDemo.textContent = t('demoLaunchBtn');
     updateBusyUi();
@@ -1206,6 +1256,8 @@ function bindDom() {
   dom.activeServerUrlText = document.getElementById('active-server-url-text');
   dom.activeAuthorityDirText = document.getElementById('active-authority-dir-text');
   dom.btnOpenActiveToday = document.getElementById('btn-open-active-today');
+  dom.btnOpenActiveSettings = document.getElementById('btn-open-active-settings');
+  dom.btnOpenActiveSettingsLabel = document.getElementById('btn-open-active-settings-label');
   dom.btnOpenActive = document.getElementById('btn-open-active');
   dom.btnStopLocal = document.getElementById('btn-stop-local');
 
@@ -1217,6 +1269,8 @@ function bindDom() {
   dom.authorityAnchorPill = document.getElementById('authority-anchor-pill');
   dom.authorityDirNote = document.getElementById('authority-dir-note');
   dom.btnLaunchPersonal = document.getElementById('btn-launch-personal');
+  dom.btnLaunchSettings = document.getElementById('btn-launch-settings');
+  dom.btnLaunchSettingsLabel = document.getElementById('btn-launch-settings-label');
   dom.btnLaunchLocal = document.getElementById('btn-launch-local');
 
   dom.omlxTag = document.getElementById('omlx-tag');
@@ -1312,6 +1366,10 @@ function attachEvents() {
     void startLocalServer(false, 'today');
   });
 
+  dom.btnLaunchSettings.addEventListener('click', () => {
+    void startLocalServer(false, 'settings');
+  });
+
   dom.btnLaunchLocal.addEventListener('click', () => {
     void startLocalServer(false, 'workspace');
   });
@@ -1327,6 +1385,12 @@ function attachEvents() {
   dom.btnOpenActiveToday.addEventListener('click', () => {
     if (state.localServer && state.localServer.url) {
       void openPersonalWorkspace(state.localServer.url);
+    }
+  });
+
+  dom.btnOpenActiveSettings.addEventListener('click', () => {
+    if (state.localServer && state.localServer.url) {
+      void openSettingsWorkspace(state.localServer.url);
     }
   });
 

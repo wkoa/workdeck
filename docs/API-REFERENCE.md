@@ -198,23 +198,50 @@ This document provides a concise, operator- and integrator-oriented reference fo
 
 ---
 
-## 6. Personal & OPC Agent-Native Workspace (V2–V4)
+## 6. Personal & OPC Agent-Native Workspace (V2–Stage 5) & Unified Settings
 
-All `/api/personal*` endpoints are **principal-local** (never accessible to external agents/MCP), require an authenticated user session, and return `Cache-Control: private, no-store`. `L2HumanConsent` mutations return `202 Accepted` with a consent prompt that must be confirmed via `POST /api/personal/confirm`.
+All `/api/personal*` and `/api/settings*` endpoints are **principal-local** (never accessible to external agents/MCP), require an authenticated user session, and return `Cache-Control: private, no-store`. `L2HumanConsent` mutations return `202 Accepted` with a consent prompt that must be confirmed via `POST /api/personal/confirm`. See **[V4.0 Governance Charter](GOVERNANCE-CHARTER-V4.md)** for goal, verification, unknown-cost, and self-recorded ledger invariants.
+
+### Unified Settings Center (`#settings`) & Multi-Provider Model Configuration
+
+| Method & Path | Auth / Risk | Purpose |
+| --- | --- | --- |
+| `GET /api/settings` | Session (`L0`) | Fetches unified personal UI preferences (`onboarding_completed`, `default_currency`, `default_language`, `landing_view`, `desktop_notifications`, `briefing_hour_local`), secret-redacted personal model config (`PublicOmlxConfigView`), resolved `effective_model`, `org_defaults`, `is_admin`, `can_override_model`, `demo`, and `authority_anchor` status (including `path` for Admin/Owner). |
+| `POST /api/settings/personal` | Session `office:write` (`L1`) | Atomically pre-validates and updates personal `preferences` and/or personal assistant `model` (`OmlxConfigUpdate`: local loopback `oMLX`, OpenAI-compatible multi-provider endpoint + API key, or `company_default` inheritance; `temperature`/`max_tokens` default to following `oMLX` server defaults unless explicitly overridden). Returns `403 Forbidden` if non-admin personal model override is disabled by org policy; responses never echo raw API keys. |
+| `POST /api/settings/org-defaults` | Admin / Owner (`L1`) | Updates organization-wide UI defaults, `allow_personal_model_override` policy, and shared company default AI model (`default_model`; rejects recursive `provider_mode: "company_default"`). Returns redacted `org_defaults` (`PublicOrgDefaultsView`) and resolved `effective_model`. |
+| `POST /api/personal/omlx/discover` | Session `office:read` (`L0`) | Probes `/models` or `/v1/models` for `scope: "personal" | "company_default" | "org_defaults"` (Admin/Owner required for `org_defaults`) across local loopback `oMLX`, OpenAI-compatible providers (with optional inline or same-origin stored API key), or saved company defaults, enforcing strict loopback/SSRF validation. Returns `OmlxDiscoveryResult`. |
+| `POST /api/personal/omlx/config` | Session `office:write` (`L1`) | Validates and persists owner-local assistant model configuration (`OmlxConfigUpdate`: `provider_mode`, `base_url`, `model`, `settings_path`, API key update/clear, and optional inference parameter overrides that otherwise follow `oMLX` defaults). Enforces org override policy (`403`) and returns secret-free `PublicOmlxConfigView`. |
+
+### Stage 5 Personal Assistant, Proactive Reminders, Briefings & OPC CRM / Self-Recorded Ledger
+
+| Method & Path | Auth / Risk | Purpose |
+| --- | --- | --- |
+| `POST /api/personal/assistant/run` | Session (`L1`) | Runs the Personal Assistant across 7 daily/OPC task kinds with bounded cross-module context (`notes`, `mail`, `docs`, `tasks`, `calendar`, `opc_deals`) and optional `goal_key` binding (`409 Conflict` fail-closed if bound `G0–G5` goal is unconfirmed, stale, withdrawn, or detached authority rollback is detected). Gracefully falls back offline and returns a persisted `AssistantRun` with pending reviewable action proposals (`ProposedAssistantAction`). |
+| `POST /api/personal/assistant/action` | Session (`L1` / `L2`) | Explicitly approves (executing the action with an audited `receipt_ref`: `CreateReminder`, `SaveDoc`, `CreateMailDraft`, `CreateKanbanTask`, `RecordOpcCashflow`) or rejects a pending proposed action (`404` if not found, `409` if already decided). |
+| `GET /api/personal/briefing` | Session (`L0`) | Returns live daily briefing overview: due/upcoming reminders, today's events, unread mail, open tasks, open OPC deals, self-recorded OPC summary, and recent generated briefings. |
+| `POST /api/personal/briefing/generate` | Session (`L1`) | Generates and persists a morning, evening, or ad-hoc `DailyBriefingRecord` via the resolved assistant model or deterministic offline fallback. |
+| `POST /api/personal/reminders` | Session (`L1`, `201`) | Creates a personal reminder monitored by the 30-second background scheduler (pushing `assistant_reminder_due` events over `/ws/workspace` for browser/native notifications). |
+| `PATCH /api/personal/reminders/{id}` | Session (`L1`) | Updates, snoozes, dismisses, or completes a personal reminder (advancing recurrence when configured). |
+| `POST /api/personal/opc/deals` | Session (`L1`, `201`) | Creates an owner-local 6-stage OPC CRM client deal (`Lead → Proposal → Active → Delivered → Paid / Lost`). |
+| `PATCH /api/personal/opc/deals/{id}` | Session (`L1`) | Updates stage, value, currency, notes, or contact metadata on an existing owner-local OPC CRM deal. |
+| `POST /api/personal/opc/cashflow` | Session (`L1`, `201`) | Appends a SHA-256 hash-chained **self-recorded internal** OPC cashflow entry (`OpcCashflowEntry`). Proves local append-only integrity only — **not** an authoritative external revenue receipt (`C04`/`C12`). |
+| `GET /api/personal/opc/summary` | Session (`L0`) | Computes multi-currency **self-recorded internal** OPC financial totals, open receivables, SHA-256 cashflow chain verification status, and inference token counters. Unmeasured local electricity, hardware wear, and overhead total costs remain explicitly `unknown` (never inferred as zero from local/free inference). |
+
+### V2–V4 Private Inbox, Governed Rounds, `G0–G5` Goals & Detached Anti-Rollback Previews
 
 | Method & Path | Risk Tier | Purpose |
 | --- | --- | --- |
-| `GET /api/personal` | `L0` | Loads the signed-in principal's private desk, inbox notes/rules, OPC rounds, expectations, goal declarations, dated preview capability, and local loopback model options. |
+| `GET /api/personal` | `L0` | Loads the signed-in principal's private desk, preferences, redacted model/org defaults, inbox notes/rules, OPC rounds, expectations, goal declarations, dated preview capability, and local loopback model options. |
 | `GET /api/personal/workflows` | `L0` (`office:admin`) | Reviews admin workflow outcome observations without running tools. |
 | `POST /api/personal/commands` | `L1` / `L2` | Submits typed personal/OPC mutations: inbox notes (`capture`, `resolve`, `label`, `forget` [L2], `enable`/`rollback` [L2]), OPC rounds (`open`, `govern` [L2], `account` [L2] with optional RFC 3339 `deadline`, `verify` [L2], `close` [L2]), and full **`G0–G5` owner goals** (`kind: "goal"` → `propose` [L1], `approve` [L2], `withdraw` [L2]). |
 | `POST /api/personal/confirm` | `L2` | Approves or declines a pending principal-local `L2HumanConsent` prompt returned by `/api/personal/commands`. |
 | `POST /api/personal/goal-review` | `L0` | Read-only **`G0–G5` goal chain inspection** (`{ "id": "<uuid>", "version": 1 }` or `{}`). Always returns `read_only: true` and **`execution_authorization_issued: false`**. When `--authority-dir` is configured, verifies the Ed25519-signed detached authority log and returns `trust_state: "detached_authority_verified"` (or `"rollback_detected"` on rewound snapshots); when unanchored, returns `trust_state: "independent_head_unavailable"` and `report: "currentness_unknown"`. |
 | `POST /api/personal/source-impact` | `L0` | Metadata-only **source withdrawal impact preview** (`{ "mode": "actual", "note_id": "<uuid>" }` or `{ "mode": "fixture" }`). Never leaks note bodies or mutates state (`read_only: true`, `action_taken: false`). With `--authority-dir`, audits the live `RevocationGraph` and detects rolled-back snapshots (`detached_authority_verified` / `rollback_detected`); without `--authority-dir`, fails closed (`independent_head_unavailable`, `can_resolve: false`). |
 | `POST /api/personal/plan-preview` | `L0` | Previews intent candidates for a private note (`note_id`, optional `expected_source_revision` optimistic check) without modifying notes. |
-| `POST /api/personal/compare-rounds` | `L0` | Compares recorded observations across two settled governed rounds (`before_id`, `after_id`). |
-| `POST /api/personal/improvement-preview` | `L0` | Read-only governed improvement replay preview (`{ "mode": "actual", "round_id": "<uuid>" }` or `{ "mode": "fixture" }`); never activates rules or claims causal savings. |
+| `POST /api/personal/compare-rounds` | `L0` | Compares recorded observations across two settled governed rounds (`before_id`, `after_id`), keeping unmeasured costs `unknown` and separating planned vs. self-reported human minutes (`0 ≠ unset`). |
+| `POST /api/personal/improvement-preview` | `L0` | Read-only governed improvement replay preview (`{ "mode": "actual", "round_id": "<uuid>" }` or `{ "mode": "fixture" }`); never activates rules, mutates goal/authority/budget boundaries, or claims causal savings. |
 | `POST /api/personal/dated-preview` | `L0` | Evaluates internal round signoffs at an explicit RFC 3339 timestamp (`{ "round_id": "<uuid>", "as_of": "2027-01-10T17:00:00+08:00" }`); never reads machine clock to guess intent or create reminders. |
-| `POST /api/personal/suggest` | `L0` | Requests a single-note next-step suggestion from the configured single-owner loopback inference service (optional; inbox works without any model). |
+| `POST /api/personal/suggest` | `L0` | Requests a single-note next-step suggestion from the configured loopback inference service (optional; inbox works without any model). |
 | `POST /api/personal/magpie` | `L0` | Lists models advertised by the configured local loopback inference gateway. |
 | `POST /api/personal/batch` | `L0` | Estimates material batch shortages without committing spend. |
 

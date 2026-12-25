@@ -13,7 +13,9 @@ use crate::approvals::{ApprovalInstance, ApprovalTemplate};
 use crate::calendar::CalendarEvent;
 use crate::drive::{DriveFile, DriveFolder};
 use crate::infra::InfraManager;
-use crate::integrations::{LlmProviderConfig, OidcProviderConfig, RegistrationPolicyConfig};
+use crate::integrations::{
+    LlmProviderConfig, OidcProviderConfig, OrgDefaultsConfig, RegistrationPolicyConfig,
+};
 use crate::mail::MailMessage;
 use crate::messenger::{BlobMetadata, Channel, ChannelMessage};
 use crate::org::{Department, InviteToken, UserAccount};
@@ -128,6 +130,10 @@ pub struct PersistedWorkspaceSnapshot {
     /// Workspace self-registration policy configuration.
     #[serde(default)]
     pub registration_policy: RegistrationPolicyConfig,
+    /// Organization/company-wide default settings (language, currency, landing view,
+    /// personal model override policy, and shared company default AI model).
+    #[serde(default)]
+    pub org_defaults: OrgDefaultsConfig,
     /// Managed infrastructure servers, domains, and enterprise mail server configuration.
     #[serde(default)]
     pub infra: InfraManager,
@@ -165,6 +171,7 @@ impl Default for PersistedWorkspaceSnapshot {
             drive_folders: Vec::new(),
             drive_files: Vec::new(),
             registration_policy: RegistrationPolicyConfig::default(),
+            org_defaults: OrgDefaultsConfig::default(),
             infra: InfraManager::default(),
         }
     }

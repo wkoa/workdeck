@@ -97,6 +97,10 @@
           <span class="nav-label" data-i18n="nav.directory">Directory &amp; Admin</span>
           <span id="nav-badge-directory" class="nav-badge">0</span>
         </button>
+        <button type="button" class="nav-item" data-view="settings" aria-current="false">
+          <span class="nav-icon" aria-hidden="true">&#9881;&#65039;</span>
+          <span class="nav-label" data-i18n="nav.settings">Settings</span>
+        </button>
       </nav>
 
       <div class="rail-footer">
@@ -2149,6 +2153,24 @@
             </div>
           </section>
         </section>
+
+        <!-- ===============================================================
+             VIEW: DEDICATED SETTINGS CENTER (#settings)
+             =============================================================== -->
+        <section id="view-settings" class="workspace-view view" aria-labelledby="settings-heading" hidden>
+          <div class="view-header">
+            <div>
+              <h1 id="settings-heading" data-i18n="settings.title">Settings</h1>
+              <p class="view-subtitle" data-i18n="settings.subtitle">Manage personal workspace preferences, AI model providers, organization defaults, and security governance.</p>
+            </div>
+            <div class="view-actions">
+              <button type="button" id="settings-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="common.refresh">Refresh</button>
+            </div>
+          </div>
+
+          <div id="settings-status-banner" class="inline-banner" role="status" aria-live="polite" hidden></div>
+          <div id="settings-root"></div>
+        </section>
       </main>
     </div>
   </div>
@@ -2671,6 +2693,13 @@
         <button type="submit" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
       </form>
     </div>
+  </dialog>
+
+  <!-- =======================================================================
+       NATIVE <dialog> 9: FIRST-LAUNCH ONBOARDING SETUP
+       ======================================================================= -->
+  <dialog id="personal-onboarding-dialog" closedby="any" aria-labelledby="onboarding-dialog-title">
+    <div id="onboarding-dialog-shell" class="dialog-shell"></div>
   </dialog>
 
   <div id="toast-region" role="region" aria-label="Notifications" class="toast-region"></div>

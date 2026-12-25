@@ -2,10 +2,12 @@
 //! Commands are applied to a disposable candidate, saved and only then published.
 mod assistant;
 pub use assistant::{
-    AssistantContextRefs, AssistantRun, AssistantTaskKind, CreateReminderInput,
-    DailyBriefingRecord, DailyBriefingStats, OmlxConfig, ProposedActionKind, ProposedActionStatus,
-    ProposedAssistantAction, Reminder, ReminderRecurrence, ReminderStatus, UpdateReminderInput,
-    MAX_ASSISTANT_RUNS, MAX_BRIEFINGS, MAX_REMINDERS,
+    validate_openai_compatible_url, AssistantContextRefs, AssistantRun, AssistantTaskKind,
+    CreateReminderInput, DailyBriefingRecord, DailyBriefingStats, ModelProviderMode, OmlxConfig,
+    OmlxConfigUpdate, OmlxConfigUpdateInput, PersonalPreferences, ProposedActionKind,
+    ProposedActionStatus, ProposedAssistantAction, PublicOmlxConfigView, Reminder,
+    ReminderRecurrence, ReminderStatus, UpdateReminderInput, MAX_ASSISTANT_RUNS, MAX_BRIEFINGS,
+    MAX_REMINDERS,
 };
 mod dated;
 pub use dated::DatedPreview;
@@ -241,9 +243,13 @@ pub struct Desk {
     /// Last committed detached authority log sequence observed by this desk snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority_anchor_seq: Option<u64>,
-    /// Local loopback oMLX inference configuration (API keys are never stored here).
+    /// Personal Assistant model configuration (`LocalOmlx`, `OpenAiCompatible`, or `CompanyDefault`).
+    /// Server-side `api_key` is redacted before returning `Desk` over public APIs.
     #[serde(default)]
     pub omlx: OmlxConfig,
+    /// Owner-local UI preferences and first-launch onboarding state.
+    #[serde(default)]
+    pub preferences: PersonalPreferences,
     /// Recent personal assistant runs (capped at 100 most recent).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assistant_runs: Vec<AssistantRun>,
@@ -259,6 +265,20 @@ pub struct Desk {
     /// Tamper-evident SHA-256 hash-chained OPC cashflow ledger (capped at 5000).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cashflow: Vec<OpcCashflowEntry>,
+}
+
+impl Desk {
+    /// Returns a clone of this desk safe for public API serialization with `omlx.api_key` stripped.
+    pub fn redacted_for_api(&self) -> Self {
+        let mut copy = self.clone();
+        copy.omlx.api_key = None;
+        copy
+    }
+
+    /// Returns a secret-free [`PublicOmlxConfigView`] reflecting whether `omlx.api_key` is stored.
+    pub fn to_public_omlx_view(&self) -> PublicOmlxConfigView {
+        self.omlx.to_public_view()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -863,12 +883,53 @@ impl WorkdeckState {
         Ok(owner)
     }
 
+    /// Returns `owner`'s personal [`Desk`] with `omlx.api_key` strictly stripped so
+    /// public HTTP responses (such as `GET /api/personal`) can never leak server-side secrets.
+    ///
+    /// Server runtime inference code should use [`WorkdeckState::personal_omlx_config_secret`]
+    /// or [`WorkdeckState::resolve_effective_assistant_model`].
     pub fn personal_desk(&self, owner: &str) -> Result<Desk> {
         let ws = self
             .workspace
             .read()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
-        Ok(ws.personal.owners.get(owner).cloned().unwrap_or_default())
+        Ok(ws
+            .personal
+            .owners
+            .get(owner)
+            .map_or_else(Desk::default, Desk::redacted_for_api))
+    }
+
+    /// Explicit alias for [`WorkdeckState::personal_desk`] returning an API-safe redacted [`Desk`].
+    pub fn personal_desk_public(&self, owner: &str) -> Result<Desk> {
+        self.personal_desk(owner)
+    }
+
+    /// Returns the secret-free [`PublicOmlxConfigView`] for `owner`, accurately reporting
+    /// `api_key_configured` without ever exposing the raw `api_key`.
+    pub fn personal_omlx_config_public(&self, owner: &str) -> Result<PublicOmlxConfigView> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.personal.owners.get(owner).map_or_else(
+            || OmlxConfig::default().to_public_view(),
+            Desk::to_public_omlx_view,
+        ))
+    }
+
+    /// Returns the unredacted personal [`OmlxConfig`] for `owner` (server runtime only;
+    /// NEVER serialize directly to HTTP responses).
+    pub fn personal_omlx_config_secret(&self, owner: &str) -> Result<OmlxConfig> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws
+            .personal
+            .owners
+            .get(owner)
+            .map_or_else(OmlxConfig::default, |d| d.omlx.clone()))
     }
     pub fn prefer_personal(&self, owner: &str) -> Result<bool> {
         let ws = self
@@ -948,7 +1009,8 @@ impl WorkdeckState {
         )
     }
 
-    /// Validates and persists the owner's local loopback [`OmlxConfig`].
+    /// Validates and persists the owner's [`OmlxConfig`] (legacy API retained for
+    /// backward compatibility; returns an API-safe redacted copy without `api_key`).
     pub fn update_personal_omlx_config(
         &self,
         owner: &str,
@@ -956,18 +1018,162 @@ impl WorkdeckState {
         save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
     ) -> Result<OmlxConfig> {
         config.validate()?;
+        config.provider_name = config.provider_name.trim().to_owned();
         config.model = config.model.trim().to_owned();
         if let Some(ref mut path) = config.settings_path {
             *path = path.trim().to_owned();
         }
+        let redacted = config.redacted();
         self.personal_commit(
             |state| {
                 let desk = state.owners.entry(owner.to_owned()).or_default();
-                desk.omlx = config.clone();
-                Ok(config)
+                desk.omlx = config;
+                Ok(redacted)
             },
             save,
         )
+    }
+
+    /// Validates, enforces organization `allow_personal_model_override` policy, and atomically
+    /// persists `owner`'s [`OmlxConfigUpdate`], returning a secret-free [`PublicOmlxConfigView`].
+    ///
+    /// When `!is_admin` and `org_defaults.allow_personal_model_override == false`, any attempt
+    /// to select a mode other than [`ModelProviderMode::CompanyDefault`] fails with
+    /// [`WorkdeckError::Forbidden`].
+    pub fn update_personal_omlx_config_v2(
+        &self,
+        owner: &str,
+        is_admin: bool,
+        update: OmlxConfigUpdate,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<PublicOmlxConfigView> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        if !is_admin
+            && !ws.org_defaults().allow_personal_model_override
+            && update.provider_mode != ModelProviderMode::CompanyDefault
+        {
+            return Err(WorkdeckError::Forbidden(
+                "organization policy disables personal model overrides; use company_default mode"
+                    .into(),
+            ));
+        }
+
+        let mut snapshot = ws.to_snapshot();
+        let desk = snapshot
+            .personal
+            .owners
+            .entry(owner.to_owned())
+            .or_default();
+        let next = update.apply_onto(&desk.omlx)?;
+        let public = next.to_public_view();
+        desk.omlx = next;
+        let ops = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        snapshot.operations = ops.snapshot()?;
+        save(&snapshot)?;
+        ws.personal = snapshot.personal;
+        Ok(public)
+    }
+
+    /// Validates and atomically persists `owner`'s [`PersonalPreferences`].
+    pub fn update_personal_preferences(
+        &self,
+        owner: &str,
+        prefs: PersonalPreferences,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<PersonalPreferences> {
+        prefs.validate()?;
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                desk.preferences = prefs.clone();
+                Ok(prefs)
+            },
+            save,
+        )
+    }
+
+    /// Resolves the effective assistant model for `owner` (server runtime only;
+    /// NEVER serialize directly — project via [`crate::EffectiveAssistantModel::to_public_summary`]).
+    ///
+    /// Resolution precedence:
+    /// 1. When `!is_admin` and organization `allow_personal_model_override == false`,
+    ///    uses `org_defaults.default_model` if enabled (`"company_default"`), else `"unconfigured"`.
+    /// 2. When `owner`'s personal mode is [`ModelProviderMode::CompanyDefault`], uses
+    ///    `org_defaults.default_model` if both personal and company models are enabled
+    ///    (`"company_default"`), else `"unconfigured"`.
+    /// 3. Otherwise uses `owner`'s personal model when `enabled == true` (`"personal"`),
+    ///    falling back to `org_defaults.default_model` when enabled (`"company_default"`),
+    ///    or `"unconfigured"` if neither is enabled.
+    pub fn resolve_effective_assistant_model(
+        &self,
+        owner: &str,
+        is_admin: bool,
+    ) -> Result<crate::EffectiveAssistantModel> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let org_defaults = ws.org_defaults();
+        let personal = ws
+            .personal
+            .owners
+            .get(owner)
+            .map_or_else(OmlxConfig::default, |d| d.omlx.clone());
+
+        if !is_admin && !org_defaults.allow_personal_model_override {
+            if org_defaults.default_model.enabled {
+                return Ok(crate::EffectiveAssistantModel {
+                    source: "company_default",
+                    config: org_defaults.default_model,
+                });
+            }
+            let mut disabled = org_defaults.default_model.redacted();
+            disabled.enabled = false;
+            return Ok(crate::EffectiveAssistantModel {
+                source: "unconfigured",
+                config: disabled,
+            });
+        }
+
+        if personal.provider_mode == ModelProviderMode::CompanyDefault {
+            if personal.enabled && org_defaults.default_model.enabled {
+                return Ok(crate::EffectiveAssistantModel {
+                    source: "company_default",
+                    config: org_defaults.default_model,
+                });
+            }
+            let mut disabled = org_defaults.default_model.redacted();
+            disabled.enabled = false;
+            return Ok(crate::EffectiveAssistantModel {
+                source: "unconfigured",
+                config: disabled,
+            });
+        }
+
+        if personal.enabled {
+            return Ok(crate::EffectiveAssistantModel {
+                source: "personal",
+                config: personal,
+            });
+        }
+
+        if org_defaults.default_model.enabled {
+            return Ok(crate::EffectiveAssistantModel {
+                source: "company_default",
+                config: org_defaults.default_model,
+            });
+        }
+
+        Ok(crate::EffectiveAssistantModel {
+            source: "unconfigured",
+            config: personal.redacted(),
+        })
     }
 
     /// Verifies optional goal binding and persists a new [`AssistantRun`] (capped at 100 most recent).

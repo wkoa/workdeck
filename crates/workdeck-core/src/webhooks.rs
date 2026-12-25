@@ -857,7 +857,7 @@ pub(crate) fn is_ssrf_forbidden_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn validate_public_dns_hostname(host: &str) -> Result<(), WorkdeckError> {
+pub(crate) fn validate_public_dns_hostname(host: &str) -> Result<(), WorkdeckError> {
     if !host.contains('.') {
         return Err(WorkdeckError::InvalidInput(format!(
             "outgoing webhook host '{host}' must be a fully qualified domain name or public IP"

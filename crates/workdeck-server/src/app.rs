@@ -98,6 +98,7 @@ const EMBEDDED_INDEX_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/web/in
 const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/styles.css"));
 const EMBEDDED_APP_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/app.js"));
 const EMBEDDED_SW_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/sw.js"));
+const EMBEDDED_SETTINGS_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/settings.js"));
 const EMBEDDED_MANIFEST_WEBMANIFEST: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/web/manifest.webmanifest"));
 const EMBEDDED_ICON_SVG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/icon.svg"));
@@ -351,6 +352,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/sw.js", get(serve_sw_js))
         .route("/personal.js", get(serve_personal_js))
         .route("/personal.css", get(serve_personal_css))
+        .route("/settings.js", get(serve_settings_js))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/icon.svg", get(serve_icon_svg))
         .route("/favicon.ico", get(serve_favicon))
@@ -566,6 +568,16 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/personal/magpie", post(personal::discover))
         .route("/api/personal/batch", post(personal::batch))
+        // Unified Settings Center & Organization Defaults
+        .route("/api/settings", get(personal::settings_get))
+        .route(
+            "/api/settings/personal",
+            post(personal::settings_personal_update),
+        )
+        .route(
+            "/api/settings/org-defaults",
+            post(personal::settings_org_defaults_update),
+        )
         // Stage 5: Local oMLX Personal Assistant, Proactive Reminders, Daily Briefing & OPC CRM
         .route("/api/personal/omlx/discover", post(personal::omlx_discover))
         .route("/api/personal/omlx/config", post(personal::omlx_config))
@@ -1001,6 +1013,17 @@ async fn serve_personal_css(State(state): State<ServerState>, headers: HeaderMap
         "personal.css",
         "text/css; charset=utf-8",
         include_bytes!(concat!(env!("OUT_DIR"), "/web/personal.css")),
+    )
+    .await
+}
+
+async fn serve_settings_js(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "settings.js",
+        "application/javascript; charset=utf-8",
+        EMBEDDED_SETTINGS_JS,
     )
     .await
 }

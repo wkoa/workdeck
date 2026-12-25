@@ -1,135 +1,225 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "project": "Workdeck × Trestle",
-  "subtitle": "Personal Assistant (Local oMLX) & One-Person Company (OPC) Roadmap",
+  "subtitle": "V4.0 Dual-Layer Roadmap · Engineering Delivery vs. 217-Node Human & Commercial Sign-Off Ledger",
   "updated_at": "2026-12-25",
   "engineering_release": "v1.0.0",
+  "charter_doc": "docs/GOVERNANCE-CHARTER-V4.md",
   "current_stage_id": "s5",
-  "current_headline": "Stage 5 工程已落地 → 进入本人日常自用验收（90%）",
-  "overall_self_use_pct": 90,
-  "stage_units_completed": "4.65 / 5",
-  "north_star": "真正的 1.0.0 里程碑 = 本人每天可用本地 oMLX 作为个人助理 + OPC 经营工作台稳定运行",
-  "stages": [
-    {
-      "id": "s1",
-      "code": "S1",
-      "short": "底座与团队办公",
-      "short_en": "Core & Team Suite",
-      "title": "Stage 1 · 底层协议与团队办公底座（V1）",
-      "pct": 100,
-      "status": "done",
-      "badge": "已完成",
-      "done": [
-        "Trestle 1.0.0（27 crates：Cordon L0–L3、Waybook、Weir、Telepane、Workgraph、Ferry、Tallier）",
-        "Workdeck 11 模块团队办公（IM/邮件/云盘/文档/看板/OA/WebRTC/域名与邮件 Agent 运维）",
-        "Server + Desktop Tauri 2 + Android 会议平板 APK 三端 Release 流水线与 6/6 全绿 CI"
-      ],
-      "remaining": []
-    },
-    {
-      "id": "s2",
-      "code": "S2",
-      "short": "个人台与受控RSI",
-      "short_en": "Personal & RSI",
-      "title": "Stage 2 · 私有个人工作台与受控自我改进（V2）",
-      "pct": 100,
-      "status": "done",
-      "badge": "已完成",
-      "done": [
-        "私有「今天」与「我的看板」（与团队搜索/MCP 严格隔离）",
-        "独立留样对照回放、退回修改、L2 确认启用与历史版本回滚",
-        "Tallier 硬件 BOM / 备料与成本试算"
-      ],
-      "remaining": []
-    },
-    {
-      "id": "s3",
-      "code": "S3",
-      "short": "随手记与OPC回合",
-      "short_en": "Inbox & Rounds",
-      "title": "Stage 3 · 本地随手记与 OPC 经营回合（V3.1–V3.2）",
-      "pct": 100,
-      "status": "done",
-      "badge": "已完成",
-      "done": [
-        "私有随手记、分类复盘学习与 L2 Forget 遗忘清除",
-        "本机 oMLX 动态 /v1/models 探测、多模型切换与 settings.json 内存擦除读取",
-        "OPC 经营回合规划、结转、复盘与 Cmd/Ctrl+Shift+N 全局快捷直达"
-      ],
-      "remaining": []
-    },
-    {
-      "id": "s4",
-      "code": "S4",
-      "short": "治理与防回滚锚点",
-      "short_en": "Governance & Log",
-      "title": "Stage 4 · 治理内核、G0–G5 目标链与独立防回滚锚点（V4）",
-      "pct": 100,
-      "status": "done",
-      "badge": "已完成",
-      "done": [
-        "物理隔离 --authority-dir（Ed25519 签名头 + SHA-256 哈希链），实测拦截快照回滚",
-        "G0 价值 → G5 行动 6 级目标链声明、校验与撤回级联阻断",
-        "oMLX Agent 委派支持绑定已确认 G0–G5 目标链，遇回滚或撤回 fail-closed 拒执行"
-      ],
-      "remaining": []
-    },
-    {
-      "id": "s5",
-      "code": "S5",
-      "short": "每天自用 (oMLX)",
-      "short_en": "Daily Self-Use",
-      "title": "Stage 5 · 本地 oMLX 个人助理 + OPC 真实日常自用",
-      "pct": 80,
-      "status": "current",
-      "badge": "可自用验收",
-      "done": [
-        "通用本地 oMLX Agent 执行台：7 类任务 + 跨模块上下文 + 5 类动作 L1/L2 批准真落地（离线优雅回退）",
-        "主动助理节律：30s 后台定时提醒调度器 + WS 推送 + 系统原生通知 + oMLX 晨报/晚间复盘",
-        "OPC 客户管道（Lead→Paid）与 SHA-256 哈希链收支账本 + 多币种净利/应收/免费本机 Token 统计",
-        "邮件/文档一键「交给 oMLX 助理」+ 桌面端零配置自动挂载独立 authority-anchor"
-      ],
-      "remaining": [
-        "本人 2–4 周真实个人事务与 OPC 项目日常自用验收，按真实体感打磨细节后再切自用正式版包"
-      ]
-    }
-  ],
-  "self_use_gates": [
-    {
-      "code": "01",
-      "title": "通用本地 oMLX Agent 执行与 L1/L2 真落地",
-      "done": true,
-      "summary": "7 类任务 + 5 类可审批真执行动作 + 离线回退"
-    },
-    {
-      "code": "02",
-      "title": "主动式个人助理节律（提醒 / 晨报 / 晚报）",
-      "done": true,
-      "summary": "30s 后台调度 + WS 推送 + 原生系统通知"
-    },
-    {
-      "code": "03",
-      "title": "OPC 客户管道与哈希链收支账本闭环",
-      "done": true,
-      "summary": "6 阶段 CRM + SHA-256 现金流 + 应收/净利汇总"
-    },
-    {
-      "code": "04",
-      "title": "跨模块一键交办与快捷收集入口",
-      "done": true,
-      "summary": "邮件/文档一键交办 oMLX + Cmd/Ctrl+Shift+N"
-    },
-    {
-      "code": "05",
-      "title": "桌面端与脚本零配置防回滚自用",
-      "done": true,
-      "summary": "自动挂载 sibling authority-anchor + 实时 oMLX 探测"
-    },
-    {
-      "code": "06",
-      "title": "本人 2–4 周真实日常自用验收",
-      "done": false,
-      "summary": "进入真实自用磨合期，按实际体感打磨后发新包"
-    }
-  ]
+  "north_star": "双轨诚实口径：Track A 工程能力交付与 Track B 217 节点真实人工/商业签收严格分离，绝不以自动化测试或工程交付折算真实签收。",
+  "track_a": {
+    "title": "Track A · 工程能力交付（Stage 1 → Stage 5 · 代码、契约与 CI 已落地）",
+    "pill_label": "TRACK A · 工程交付",
+    "pill_headline": "S1–S5 已落地",
+    "pill_meta": "5/5 阶段 · G40-01..07 就绪",
+    "headline": "Stage 1–5 工程能力与 V4.0 治理门控（G40-01..G40-07）已交付，转入 Track B 真实人工试点签收",
+    "stages_completed": "5 / 5",
+    "stages": [
+      {
+        "id": "s1",
+        "code": "S1",
+        "short": "底座与团队办公",
+        "short_en": "Core & Team Suite",
+        "highlight": "Trestle 27 crates · 11 团队模块",
+        "title": "Stage 1 · 底层协议与团队办公底座（V1）",
+        "pct": 100,
+        "status": "done",
+        "badge": "工程已交付",
+        "done": [
+          "Trestle 1.0.0（27 crates：Cordon L0–L3、Waybook、Weir、Telepane、Workgraph、Ferry、Tallier）",
+          "Workdeck 11 模块团队办公（IM/邮件/云盘/文档/看板/OA/WebRTC/域名与邮件 Agent 运维）",
+          "Server + Desktop Tauri 2 + Android 会议平板 APK 三端 Release 流水线与全绿 CI"
+        ],
+        "remaining": []
+      },
+      {
+        "id": "s2",
+        "code": "S2",
+        "short": "个人台与受控RSI",
+        "short_en": "Personal & RSI",
+        "highlight": "私有看板 · 离线留样回放",
+        "title": "Stage 2 · 私有个人工作台与受控自我改进（V2）",
+        "pct": 100,
+        "status": "done",
+        "badge": "工程已交付",
+        "done": [
+          "私有「今天」与「我的看板」（与团队搜索/MCP 严格隔离，Cache-Control: private, no-store）",
+          "独立留样对照回放、退回修改、L2 确认启用与历史版本回滚",
+          "Tallier 硬件 BOM / 备料与成本试算"
+        ],
+        "remaining": []
+      },
+      {
+        "id": "s3",
+        "code": "S3",
+        "short": "随手记与OPC回合",
+        "short_en": "Inbox & Rounds",
+        "highlight": "随手记 · L2 Forget · 回合规划",
+        "title": "Stage 3 · 本地随手记与 OPC 经营回合（V3.1–V3.2）",
+        "pct": 100,
+        "status": "done",
+        "badge": "工程已交付",
+        "done": [
+          "私有随手记、分类复盘学习与 L2 Forget 遗忘清除",
+          "本机 oMLX 动态 /v1/models 探测、多模型切换与 settings.json 内存擦除读取",
+          "OPC 经营回合规划、结转、复盘与 Cmd/Ctrl+Shift+N 全局快捷直达"
+        ],
+        "remaining": []
+      },
+      {
+        "id": "s4",
+        "code": "S4",
+        "short": "治理与防回滚锚点",
+        "short_en": "Governance & Log",
+        "highlight": "G0–G5 链 · --authority-dir",
+        "title": "Stage 4 · 治理内核、G0–G5 目标链与独立防回滚锚点（V4）",
+        "pct": 100,
+        "status": "done",
+        "badge": "工程已交付",
+        "done": [
+          "物理隔离 --authority-dir（Ed25519 签名头 + SHA-256 哈希链），实测拦截快照回滚",
+          "G0 价值 → G5 行动 6 级目标链声明、单调收敛校验与撤回级联阻断（不自动签发执行权）",
+          "独立期望清单冻结、显式 RFC 3339 时间观察、可比回合与来源撤回影响预览"
+        ],
+        "remaining": []
+      },
+      {
+        "id": "s5",
+        "code": "S5",
+        "short": "个人助理与设置台",
+        "short_en": "Assistant & Settings",
+        "highlight": "#settings · 多厂商 · oMLX 运行时",
+        "title": "Stage 5 · 本地 oMLX 个人助理、独立设置中心与宪章口径对齐",
+        "pct": 100,
+        "status": "current",
+        "badge": "工程就绪",
+        "done": [
+          "独立 #settings 前端设置中心（web/settings.js）与首次启动引导向导（First-Launch Onboarding Wizard）",
+          "本地 oMLX 默认跟随服务推理参数（支持按需覆写）+ 多厂商 OpenAI 兼容 API Key 与公司默认配置（Company Defaults）",
+          "精简 #today 顶栏与桌面启动器 ⚙ 设置入口，自动挂载物理隔离 authority-anchor",
+          "通用本地 oMLX 助理执行台（7 类任务 + 5 类 L1/L2 审批动作 + 离线回退）、30s 主动提醒/晨晚报与 OPC CRM",
+          "全面对齐 V4.0 宪章诚实口径：本地免费推理 ≠ 零总成本（未计量项为 unknown）；内部 SHA-256 自记账本 ≠ 外部实收（C04/C12）"
+        ],
+        "remaining": [
+          "工程能力已齐备；所有真实人工与商业签收严格转入 Track B 217 节点账本独立核算（当前 0 / 217，阻塞于 G40-H1 / G40-H2）"
+        ]
+      }
+    ]
+  },
+  "track_b": {
+    "title": "Track B · V4.0 治理与 217 节点真实人工与商业签收账本（Human & Commercial Sign-Off）",
+    "pill_label": "TRACK B · 真实签收账本",
+    "pill_headline": "0 / 217 已签收",
+    "pill_meta": "阻塞于 G40-H1 / G40-H2",
+    "signed_off_nodes": 0,
+    "total_nodes": 217,
+    "baseline_summary": "原 V3.2 204 节点（Workdeck 158 + Trestle 32 + 商业验证 14 [C01..C14]） + V4.0 13 治理增量（G40-01..G40-X3）",
+    "axiom": "宪章铁律（三问治理）：工程落地与自动化测试通过 ≠ 真实人工签收 ≠ 外部实收商业验证；本地免费推理 ≠ 零总成本（未计量成本为 unknown）。",
+    "composition": [
+      {
+        "id": "v32_workdeck",
+        "label": "Workdeck V3.2 基线",
+        "code": "W001..W158",
+        "total": 158,
+        "signed_off": 0,
+        "engineering_note": "工程基线已入 v1.0.0，待真实周期签收"
+      },
+      {
+        "id": "v32_trestle",
+        "label": "Trestle 底层协议",
+        "code": "T01..T32",
+        "total": 32,
+        "signed_off": 0,
+        "engineering_note": "T01..T31 已交付；T32 真实计量锁定于 G40-X1"
+      },
+      {
+        "id": "v32_commercial",
+        "label": "商业验证门控",
+        "code": "C01..C14",
+        "total": 14,
+        "signed_off": 0,
+        "engineering_note": "需真实自营交付、客户反馈与外部实收凭证（含 C04 / C12）"
+      },
+      {
+        "id": "v40_delta",
+        "label": "V4.0 治理增量",
+        "code": "G40-01..G40-X3",
+        "total": 13,
+        "signed_off": 0,
+        "engineering_note": "7 工程增量已落地 + 2 阻塞人工试点 + 4 锁定后置扩展"
+      }
+    ],
+    "engineering_gates_done": [
+      {
+        "code": "G40-01..G40-07",
+        "title": "V4.0 三问治理与口径对齐",
+        "summary": "G0–G5 目标链、冻结期望与未知成本诚实口径"
+      },
+      {
+        "code": "--authority-dir",
+        "title": "独立防回滚权威锚点",
+        "summary": "Ed25519 + SHA-256 物理隔离日志与快照拦截"
+      },
+      {
+        "code": "#settings",
+        "title": "独立设置与多厂商配置",
+        "summary": "首次启动引导 / 多厂商 API Key / 公司默认配置"
+      },
+      {
+        "code": "oMLX Runtime",
+        "title": "本地助理运行时就绪",
+        "summary": "默认跟随 oMLX 参数 / 精简 #today / 7 任务 5 动作"
+      }
+    ],
+    "blocking_real_gates": [
+      {
+        "code": "G40-H1 / W164 / C01",
+        "title": "签收试点范围与基线期望",
+        "badge": "待本人签收",
+        "done": false,
+        "svg_lines": [
+          "由产品负责人书面确认试点边界与冻结基线，",
+          "不以演示或合成数据替代真实自营基线承诺。"
+        ],
+        "summary": "由产品负责人书面确认个人/OPC 真实试点范围、冻结期望基线与成本/账本诚实口径，不以合成演示数据替代。"
+      },
+      {
+        "code": "G40-H2 / W165 / C03",
+        "title": "跨 ≥10 工作日 · 2 份真实自营交付",
+        "badge": "待本人签收",
+        "done": false,
+        "svg_lines": [
+          "在真实自营业务中完成 2 份不同交付与复盘，",
+          "校验遗漏核查、时间自报与防回滚实际可用性。"
+        ],
+        "summary": "跨至少 10 个工作日完成 2 份不同真实自营交付与复盘签收，实测验证遗漏检出、自报分钟与防回滚可用性。"
+      }
+    ],
+    "locked_extensions": [
+      {
+        "code": "G40-R1 / W166",
+        "title": "受约束 RSI 启用",
+        "summary": "禁改目标主体、权限范围、预算与验收标准",
+        "locked_by": "G40-H1 + G40-H2"
+      },
+      {
+        "code": "G40-X1 / T32 / W167 / C06",
+        "title": "真实资源与成本计量",
+        "summary": "真实能耗/硬件/货币计量（替代 unknown）",
+        "locked_by": "G40-H1 + G40-H2"
+      },
+      {
+        "code": "G40-X2 / W169 / C10",
+        "title": "多人真实交接与复核",
+        "summary": "多人真实交接与跨自然人独立复核签收",
+        "locked_by": "G40-H1 + G40-H2"
+      },
+      {
+        "code": "G40-X3 / W170 / C12",
+        "title": "权威外部实收对账",
+        "summary": "权威外部实收对账（区分内部自记账本）",
+        "locked_by": "G40-H1 + G40-H2"
+      }
+    ]
+  }
 }

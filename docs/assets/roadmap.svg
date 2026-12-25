@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 612" width="1160" height="612" role="img" aria-label="Workdeck × Trestle Roadmap (90%)">
-  <title>Workdeck × Trestle Visual Roadmap — 90%</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 832" width="1200" height="832" role="img" aria-label="Workdeck × Trestle Dual-Layer Roadmap (Track A S1-S5 Ready; Track B 0/217 Real Sign-Offs)">
+  <title>Workdeck × Trestle V4.0 Dual-Layer Roadmap — Track A 5 / 5 Engineering Ready · Track B 0/217 Real Sign-Offs</title>
   <style>
     :root {
       --bg: #ffffff;
@@ -10,10 +10,13 @@
       --track: #eaeef2;
       --primary: #0969da;
       --primary-bg: #ddf4ff;
+      --on-primary: #ffffff;
       --ok: #1a7f37;
       --ok-bg: #dafbe1;
       --warn: #9a6700;
       --warn-bg: #fff8c5;
+      --lock: #57606a;
+      --lock-bg: #eff2f5;
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -25,135 +28,198 @@
         --track: #21262d;
         --primary: #58a6ff;
         --primary-bg: #13233a;
+        --on-primary: #0d1117;
         --ok: #3fb950;
         --ok-bg: #122d1d;
         --warn: #d29922;
         --warn-bg: #2f2511;
+        --lock: #8b949e;
+        --lock-bg: #1c2128;
       }
     }
     text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Helvetica, Arial, sans-serif; }
     .mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; }
   </style>
-  <rect x="0.5" y="0.5" width="1159" height="611" rx="16" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="1199" height="831" rx="16" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
 
   <!-- Header -->
-  <text x="32" y="42" font-size="22" font-weight="700" fill="var(--fg)">Workdeck × Trestle · Roadmap</text>
-  <text x="32" y="66" font-size="13" fill="var(--muted)">真正的 1.0.0 里程碑 = 本人每天可用本地 oMLX 作为个人助理 + OPC 经营工作台稳定运行</text>
+  <text x="32" y="40" font-size="21" font-weight="700" fill="var(--fg)">Workdeck × Trestle · Dual-Layer Roadmap (V4.0)</text>
+  <text x="32" y="63" font-size="12.5" fill="var(--muted)">双轨诚实口径：Track A 工程能力交付与 Track B 217 节点真实人工/商业签收严格分离</text>
+  <text x="32" y="83" font-size="11" class="mono" fill="var(--muted)">Updated 2026-12-25 · Release v1.0.0 · Charter: docs/GOVERNANCE-CHARTER-V4.md</text>
 
-  <!-- Top-Right Overall Pill -->
-  <rect x="812" y="20" width="316" height="52" rx="10" fill="var(--primary-bg)" stroke="var(--primary)" stroke-opacity="0.45"/>
-  <text x="830" y="42" font-size="12" font-weight="600" fill="var(--primary)">当前位置 · S5</text>
-  <text x="830" y="61" font-size="12" fill="var(--fg)">自用达标 <tspan class="mono" font-weight="700">90%</tspan> · 门槛 <tspan class="mono" font-weight="700">5/6</tspan> · 包 <tspan class="mono">v1.0.0</tspan></text>
+  <!-- Top-Right Dual-Track Scoreboard -->
+  <rect x="716" y="18" width="220" height="70" rx="10" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.5"/>
+  <text x="732" y="38" font-size="11" font-weight="700" fill="var(--ok)">TRACK A · 工程交付</text>
+  <text x="732" y="59" font-size="15" font-weight="700" fill="var(--fg)">S1–S5 已落地</text>
+  <text x="732" y="77" font-size="11" fill="var(--muted)">5/5 阶段 · G40-01..07 就绪</text>
 
-  <line x1="32" y1="88" x2="1128" y2="88" stroke="var(--border)" stroke-width="1"/>
+  <rect x="948" y="18" width="220" height="70" rx="10" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity="0.75" stroke-width="1.5"/>
+  <text x="964" y="38" font-size="11" font-weight="700" fill="var(--warn)">TRACK B · 真实签收账本</text>
+  <text x="964" y="59" font-size="15" font-weight="700" class="mono" fill="var(--fg)">0 / 217 已签收</text>
+  <text x="964" y="77" font-size="11" fill="var(--muted)">阻塞于 G40-H1 / G40-H2</text>
 
-  <!-- 5-Stage Pipeline -->
-  <text x="32" y="114" font-size="13" font-weight="700" fill="var(--fg)">路线图五阶段进度（Stage 1 → Stage 5）</text>
-  <text x="1128" y="114" text-anchor="end" font-size="12" class="mono" fill="var(--muted)">4.65 / 5 阶段 · 更新于 2026-12-25</text>
-  <path d="M 242 185 L 252 185" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
-  <rect x="32" y="128" width="208" height="114" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <text x="46" y="154" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S1</text>
-  <rect x="154" y="139" width="72" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
-  <text x="190" y="154" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">已完成</text>
-  <text x="46" y="182" font-size="14" font-weight="700" fill="var(--fg)">底座与团队办公</text>
-  <text x="46" y="201" font-size="11" fill="var(--muted)">Core &amp; Team Suite</text>
-  <rect x="46" y="216" width="180" height="8" rx="4" fill="var(--track)"/>
-  <rect x="46" y="216" width="180" height="8" rx="4" fill="var(--ok)"/>
-  <text x="226" y="201" text-anchor="end" font-size="12" font-weight="700" class="mono" fill="var(--ok)">100%</text>
-  <path d="M 464 185 L 474 185" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
-  <rect x="254" y="128" width="208" height="114" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <text x="268" y="154" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S2</text>
-  <rect x="376" y="139" width="72" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
-  <text x="412" y="154" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">已完成</text>
-  <text x="268" y="182" font-size="14" font-weight="700" fill="var(--fg)">个人台与受控RSI</text>
-  <text x="268" y="201" font-size="11" fill="var(--muted)">Personal &amp; RSI</text>
-  <rect x="268" y="216" width="180" height="8" rx="4" fill="var(--track)"/>
-  <rect x="268" y="216" width="180" height="8" rx="4" fill="var(--ok)"/>
-  <text x="448" y="201" text-anchor="end" font-size="12" font-weight="700" class="mono" fill="var(--ok)">100%</text>
-  <path d="M 686 185 L 696 185" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
-  <rect x="476" y="128" width="208" height="114" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <text x="490" y="154" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S3</text>
-  <rect x="598" y="139" width="72" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
-  <text x="634" y="154" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">已完成</text>
-  <text x="490" y="182" font-size="14" font-weight="700" fill="var(--fg)">随手记与OPC回合</text>
-  <text x="490" y="201" font-size="11" fill="var(--muted)">Inbox &amp; Rounds</text>
-  <rect x="490" y="216" width="180" height="8" rx="4" fill="var(--track)"/>
-  <rect x="490" y="216" width="180" height="8" rx="4" fill="var(--ok)"/>
-  <text x="670" y="201" text-anchor="end" font-size="12" font-weight="700" class="mono" fill="var(--ok)">100%</text>
-  <path d="M 908 185 L 918 185" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
-  <rect x="698" y="128" width="208" height="114" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <text x="712" y="154" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S4</text>
-  <rect x="820" y="139" width="72" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
-  <text x="856" y="154" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">已完成</text>
-  <text x="712" y="182" font-size="14" font-weight="700" fill="var(--fg)">治理与防回滚锚点</text>
-  <text x="712" y="201" font-size="11" fill="var(--muted)">Governance &amp; Log</text>
-  <rect x="712" y="216" width="180" height="8" rx="4" fill="var(--track)"/>
-  <rect x="712" y="216" width="180" height="8" rx="4" fill="var(--ok)"/>
-  <text x="892" y="201" text-anchor="end" font-size="12" font-weight="700" class="mono" fill="var(--ok)">100%</text>
-  <rect x="920" y="128" width="208" height="114" rx="12" fill="var(--primary-bg)" stroke="var(--primary)" stroke-width="2"/>
-  <text x="934" y="154" font-size="14" font-weight="700" class="mono" fill="var(--primary)">S5</text>
-  <rect x="1042" y="139" width="72" height="22" rx="11" fill="var(--primary-bg)" stroke="var(--primary)" stroke-opacity="0.35"/>
-  <text x="1078" y="154" text-anchor="middle" font-size="11" font-weight="600" fill="var(--primary)">可自用验收</text>
-  <text x="934" y="182" font-size="14" font-weight="700" fill="var(--fg)">每天自用 (oMLX)</text>
-  <text x="934" y="201" font-size="11" fill="var(--muted)">Daily Self-Use</text>
-  <rect x="934" y="216" width="180" height="8" rx="4" fill="var(--track)"/>
-  <rect x="934" y="216" width="144" height="8" rx="4" fill="var(--primary)"/>
-  <text x="1114" y="201" text-anchor="end" font-size="12" font-weight="700" class="mono" fill="var(--primary)">80%</text>
-  <rect x="978" y="250" width="92" height="22" rx="11" fill="var(--primary)"/>
-  <text x="1024" y="265" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">▲ YOU ARE HERE</text>
-  <text x="32" y="284" font-size="12" font-weight="600" fill="var(--fg)">Stage 5 工程已落地 → 进入本人日常自用验收（90%）</text>
-  <text x="1128" y="284" text-anchor="end" font-size="12" font-weight="700" class="mono" fill="var(--primary)">90%</text>
-  <rect x="32" y="294" width="1096" height="10" rx="5" fill="var(--track)"/>
-  <rect x="32" y="294" width="986" height="10" rx="5" fill="var(--ok)"/>
-  <rect x="908" y="294" width="110" height="10" rx="5" fill="var(--primary)"/>
+  <line x1="32" y1="104" x2="1168" y2="104" stroke="var(--border)" stroke-width="1"/>
 
-  <line x1="32" y1="324" x2="1128" y2="324" stroke="var(--border)" stroke-width="1"/>
+  <!-- Track A: Engineering Delivery -->
+  <text x="32" y="132" font-size="13.5" font-weight="700" fill="var(--fg)">Track A · 工程能力交付（Stage 1 → Stage 5 · 代码、契约与 CI 已落地）</text>
+  <text x="1168" y="132" text-anchor="end" font-size="11.5" class="mono" fill="var(--muted)">Baseline v1.0.0 · 5 / 5 阶段代码就绪</text>
+  <path d="M 250 213 L 260 213" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
+  <rect x="32" y="148" width="216" height="130" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
+  <text x="46" y="173" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S1</text>
+  <rect x="156" y="158" width="78" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
+  <text x="195" y="173" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ok)">工程已交付</text>
+  <text x="46" y="200" font-size="13.5" font-weight="700" fill="var(--fg)">底座与团队办公</text>
+  <text x="46" y="218" font-size="11" fill="var(--muted)">Core &amp; Team Suite</text>
+  <text x="234" y="218" text-anchor="end" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">100%</text>
+  <text x="46" y="238" font-size="10.5" fill="var(--muted)">Trestle 27 crates · 11 团队模块</text>
+  <rect x="46" y="252" width="188" height="8" rx="4" fill="var(--track)"/>
+  <rect x="46" y="252" width="188" height="8" rx="4" fill="var(--ok)"/>
+  <path d="M 480 213 L 490 213" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
+  <rect x="262" y="148" width="216" height="130" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
+  <text x="276" y="173" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S2</text>
+  <rect x="386" y="158" width="78" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
+  <text x="425" y="173" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ok)">工程已交付</text>
+  <text x="276" y="200" font-size="13.5" font-weight="700" fill="var(--fg)">个人台与受控RSI</text>
+  <text x="276" y="218" font-size="11" fill="var(--muted)">Personal &amp; RSI</text>
+  <text x="464" y="218" text-anchor="end" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">100%</text>
+  <text x="276" y="238" font-size="10.5" fill="var(--muted)">私有看板 · 离线留样回放</text>
+  <rect x="276" y="252" width="188" height="8" rx="4" fill="var(--track)"/>
+  <rect x="276" y="252" width="188" height="8" rx="4" fill="var(--ok)"/>
+  <path d="M 710 213 L 720 213" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
+  <rect x="492" y="148" width="216" height="130" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
+  <text x="506" y="173" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S3</text>
+  <rect x="616" y="158" width="78" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
+  <text x="655" y="173" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ok)">工程已交付</text>
+  <text x="506" y="200" font-size="13.5" font-weight="700" fill="var(--fg)">随手记与OPC回合</text>
+  <text x="506" y="218" font-size="11" fill="var(--muted)">Inbox &amp; Rounds</text>
+  <text x="694" y="218" text-anchor="end" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">100%</text>
+  <text x="506" y="238" font-size="10.5" fill="var(--muted)">随手记 · L2 Forget · 回合规划</text>
+  <rect x="506" y="252" width="188" height="8" rx="4" fill="var(--track)"/>
+  <rect x="506" y="252" width="188" height="8" rx="4" fill="var(--ok)"/>
+  <path d="M 940 213 L 950 213" stroke="var(--border)" stroke-width="2" stroke-linecap="round"/>
+  <rect x="722" y="148" width="216" height="130" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
+  <text x="736" y="173" font-size="14" font-weight="700" class="mono" fill="var(--ok)">S4</text>
+  <rect x="846" y="158" width="78" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
+  <text x="885" y="173" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ok)">工程已交付</text>
+  <text x="736" y="200" font-size="13.5" font-weight="700" fill="var(--fg)">治理与防回滚锚点</text>
+  <text x="736" y="218" font-size="11" fill="var(--muted)">Governance &amp; Log</text>
+  <text x="924" y="218" text-anchor="end" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">100%</text>
+  <text x="736" y="238" font-size="10.5" fill="var(--muted)">G0–G5 链 · --authority-dir</text>
+  <rect x="736" y="252" width="188" height="8" rx="4" fill="var(--track)"/>
+  <rect x="736" y="252" width="188" height="8" rx="4" fill="var(--ok)"/>
+  <rect x="952" y="148" width="216" height="130" rx="12" fill="var(--primary-bg)" stroke="var(--primary)" stroke-width="2"/>
+  <text x="966" y="173" font-size="14" font-weight="700" class="mono" fill="var(--primary)">S5</text>
+  <rect x="1076" y="158" width="78" height="22" rx="11" fill="var(--primary-bg)" stroke="var(--primary)" stroke-opacity="0.35"/>
+  <text x="1115" y="173" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--primary)">工程就绪</text>
+  <text x="966" y="200" font-size="13.5" font-weight="700" fill="var(--fg)">个人助理与设置台</text>
+  <text x="966" y="218" font-size="11" fill="var(--muted)">Assistant &amp; Settings</text>
+  <text x="1154" y="218" text-anchor="end" font-size="11.5" font-weight="700" class="mono" fill="var(--primary)">100%</text>
+  <text x="966" y="238" font-size="10.5" fill="var(--muted)">#settings · 多厂商 · oMLX 运行时</text>
+  <rect x="966" y="252" width="188" height="8" rx="4" fill="var(--track)"/>
+  <rect x="966" y="252" width="188" height="8" rx="4" fill="var(--primary)"/>
+  <rect x="962" y="286" width="196" height="22" rx="11" fill="var(--primary)"/>
+  <text x="1060" y="301" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--on-primary)">▲ 工程齐备 · 转入 Track B 试点</text>
+  <text x="32" y="301" font-size="11.5" fill="var(--muted)">Stage 1–5 工程能力与 G40-01..G40-07 已入 CI；本轨仅反映工程代码交付，绝不折算为真实人工或商业签收。</text>
 
-  <!-- 6 Self-Use Gates Grid (2x3) -->
-  <text x="32" y="350" font-size="13" font-weight="700" fill="var(--fg)">「本人每天自用」6 大硬门槛对照（5 / 6 已完成）</text>
-  <rect x="32" y="364" width="538" height="64" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <circle cx="54" cy="388" r="10" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
-  <text x="54" y="392" text-anchor="middle" font-size="11" font-weight="700" class="mono" fill="var(--ok)">01</text>
-  <text x="72" y="392" font-size="13" font-weight="700" fill="var(--fg)">通用本地 oMLX Agent 执行与 L1/L2 真落地</text>
-  <rect x="484" y="376" width="74" height="22" rx="11" fill="var(--ok-bg)"/>
-  <text x="521" y="391" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">✓ 已落地</text>
-  <text x="72" y="413" font-size="12" fill="var(--muted)">7 类任务 + 5 类可审批真执行动作 + 离线回退</text>
-  <rect x="590" y="364" width="538" height="64" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <circle cx="612" cy="388" r="10" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
-  <text x="612" y="392" text-anchor="middle" font-size="11" font-weight="700" class="mono" fill="var(--ok)">02</text>
-  <text x="630" y="392" font-size="13" font-weight="700" fill="var(--fg)">主动式个人助理节律（提醒 / 晨报 / 晚报）</text>
-  <rect x="1042" y="376" width="74" height="22" rx="11" fill="var(--ok-bg)"/>
-  <text x="1079" y="391" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">✓ 已落地</text>
-  <text x="630" y="413" font-size="12" fill="var(--muted)">30s 后台调度 + WS 推送 + 原生系统通知</text>
-  <rect x="32" y="440" width="538" height="64" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <circle cx="54" cy="464" r="10" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
-  <text x="54" y="468" text-anchor="middle" font-size="11" font-weight="700" class="mono" fill="var(--ok)">03</text>
-  <text x="72" y="468" font-size="13" font-weight="700" fill="var(--fg)">OPC 客户管道与哈希链收支账本闭环</text>
-  <rect x="484" y="452" width="74" height="22" rx="11" fill="var(--ok-bg)"/>
-  <text x="521" y="467" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">✓ 已落地</text>
-  <text x="72" y="489" font-size="12" fill="var(--muted)">6 阶段 CRM + SHA-256 现金流 + 应收/净利汇总</text>
-  <rect x="590" y="440" width="538" height="64" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <circle cx="612" cy="464" r="10" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
-  <text x="612" y="468" text-anchor="middle" font-size="11" font-weight="700" class="mono" fill="var(--ok)">04</text>
-  <text x="630" y="468" font-size="13" font-weight="700" fill="var(--fg)">跨模块一键交办与快捷收集入口</text>
-  <rect x="1042" y="452" width="74" height="22" rx="11" fill="var(--ok-bg)"/>
-  <text x="1079" y="467" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">✓ 已落地</text>
-  <text x="630" y="489" font-size="12" fill="var(--muted)">邮件/文档一键交办 oMLX + Cmd/Ctrl+Shift+N</text>
-  <rect x="32" y="516" width="538" height="64" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
-  <circle cx="54" cy="540" r="10" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
-  <text x="54" y="544" text-anchor="middle" font-size="11" font-weight="700" class="mono" fill="var(--ok)">05</text>
-  <text x="72" y="544" font-size="13" font-weight="700" fill="var(--fg)">桌面端与脚本零配置防回滚自用</text>
-  <rect x="484" y="528" width="74" height="22" rx="11" fill="var(--ok-bg)"/>
-  <text x="521" y="543" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">✓ 已落地</text>
-  <text x="72" y="565" font-size="12" fill="var(--muted)">自动挂载 sibling authority-anchor + 实时 oMLX 探测</text>
-  <rect x="590" y="516" width="538" height="64" rx="10" fill="var(--card)" stroke="var(--warn)" stroke-width="1"/>
-  <circle cx="612" cy="540" r="10" fill="var(--warn-bg)" stroke="var(--warn)" stroke-width="1.2"/>
-  <text x="612" y="544" text-anchor="middle" font-size="11" font-weight="700" class="mono" fill="var(--warn)">06</text>
-  <text x="630" y="544" font-size="13" font-weight="700" fill="var(--fg)">本人 2–4 周真实日常自用验收</text>
-  <rect x="1026" y="528" width="90" height="22" rx="11" fill="var(--warn-bg)"/>
-  <text x="1071" y="543" text-anchor="middle" font-size="11" font-weight="600" fill="var(--warn)">● 待自用验收</text>
-  <text x="630" y="565" font-size="12" fill="var(--muted)">进入真实自用磨合期，按实际体感打磨后发新包</text>
+  <line x1="32" y1="324" x2="1168" y2="324" stroke="var(--border)" stroke-width="1"/>
 
-  <text x="32" y="598" font-size="11" fill="var(--muted)">Source: docs/roadmap.json · Rendered by scripts/render_roadmap.py (verified in CI)</text>
-  <text x="1128" y="598" text-anchor="end" font-size="11" class="mono" fill="var(--muted)">MIT OR Apache-2.0 · wkoa/workdeck</text>
+  <!-- Track B: V4.0 Governance & 217-Node Sign-Off Ledger -->
+  <text x="32" y="354" font-size="13.5" font-weight="700" fill="var(--fg)">Track B · V4.0 治理与 217 节点真实人工与商业签收账本（Human &amp; Commercial Sign-Off）</text>
+  <text x="1168" y="354" text-anchor="end" font-size="12" font-weight="700" class="mono" fill="var(--warn)">0 / 217 真实签收 · V3.2 (204) + V4.0 Delta (13)</text>
+
+  <!-- 217-Node Accounting Composition Bar -->
+  <rect x="32" y="368" width="1136" height="92" rx="12" fill="var(--card)" stroke="var(--warn)" stroke-opacity="0.55" stroke-width="1.2"/>
+  <text x="48" y="392" font-size="12" fill="var(--fg)"><tspan font-weight="700">217 节点账本构成：</tspan>原 V3.2 204 节点（Workdeck 158 + Trestle 32 + 商业验证 14 [C01..C14]） + V4.0 13 治理增量（G40-01..G40-X3）</text>
+  <text x="1152" y="392" text-anchor="end" font-size="12.5" font-weight="700" class="mono" fill="var(--warn)">真实签收 0 / 217 (0.0%)</text>
+  <rect x="48" y="406" width="804" height="20" rx="4" fill="var(--track)" stroke="var(--border)" stroke-width="1"/>
+  <text x="450" y="420" text-anchor="middle" font-size="10.5" class="mono" fill="var(--muted)">Workdeck V3.2 (W001..W158) · 0/158 已签收</text>
+  <rect x="852" y="406" width="163" height="20" rx="4" fill="var(--track)" stroke="var(--border)" stroke-width="1"/>
+  <text x="933" y="420" text-anchor="middle" font-size="10.5" class="mono" fill="var(--muted)">Trestle 0/32</text>
+  <rect x="1015" y="406" width="71" height="20" rx="4" fill="var(--track)" stroke="var(--border)" stroke-width="1"/>
+  <text x="1050" y="420" text-anchor="middle" font-size="10.5" class="mono" fill="var(--muted)">C14: 0</text>
+  <rect x="1086" y="406" width="66" height="20" rx="4" fill="var(--track)" stroke="var(--border)" stroke-width="1"/>
+  <text x="1119" y="420" text-anchor="middle" font-size="10.5" class="mono" fill="var(--muted)">G40: 0</text>
+  <text x="48" y="446" font-size="11.5" fill="var(--muted)">宪章铁律（三问治理）：工程落地与自动化测试通过 ≠ 真实人工签收 ≠ 外部实收商业验证；本地免费推理 ≠ 零总成本（未计量成本为 unknown）。</text>
+
+  <!-- Track B Three-Column Gate Matrix -->
+  <rect x="32" y="476" width="368" height="312" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1"/>
+  <text x="46" y="502" font-size="13" font-weight="700" fill="var(--ok)">工程门控已就绪</text>
+  <rect x="286" y="487" width="100" height="22" rx="11" fill="var(--ok-bg)" stroke="var(--ok)" stroke-opacity="0.35"/>
+  <text x="336" y="502" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ok)">不折算人工签收</text>
+  <rect x="44" y="520" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <circle cx="60" cy="540" r="7" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
+  <path d="M 56.5 540 L 59.2 542.8 L 63.8 537.4" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="74" y="544" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">G40-01..G40-07</text>
+  <text x="378" y="544" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">V4.0 三问治理与口径对齐</text>
+  <text x="54" y="565" font-size="11" fill="var(--muted)">G0–G5 目标链、冻结期望与未知成本诚实口径</text>
+  <rect x="44" y="586" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <circle cx="60" cy="606" r="7" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
+  <path d="M 56.5 606 L 59.2 608.8 L 63.8 603.4" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="74" y="610" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">--authority-dir</text>
+  <text x="378" y="610" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">独立防回滚权威锚点</text>
+  <text x="54" y="631" font-size="11" fill="var(--muted)">Ed25519 + SHA-256 物理隔离日志与快照拦截</text>
+  <rect x="44" y="652" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <circle cx="60" cy="672" r="7" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
+  <path d="M 56.5 672 L 59.2 674.8 L 63.8 669.4" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="74" y="676" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">#settings</text>
+  <text x="378" y="676" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">独立设置与多厂商配置</text>
+  <text x="54" y="697" font-size="11" fill="var(--muted)">首次启动引导 / 多厂商 API Key / 公司默认配置</text>
+  <rect x="44" y="718" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <circle cx="60" cy="738" r="7" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
+  <path d="M 56.5 738 L 59.2 740.8 L 63.8 735.4" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="74" y="742" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">oMLX Runtime</text>
+  <text x="378" y="742" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">本地助理运行时就绪</text>
+  <text x="54" y="763" font-size="11" fill="var(--muted)">默认跟随 oMLX 参数 / 精简 #today / 7 任务 5 动作</text>
+  <rect x="416" y="476" width="368" height="312" rx="12" fill="var(--warn-bg)" stroke="var(--warn)" stroke-width="2"/>
+  <text x="430" y="502" font-size="13" font-weight="700" fill="var(--warn)">当前阻塞真实门控</text>
+  <rect x="682" y="487" width="88" height="22" rx="11" fill="var(--bg)" stroke="var(--warn)" stroke-opacity="0.7"/>
+  <text x="726" y="502" text-anchor="middle" font-size="10.5" font-weight="700" class="mono" fill="var(--warn)">待签收 0/2</text>
+  <rect x="428" y="520" width="344" height="110" rx="10" fill="var(--bg)" stroke="var(--warn)" stroke-opacity="0.75" stroke-width="1.2"/>
+  <circle cx="442" cy="541" r="4.5" fill="var(--warn)"/>
+  <text x="453" y="545" font-size="11.5" font-weight="700" class="mono" fill="var(--warn)">G40-H1 / W164 / C01</text>
+  <rect x="686" y="531" width="76" height="20" rx="10" fill="var(--warn-bg)"/>
+  <text x="724" y="544.5" text-anchor="middle" font-size="10" font-weight="700" fill="var(--warn)">待本人签收</text>
+  <text x="438" y="570" font-size="12.5" font-weight="700" fill="var(--fg)">签收试点范围与基线期望</text>
+  <text x="438" y="592" font-size="11" fill="var(--muted)">由产品负责人书面确认试点边界与冻结基线，</text>
+  <text x="438" y="611" font-size="11" fill="var(--muted)">不以演示或合成数据替代真实自营基线承诺。</text>
+  <rect x="428" y="642" width="344" height="110" rx="10" fill="var(--bg)" stroke="var(--warn)" stroke-opacity="0.75" stroke-width="1.2"/>
+  <circle cx="442" cy="663" r="4.5" fill="var(--warn)"/>
+  <text x="453" y="667" font-size="11.5" font-weight="700" class="mono" fill="var(--warn)">G40-H2 / W165 / C03</text>
+  <rect x="686" y="653" width="76" height="20" rx="10" fill="var(--warn-bg)"/>
+  <text x="724" y="666.5" text-anchor="middle" font-size="10" font-weight="700" fill="var(--warn)">待本人签收</text>
+  <text x="438" y="692" font-size="12.5" font-weight="700" fill="var(--fg)">跨 ≥10 工作日 · 2 份真实自营交付</text>
+  <text x="438" y="714" font-size="11" fill="var(--muted)">在真实自营业务中完成 2 份不同交付与复盘，</text>
+  <text x="438" y="733" font-size="11" fill="var(--muted)">校验遗漏核查、时间自报与防回滚实际可用性。</text>
+  <text x="600" y="775" text-anchor="middle" font-size="11" font-weight="700" fill="var(--warn)">▲ 仅当 H1 与 H2 全部真实签收后，才解锁右侧扩展</text>
+  <rect x="800" y="476" width="368" height="312" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="1.2" stroke-dasharray="5 3"/>
+  <text x="814" y="502" font-size="13" font-weight="700" fill="var(--lock)">锁定后置扩展</text>
+  <rect x="1054" y="487" width="100" height="22" rx="11" fill="var(--lock-bg)" stroke="var(--border)"/>
+  <text x="1104" y="502" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--lock)">H1/H2 前锁定</text>
+  <rect x="812" y="520" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <path d="M 825 539 V 537 A 3 3 0 0 1 831 537 V 539" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <rect x="823" y="539" width="10" height="7" rx="1.5" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <text x="839" y="544" font-size="11" font-weight="700" class="mono" fill="var(--lock)">G40-R1 / W166</text>
+  <text x="1146" y="544" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">受约束 RSI 启用</text>
+  <text x="822" y="565" font-size="11" fill="var(--muted)">禁改目标主体、权限范围、预算与验收标准</text>
+  <rect x="812" y="586" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <path d="M 825 605 V 603 A 3 3 0 0 1 831 603 V 605" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <rect x="823" y="605" width="10" height="7" rx="1.5" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <text x="839" y="610" font-size="11" font-weight="700" class="mono" fill="var(--lock)">G40-X1 / T32 / W167 / C06</text>
+  <text x="1146" y="610" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">真实资源与成本计量</text>
+  <text x="822" y="631" font-size="11" fill="var(--muted)">真实能耗/硬件/货币计量（替代 unknown）</text>
+  <rect x="812" y="652" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <path d="M 825 671 V 669 A 3 3 0 0 1 831 669 V 671" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <rect x="823" y="671" width="10" height="7" rx="1.5" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <text x="839" y="676" font-size="11" font-weight="700" class="mono" fill="var(--lock)">G40-X2 / W169 / C10</text>
+  <text x="1146" y="676" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">多人真实交接与复核</text>
+  <text x="822" y="697" font-size="11" fill="var(--muted)">多人真实交接与跨自然人独立复核签收</text>
+  <rect x="812" y="718" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
+  <path d="M 825 737 V 735 A 3 3 0 0 1 831 735 V 737" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <rect x="823" y="737" width="10" height="7" rx="1.5" fill="none" stroke="var(--lock)" stroke-width="1.3"/>
+  <text x="839" y="742" font-size="11" font-weight="700" class="mono" fill="var(--lock)">G40-X3 / W170 / C12</text>
+  <text x="1146" y="742" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">权威外部实收对账</text>
+  <text x="822" y="763" font-size="11" fill="var(--muted)">权威外部实收对账（区分内部自记账本）</text>
+
+  <text x="32" y="816" font-size="11" fill="var(--muted)">Source: docs/roadmap.json · Charter: docs/GOVERNANCE-CHARTER-V4.md · Rendered by scripts/render_roadmap.py (CI verified)</text>
+  <text x="1168" y="816" text-anchor="end" font-size="11" class="mono" fill="var(--muted)">MIT OR Apache-2.0 · wkoa/workdeck</text>
 </svg>

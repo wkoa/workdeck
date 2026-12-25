@@ -3789,13 +3789,301 @@ dialog::backdrop {
   }
 }
 
+/* =========================================================================
+   DEDICATED SETTINGS CENTER (#view-settings) & ONBOARDING DIALOG
+   ========================================================================= */
+#view-settings {
+  max-inline-size: 76rem;
+  margin-inline: auto;
+}
+
+.wd-settings-shell {
+  min-inline-size: 0;
+}
+
+.wd-settings-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  border-block-end: 1px solid var(--border-subtle);
+  scroll-snap-type: inline proximity;
+  scrollbar-width: thin;
+}
+
+.wd-settings-tab {
+  flex: none;
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 620;
+  padding: 0.65rem 1rem;
+  min-block-size: 44px;
+  cursor: pointer;
+  white-space: nowrap;
+  scroll-snap-align: start;
+  transition: color 120ms ease;
+}
+
+.wd-settings-tab:hover {
+  color: var(--text-primary);
+}
+
+.wd-settings-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
+.wd-settings-tab[aria-selected="true"] {
+  color: var(--accent);
+}
+
+.wd-settings-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--accent);
+}
+
+.wd-settings-panel {
+  min-inline-size: 0;
+}
+
+.wd-settings-panel-inner {
+  padding-block-start: 0.25rem;
+  min-inline-size: 0;
+}
+
+.wd-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding-block-start: 0.55rem;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.wd-field-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wd-mode-fieldset {
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.wd-mode-fieldset legend {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-block-end: 0.55rem;
+}
+
+.wd-mode-grid {
+  display: grid;
+  gap: 0.7rem;
+  min-inline-size: 0;
+}
+
+.wd-mode-grid.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.wd-mode-grid.is-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.wd-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.85rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  min-inline-size: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.wd-mode-card:hover:not(.is-disabled) {
+  border-color: var(--border-strong);
+}
+
+.wd-mode-card.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wd-mode-card.is-disabled {
+  opacity: 0.68;
+}
+
+.wd-mode-card input[type="radio"] {
+  inline-size: 1.05rem;
+  block-size: 1.05rem;
+  margin-block-start: 0.15rem;
+  flex-shrink: 0;
+}
+
+.wd-mode-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+  min-inline-size: 0;
+  cursor: pointer;
+}
+
+.wd-mode-label strong {
+  font-size: 0.88rem;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.wd-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.wd-preset-btn {
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.wd-preset-btn.is-active,
+.wd-preset-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.wd-password-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.45rem;
+}
+
+.wd-password-row input {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.wd-password-toggle {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wd-key-status-row,
+.wd-probe-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.wd-follow-box {
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.wd-custom-params {
+  padding-block-start: 0.45rem;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.wd-company-summary {
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.wd-security-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.wd-charter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.wd-charter-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.wd-charter-item h3 {
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+/* First-Launch Onboarding Dialog */
+#personal-onboarding-dialog {
+  max-inline-size: min(700px, calc(100vw - 1.5rem));
+  max-block-size: 90dvh;
+  overscroll-behavior: contain;
+}
+
+.wd-onboarding-header {
+  inline-size: 100%;
+}
+
+.wd-onboarding-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  inline-size: 100%;
+  gap: 0.5rem;
+}
+
+.wd-onboarding-section {
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+@media (max-width: 900px) {
+  .wd-mode-grid.is-three,
+  .wd-mode-grid.is-two,
+  .wd-security-grid,
+  .wd-charter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Touch ergonomics for coarse pointers (phones & tablets) */
 @media (pointer: coarse) {
   .mobile-nav-toggle,
   .mobile-nav-close,
   .nav-item,
-  .channel-btn {
-    min-block-size: 44px;
+  .channel-btn,
+  .wd-settings-tab,
+  .wd-password-toggle {
+    min-block-size: 48px;
   }
 }
 
@@ -3817,12 +4105,18 @@ dialog::backdrop {
   .infra-domain-card,
   .infra-server-card,
   .offline-banner,
+  .wd-mode-card,
+  .wd-charter-item,
+  .wd-follow-box,
+  .wd-company-summary,
+  .wd-onboarding-section,
   dialog,
   .toast-item {
     border: 1px solid CanvasText;
   }
 
-  .nav-item[aria-current="page"] {
+  .nav-item[aria-current="page"],
+  .wd-mode-card.is-selected {
     border-color: Highlight;
   }
 

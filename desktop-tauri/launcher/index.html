@@ -64,6 +64,10 @@
       </div>
       <div class="active-server-actions">
         <button type="button" id="btn-open-active-today" class="btn btn-emerald">Personal Assistant (#today)</button>
+        <button type="button" id="btn-open-active-settings" class="btn btn-settings-subtle" title="Open Settings (#settings)">
+          <span class="btn-icon" aria-hidden="true">⚙</span>
+          <span id="btn-open-active-settings-label">Settings</span>
+        </button>
         <button type="button" id="btn-open-active" class="btn btn-primary">Open Workspace</button>
         <button type="button" id="btn-stop-local" class="btn btn-danger-outline">Stop Server</button>
       </div>
@@ -88,9 +92,15 @@
             </div>
           </div>
           <div class="card-actions card-actions-stack">
-            <button type="button" id="btn-launch-personal" class="btn btn-emerald btn-full">
-              Personal &amp; OPC Daily Assistant (#today)
-            </button>
+            <div class="card-actions-primary-row">
+              <button type="button" id="btn-launch-personal" class="btn btn-emerald btn-grow">
+                Personal &amp; OPC Daily Assistant (#today)
+              </button>
+              <button type="button" id="btn-launch-settings" class="btn btn-ghost btn-settings-inline" title="Open Settings (#settings)">
+                <span class="btn-icon" aria-hidden="true">⚙</span>
+                <span id="btn-launch-settings-label">Settings</span>
+              </button>
+            </div>
             <button type="button" id="btn-launch-local" class="btn btn-primary btn-full">
               Launch Local Team Server
             </button>

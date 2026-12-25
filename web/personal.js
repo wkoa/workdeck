@@ -2,12 +2,23 @@
 // The server owns workflow state. Never cache a user's materials in browser storage.
 const id = (name) => document.getElementById(name);
 
+function appendNodes(parent, ...nodes) {
+  if (!parent) return parent;
+  for (const item of nodes) {
+    if (item === null || item === undefined || item === false) continue;
+    if (Array.isArray(item)) {
+      appendNodes(parent, ...item);
+    } else {
+      parent.append(item);
+    }
+  }
+  return parent;
+}
+
 function el(tag, className, ...content) {
   const node = document.createElement(tag);
   if (className) node.className = className;
-  for (const child of content) {
-    if (child != null) node.append(child);
-  }
+  appendNodes(node, ...content);
   return node;
 }
 const box = (name, ...children) => el('div', name, ...children);
@@ -48,7 +59,7 @@ function field(title, control, hint) {
     const help = info(hint);
     help.id = control.id + '-hint';
     control.setAttribute('aria-describedby', help.id);
-    group.append(help);
+    appendNodes(group, help);
   }
   return group;
 }
@@ -91,6 +102,7 @@ export function createPersonalDesk({
   notify,
   onNotifyPermissionChange,
   onWorkspaceSideEffect,
+  openSettings,
 }) {
   const root = id('pd-content');
   const actions = id('pd-actions');
@@ -302,7 +314,7 @@ export function createPersonalDesk({
     const value = await api('/api/personal');
     if (!isActive() || who !== actor() || seq !== loadSeq) return;
     view = value;
-    syncOmlxDraftFromView();
+    syncDefaultCurrencyFromView();
     if (!project()) {
       const projectId = new URLSearchParams(location.search).get('project');
       selectedProject =
@@ -402,7 +414,7 @@ export function createPersonalDesk({
     const [f, save] = form(tr('项目', 'Project'), tr('创建项目', 'Create project'), () =>
       commit({ kind: 'project', name: name.value.trim() }),
     );
-    f.append(field(tr('项目名称（必填）', 'Project name (required)'), name), row(save));
+    appendNodes(f, field(tr('项目名称（必填）', 'Project name (required)'), name), row(save));
     modal(tr('创建私有项目', 'New private project'), f);
   }
 
@@ -451,7 +463,7 @@ export function createPersonalDesk({
       );
       const itemRow = box('pd-source-item');
       const remove = button(tr('移除', 'Remove'), () => itemRow.remove());
-      itemRow.append(
+      appendNodes(itemRow, 
         box(
           'pd-source-cols',
           field(tr('编号', 'ID'), code),
@@ -469,7 +481,7 @@ export function createPersonalDesk({
         verification: state.value,
         evidence: ref.value.trim(),
       });
-      list.append(itemRow);
+      appendNodes(list, itemRow);
     };
     initial.changes.forEach(addEntry);
     const paste = input('pd-bulk', '', 12000, true);
@@ -494,7 +506,7 @@ export function createPersonalDesk({
         button(tr('添加单条', 'Add one'), () => addEntry()),
       ),
     );
-    section.append(bulk, list);
+    appendNodes(section, bulk, list);
     const [f, save] = form(
       tr('委派单', 'Task brief'),
       tr('保存并核对计划', 'Save and check plan'),
@@ -524,8 +536,8 @@ export function createPersonalDesk({
         );
       },
     );
-    if (!p) f.append(field(tr('新项目名称', 'New project'), name));
-    f.append(
+    if (!p) appendNodes(f, field(tr('新项目名称', 'New project'), name));
+    appendNodes(f, 
       field(tr('交付物名称', 'Deliverable title'), title),
       field(tr('目标', 'Goal'), goal),
       section,
@@ -563,7 +575,7 @@ export function createPersonalDesk({
           feedback: { reason: reason.value.trim(), change: null, replay_after_acceptance: false },
         }),
       );
-      f.append(
+      appendNodes(f, 
         field(tr('退回原因（必填）', 'Reason (required)'), reason),
         info(tr('退回不签收、不改规则。重做需要有效契约和剩余次数。', 'Returning does not attest or change rules. Another run needs an active contract and an available attempt.')),
         row(save),
@@ -586,7 +598,7 @@ export function createPersonalDesk({
       radio.name = 'change';
       radio.value = value;
       radio.checked = !value;
-      options.append(
+      appendNodes(options, 
         box(
           'pd-check',
           radio,
@@ -625,7 +637,7 @@ export function createPersonalDesk({
         );
       },
     );
-    f.append(
+    appendNodes(f, 
       field(tr('退回原因（必填）', 'Reason (required)'), reason),
       options,
       remember,
@@ -658,7 +670,7 @@ export function createPersonalDesk({
         tr('已验收，文档仍为私有。', 'Accepted. Your document is still private.'),
       ),
     );
-    f.append(
+    appendNodes(f, 
       el('p', '', run.input.acceptance),
       info(
         tr(
@@ -683,7 +695,7 @@ export function createPersonalDesk({
       el('p', '', task.brief.goal),
     );
     if (run?.feedback) {
-      sheet.append(
+      appendNodes(sheet, 
         box(
           'pd-note',
           el('strong', '', tr('退回原因', 'Returned because')),
@@ -693,7 +705,7 @@ export function createPersonalDesk({
       );
     }
     if (run?.status === 'failed')
-      sheet.append(
+      appendNodes(sheet, 
         box(
           'pd-warning',
           tr(
@@ -704,13 +716,13 @@ export function createPersonalDesk({
         ),
       );
     if (task.cancelled) {
-      sheet.append(
+      appendNodes(sheet, 
         info(tr('委派已停止，之前的结果保留在历史中。', 'Stopped. Prior results are available in history.')),
       );
       return sheet;
     }
     if (task.status === 'in_progress') {
-      sheet.append(
+      appendNodes(sheet, 
         info(
           tr('正在等待执行器，返回后仍需人工核对。', 'Waiting for the executor. Review is still required.'),
         ),
@@ -741,7 +753,7 @@ export function createPersonalDesk({
         tr('生成 Markdown 草稿，等待本人验收。', 'Prepare a private Markdown draft for your review.'),
       ),
     );
-    sheet.append(
+    appendNodes(sheet, 
       steps,
       details(
         tr('查看所选材料与边界', 'Sources and limits'),
@@ -754,7 +766,7 @@ export function createPersonalDesk({
     const contractRound = governedRound(task.id);
     const bound = Boolean(contractRound && !contractRound.closed);
     if (contractRound && !bound) {
-      sheet.append(
+      appendNodes(sheet, 
         info(tr('上次治理契约已结算。此委派只能在新批准的治理回合中执行。', 'The previous contract is closed. This assignment needs a newly approved governed round.')),
         row(
           button(tr('修改下轮委派单', 'Edit next brief'), () => composer(task)),
@@ -768,7 +780,7 @@ export function createPersonalDesk({
       project()?.id === view.desk.inbox.opc &&
       (!round.tasks.includes(task.id) || round.attempts.used >= round.attempts.limit)
     ) {
-      sheet.append(
+      appendNodes(sheet, 
         info(
           !round.tasks.includes(task.id)
             ? tr('本轮未选这项委派。结算后可加入下一轮。', 'Not in this round. Select it next round.')
@@ -787,12 +799,12 @@ export function createPersonalDesk({
       bound ? null : button(tr('修改委派单', 'Edit brief'), () => composer(task)),
       button(tr('取消委派', 'Cancel task'), () => cancelTask(task), 'ghost'),
     );
-    sheet.append(controls);
-    if (bound) sheet.append(info(tr('执行范围已冻结：仅本地规则，无外部调用。', 'Frozen scope: offline rules only. No external calls.')));
+    appendNodes(sheet, controls);
+    if (bound) appendNodes(sheet, info(tr('执行范围已冻结：仅本地规则，无外部调用。', 'Frozen scope: offline rules only. No external calls.')));
     if (!bound && (view.connections.magpie || view.connections.cli)) {
       const tools = row();
       if (view.connections.magpie)
-        tools.append(
+        appendNodes(tools, 
           button(tr('选择 Magpie 模型', 'Choose Magpie model'), async () => {
             const data = await api('/api/personal/magpie', { method: 'POST', body: {} });
             if (!data.models.length) throw new Error(tr('网关中没有可用模型。', 'No active models.'));
@@ -814,8 +826,8 @@ export function createPersonalDesk({
           }),
         );
       if (view.connections.cli)
-        tools.append(button(tr('让 Codex 只读复核', 'Check with Codex'), () => external(task, 'cli', null)));
-      sheet.append(
+        appendNodes(tools, button(tr('让 Codex 只读复核', 'Check with Codex'), () => external(task, 'cli', null)));
+      appendNodes(sheet, 
         details(
           tr('可选的外部复核', 'Optional external review'),
           info(
@@ -911,35 +923,35 @@ export function createPersonalDesk({
       ),
     );
     if (run.note)
-      sheet.append(
+      appendNodes(sheet, 
         details(tr('执行器复核意见 · 需自行判断', 'Executor note · unverified'), el('p', 'pd-pre', run.note)),
       );
     let previous;
     const prior = task.runs.length > 1 ? task.runs[task.runs.length - 2] : null;
     if (prior?.feedback)
-      sheet.append(
+      appendNodes(sheet, 
         box('pd-note', info(tr('上一稿反馈', 'Previous feedback')), el('p', '', prior.feedback.reason)),
       );
     const content = box('pd-output');
     for (const e of entries) {
       if (previous !== e.group)
-        content.append(el('h3', e.group === 'pending' ? 'pd-pending' : '', groupName(e.group)));
+        appendNodes(content, el('h3', e.group === 'pending' ? 'pd-pending' : '', groupName(e.group)));
       const c = run.input.changes.find((s) => s.id === e.source);
       const d = details(
         e.source + '   ' + e.text,
         c ? sourceRow(c) : info(tr('此来源不在委派单内。', 'This source is not in the brief.')),
       );
       d.classList.add('pd-evidence');
-      content.append(d);
-      if (e.proof) content.append(el('p', 'pd-extra', e.proof));
-      if (e.followup) content.append(el('p', 'pd-extra pd-pending', '□ ' + e.followup));
+      appendNodes(content, d);
+      if (e.proof) appendNodes(content, el('p', 'pd-extra', e.proof));
+      if (e.followup) appendNodes(content, el('p', 'pd-extra pd-pending', '□ ' + e.followup));
       previous = e.group;
     }
-    sheet.append(content, info(tr('验收标准 · ', 'Acceptance · ') + run.input.acceptance));
+    appendNodes(sheet, content, info(tr('验收标准 · ', 'Acceptance · ') + run.input.acceptance));
     const governed = governedRound(task.id);
-    if (governed) sheet.append(governedEvidence(governed, task, run));
+    if (governed) appendNodes(sheet, governedEvidence(governed, task, run));
     if (!done)
-      sheet.append(
+      appendNodes(sheet, 
         row(
           governed ? null : button(tr('验收草稿', 'Review draft'), () => approveDraft(run), 'primary'),
           button(tr('退回修改', 'Return for changes'), () => sendBack(task, run)),
@@ -947,7 +959,7 @@ export function createPersonalDesk({
         ),
       );
     else
-      sheet.append(
+      appendNodes(sheet, 
         row(
           button(
             tr('用同一计划再做一次', 'Reuse plan'),
@@ -1004,7 +1016,7 @@ export function createPersonalDesk({
       }[sample.partition];
       const changes = Object.keys(sample.before).filter((k) => sample.before[k] !== sample.after[k]);
       const describe = changes.map((k) => (sample.after[k] ? '+ ' : '− ') + (ruleLabel(k) || k)).join(' / ');
-      rows.append(
+      appendNodes(rows, 
         split(el('strong', '', label), info(describe || tr('原有检查全部保持', 'Checks unchanged'))),
       );
     }
@@ -1022,7 +1034,7 @@ export function createPersonalDesk({
     const actions = row();
     const regression = view.outcomes?.[p.id]?.observation === 'review_regression';
     if (state && !assessment.blockers.length && !regression) {
-      actions.append(
+      appendNodes(actions, 
         button(
           tr('启用此规则', 'Enable rule'),
           () =>
@@ -1053,7 +1065,7 @@ export function createPersonalDesk({
       );
     }
     if (state)
-      actions.append(
+      appendNodes(actions, 
         button(tr('重新回放', 'Replay again'), async () => {
           await commit({ kind: 'reflect', run_id: trial.source_run, rule: trial.rule });
           compare(project(), last(project().proposals));
@@ -1112,7 +1124,7 @@ export function createPersonalDesk({
   function learning(p) {
     const area = card(split(heading(tr('项目改进', 'Project improvement')), tag('RSI', 'green')));
     if (!p) {
-      area.append(
+      appendNodes(area, 
         info(
           tr(
             '完成一次验收后，系统可以找出更好的交付方式。',
@@ -1137,16 +1149,16 @@ export function createPersonalDesk({
       activeTask()?.runs.find((r) => r.status === 'accepted' && r.policy_version === current.version) ||
       last(confirmed);
     const pending = p.proposals.filter((t) => t.state === 'pending');
-    area.append(
+    appendNodes(area, 
       split(
         el('strong', '', tr('当前规则', 'Current rules') + ' · v' + current.version),
         info(tr('只在本项目生效', 'This project only')),
       ),
     );
     if (current.rules.length)
-      area.append(el('ul', 'pd-rules', ...current.rules.map((r) => el('li', '', ruleLabel(r)))));
+      appendNodes(area, el('ul', 'pd-rules', ...current.rules.map((r) => el('li', '', ruleLabel(r)))));
     else
-      area.append(
+      appendNodes(area, 
         info(
           tr(
             '基础规则将缺少证据、冲突与失败项单列。',
@@ -1154,7 +1166,7 @@ export function createPersonalDesk({
           ),
         ),
       );
-    area.append(
+    appendNodes(area, 
       box(
         'pd-metrics',
         box('pd-lines', info(tr('本版验收', 'Accepted')), el('strong', '', String(confirmed.length))),
@@ -1173,7 +1185,7 @@ export function createPersonalDesk({
         : metrics.observation === 'collecting'
           ? tr('样本不足，继续观察', 'Collecting first reviews')
           : tr('首审退回比例未上升', 'No increase in first-draft returns');
-      area.append(
+      appendNodes(area, 
         box(
           regression ? 'pd-warning' : 'pd-reading',
           el('strong', '', summary),
@@ -1194,7 +1206,7 @@ export function createPersonalDesk({
     }
     for (const idea of pending) {
       const counts = idea.comparison;
-      area.append(
+      appendNodes(area, 
         box(
           'pd-trial',
           tag(counts.blockers.length ? tr('未通过', 'Blocked') : tr('待你决定', 'Decision needed'), 'amber'),
@@ -1211,7 +1223,7 @@ export function createPersonalDesk({
     }
     if (!pending.length) {
       if (opened && current.rules.length < 3) {
-        area.append(
+        appendNodes(area, 
           info(
             tr(
               '用已验收的草稿试验改法。对照回放全程离线，不会自动启用。',
@@ -1234,7 +1246,7 @@ export function createPersonalDesk({
           ),
         );
       } else
-        area.append(
+        appendNodes(area, 
           info(
             current.rules.length === 3
               ? tr(
@@ -1249,7 +1261,7 @@ export function createPersonalDesk({
         );
     }
     const watch = { kind: 'observe', project_id: p.id, enabled: !p.auto_replay };
-    area.append(
+    appendNodes(area, 
       details(
         tr('复盘设置', 'Replay settings') +
           ' · ' +
@@ -1276,7 +1288,7 @@ export function createPersonalDesk({
       ),
     );
     if (p.versions.length > 1)
-      area.append(
+      appendNodes(area, 
         details(
           tr('版本记录与回滚', 'History and rollback'),
           ...[...p.versions].reverse().map((v) =>
@@ -1307,7 +1319,7 @@ export function createPersonalDesk({
         ),
       );
     if (p.proposals.some((t) => t.state !== 'pending'))
-      area.append(
+      appendNodes(area, 
         details(
           tr('历次回放', 'Past replays'),
           ...p.proposals
@@ -1369,7 +1381,7 @@ export function createPersonalDesk({
         split(el('strong', '', tr('补料估价', 'Estimated purchase')), heading(money(request.total_minor))),
       );
       for (const x of request.lines)
-        lines.append(
+        appendNodes(lines, 
           split(
             el('strong', '', x.sku),
             info(
@@ -1383,7 +1395,7 @@ export function createPersonalDesk({
         );
       const controls = row();
       if (alt)
-        controls.append(
+        appendNodes(controls, 
           button(
             tr('先做 ' + alt.target_units + ' 台，导出清单', 'Export list for ' + alt.target_units),
             () => exportBatch(alt),
@@ -1391,7 +1403,7 @@ export function createPersonalDesk({
           ),
         );
       if (request.total_minor != null)
-        controls.append(
+        appendNodes(controls, 
           button(
             report.needs_review
               ? tr('保留原数量，导出追加申请', 'Export budget request')
@@ -1432,7 +1444,7 @@ export function createPersonalDesk({
       );
     });
     f.addEventListener('input', () => results.replaceChildren());
-    f.append(
+    appendNodes(f, 
       box(
         'pd-compare',
         field(tr('台数（1 至 20）', 'Units (1 to 20)'), count),
@@ -1482,10 +1494,10 @@ export function createPersonalDesk({
     panel.classList.add('pd-welcome');
     const sample = view.sample[language()];
     const list = box('pd-demo');
-    list.append(split(el('strong', '', sample.title), tag(tr('示例', 'Sample'))));
+    appendNodes(list, split(el('strong', '', sample.title), tag(tr('示例', 'Sample'))));
     for (const c of sample.changes) {
       const ready = c.verification === 'passed';
-      list.append(
+      appendNodes(list, 
         box(
           'pd-demo-row',
           el('span', 'pd-code', c.id),
@@ -1494,7 +1506,7 @@ export function createPersonalDesk({
         ),
       );
     }
-    panel.append(
+    appendNodes(panel, 
       list,
       row(
         button(tr('用示例创建委派', 'Try the sample'), example, 'primary'),
@@ -1531,13 +1543,13 @@ export function createPersonalDesk({
           ),
         );
         for (const s of w.suggestions) {
-          result.append(
+          appendNodes(result, 
             box('pd-warning', el('strong', '', s.target), el('p', '', s.rationale)),
             details(tr('查看修订建议', 'Inspect suggestion'), el('pre', 'pd-pre', s.markdown_snippet)),
           );
         }
         if (!w.suggestions.length)
-          result.append(
+          appendNodes(result, 
             info(
               w.runs < 3
                 ? tr('继续收集样本', 'Collecting observations')
@@ -1579,16 +1591,16 @@ export function createPersonalDesk({
             id('pd-task')?.focus();
           });
           open.classList.add('pd-board-item');
-          open.append(
+          appendNodes(open, 
             el('strong', '', t.brief.title),
             info(p.name),
             info(taskStatus(t) + (t.runs.length ? ' · D' + last(t.runs).number : '')),
           );
           entries.push(open);
         }
-      lane.append(split(el('h3', '', name), tag(String(entries.length))), ...entries.reverse());
-      if (!entries.length) lane.append(info(tr('暂无委派', 'No assignments')));
-      grid.append(lane);
+      appendNodes(lane, split(el('h3', '', name), tag(String(entries.length))), ...entries.reverse());
+      if (!entries.length) appendNodes(lane, info(tr('暂无委派', 'No assignments')));
+      appendNodes(grid, lane);
     }
     modal(
       tr('我的看板', 'My board'),
@@ -1758,9 +1770,9 @@ export function createPersonalDesk({
     };
     learn.onchange = kind.onchange = show;
     show();
-    editor.append(info(n.text), field(tr('这件事属于', 'Category'), kind), consent);
+    appendNodes(editor, info(n.text), field(tr('这件事属于', 'Category'), kind), consent);
     if (!view.desk.inbox.pending)
-      editor.append(
+      appendNodes(editor, 
         field(
           tr('可选 · 提出分类规则', 'Optional · propose a rule'),
           phrase,
@@ -1771,10 +1783,10 @@ export function createPersonalDesk({
         ),
       );
     else
-      editor.append(
+      appendNodes(editor, 
         info(tr('新的独立标注会用来核验待评规则。', 'New opt-in examples test the pending rule.')),
       );
-    editor.append(
+    appendNodes(editor, 
       info(
         tr(
           '撤销标注授权或更改已有标签会停用依赖它的规则及后续版本。',
@@ -1842,14 +1854,14 @@ export function createPersonalDesk({
         capture.requestSubmit();
       }
     });
-    capture.append(
+    appendNodes(capture, 
       field(tr('先记下这件事', 'Keep a thought'), text),
       split(
         row(save, data.opc ? scope : null),
         info(tr('⌘ / Ctrl + Enter 保存', '⌘ / Ctrl + Enter to save')),
       ),
     );
-    container.append(
+    appendNodes(container, 
       split(
         heading(tr('个人收件箱', 'Personal inbox')),
         tag(profile ? profile.model : tr('本地规则', 'Local rules'), 'green'),
@@ -1857,7 +1869,7 @@ export function createPersonalDesk({
       capture,
     );
     if (profile)
-      container.append(
+      appendNodes(container, 
         info(
           tr(
             '仅点选后将本条交给服务器本机 oMLX。建议不会自动执行。',
@@ -1876,7 +1888,7 @@ export function createPersonalDesk({
         .filter((n) => n.text.toLowerCase().includes(query.trim().toLowerCase()))
         .reverse();
       entries.replaceChildren();
-      if (!notes.length) entries.append(info(tr('没有匹配的记录。', 'No matching notes.')));
+      if (!notes.length) appendNodes(entries, info(tr('没有匹配的记录。', 'No matching notes.')));
       for (const n of notes) {
         const item = box('pd-inbox-entry');
         const meta = row(
@@ -1884,8 +1896,8 @@ export function createPersonalDesk({
           info(new Date(n.at).toLocaleString()),
           n.project_id ? tag('OPC-001') : null,
         );
-        if (n.done) meta.append(tag(tr('已处理', 'Handled'), 'green'));
-        if (n.learn) meta.append(tag(tr('参与复盘', 'In evaluation')));
+        if (n.done) appendNodes(meta, tag(tr('已处理', 'Handled'), 'green'));
+        if (n.learn) appendNodes(meta, tag(tr('参与复盘', 'In evaluation')));
         const tools = row(
           button(n.done ? tr('重新打开', 'Reopen') : tr('标记处理', 'Mark handled'), () =>
             commit(intake('resolve', { id: n.id, done: !n.done })),
@@ -1893,9 +1905,9 @@ export function createPersonalDesk({
           button(tr('核对分类', 'Review category'), () => noteEditor(n)),
         );
         if (planningAvailable())
-          tools.append(button(tr('查看意图预览', 'Preview intent'), () => planPreview(n)));
+          appendNodes(tools, button(tr('查看意图预览', 'Preview intent'), () => planPreview(n)));
         if (sourceImpactAvailable())
-          tools.append(button(tr('预览忘记影响', 'Preview forget impact'), () => sourceImpact('actual', n.id)));
+          appendNodes(tools, button(tr('预览忘记影响', 'Preview forget impact'), () => sourceImpact('actual', n.id)));
         const response = box('pd-lines');
         if (profile) {
           const ask = el('button', 'btn btn-secondary', tr('请本机模型建议', 'Ask local model'));
@@ -1950,9 +1962,9 @@ export function createPersonalDesk({
               if (busy) syncBusyUI();
             }
           });
-          tools.append(ask);
+          appendNodes(tools, ask);
         }
-        tools.append(
+        appendNodes(tools, 
           button(tr('忘记', 'Forget'), () =>
             approve(
               intake('forget', { id: n.id }),
@@ -1965,8 +1977,8 @@ export function createPersonalDesk({
             ),
           ),
         );
-        item.append(meta, el('p', 'pd-inbox-body', n.text), tools, response);
-        entries.append(item);
+        appendNodes(item, meta, el('p', 'pd-inbox-body', n.text), tools, response);
+        appendNodes(entries, item);
       }
     };
     filter.oninput = () => {
@@ -1974,7 +1986,7 @@ export function createPersonalDesk({
       redraw();
     };
     redraw();
-    container.append(field(tr('查找记录', 'Find a note'), filter), entries);
+    appendNodes(container, field(tr('查找记录', 'Find a note'), filter), entries);
     return container;
   }
 
@@ -1985,7 +1997,7 @@ export function createPersonalDesk({
     const section = card(split(heading(tr('分类复盘', 'Category review')), tag('v' + data.version, 'blue')));
     const rule = last(data.rules);
     if (rule)
-      section.append(
+      appendNodes(section, 
         info(
           tr('当前规则 · ', 'Active · ') +
             (rule.project_id ? 'OPC-001 · ' : tr('个人 · ', 'Personal · ')) +
@@ -2006,7 +2018,7 @@ export function createPersonalDesk({
         ),
       );
     if (!candidate)
-      section.append(
+      appendNodes(section, 
         info(
           tr(
             '在「核对分类」里纠正一次误判，选择参与复盘，提出一个要记住的词组。',
@@ -2015,7 +2027,7 @@ export function createPersonalDesk({
         ),
       );
     else {
-      section.append(
+      appendNodes(section, 
         el(
           'strong',
           '',
@@ -2048,7 +2060,7 @@ export function createPersonalDesk({
       );
       const controls = row();
       if (result.ready)
-        controls.append(
+        appendNodes(controls, 
           button(
             tr('评审分类规则', 'Review rule'),
             () =>
@@ -2064,10 +2076,10 @@ export function createPersonalDesk({
             'primary',
           ),
         );
-      controls.append(
+      appendNodes(controls, 
         button(tr('放弃候选', 'Dismiss'), () => commit(intake('decide_pattern', { enable: false }))),
       );
-      section.append(controls);
+      appendNodes(section, controls);
     }
     return section;
   }
@@ -2187,7 +2199,7 @@ export function createPersonalDesk({
     const list = box('pd-expectation-list');
     for (const entry of frozen.expected) {
       const item = report?.items?.find((item) => item.task_id === entry.task_id);
-      list.append(split(el('span', '', entry.title),
+      appendNodes(list, split(el('span', '', entry.title),
         row(
           tag(expectationLabel(item?.status), item?.status === 'attested' ? 'green' : 'amber'),
           item?.selected === false && item?.status !== 'omitted' ? tag(expectationLabel('omitted'), 'amber') : null,
@@ -2260,7 +2272,7 @@ export function createPersonalDesk({
         tr('签收此草稿', 'Attest this draft'),
       );
     });
-    f.append(
+    appendNodes(f, 
       el('strong', '', frozen.brief.title),
       info(tr('冻结验收标准：', 'Frozen criteria: ') + frozen.brief.acceptance),
       info(tr('签收只确认草稿符合冻结要求，不代表每项来源已经实测，也不批准发布。', 'Attestation accepts the draft against its contract. It does not verify every source in the real world or authorize release.')),
@@ -2279,7 +2291,7 @@ export function createPersonalDesk({
     const title = tr('契约核验 · r', 'Contract review · r') + r.opened;
     const content = box('pd-contract-evidence', el('h3', '', title));
     if (!frozen) {
-      content.append(info(tr('缺少冻结清单，不可签收。', 'No frozen checklist. Attestation is unavailable.')));
+      appendNodes(content, info(tr('缺少冻结清单，不可签收。', 'No frozen checklist. Attestation is unavailable.')));
       return content;
     }
     const labels = {
@@ -2293,15 +2305,15 @@ export function createPersonalDesk({
       const check = current && report.checks?.obligations?.[c.id];
       const observed = labels[check] || tr('无核对记录', 'No check recorded');
       const unresolved = c.verification !== 'passed' || !c.evidence.trim();
-      list.append(el('li', '',
+      appendNodes(list, el('li', '',
         el('strong', '', c.id), el('span', '', observed),
         unresolved ? tag(tr('来源仍待核', 'Source still open'), 'amber') : null,
       ));
     }
     for (const key of (current && report.checks?.unexpected) || [])
-      list.append(el('li', '', el('strong', '', key), tag(tr('清单外来源', 'Unexpected source'), 'amber')));
+      appendNodes(list, el('li', '', el('strong', '', key), tag(tr('清单外来源', 'Unexpected source'), 'amber')));
     const checks = details(tr('逐项对照冻结来源', 'Compare frozen sources'), list);
-    content.append(
+    appendNodes(content, 
       tag(signed ? tr('本人已签收', 'Owner attested') :
         r.closed ? tr('已结算 · 不可补签', 'Closed · no retroactive attestation') :
         ready ? tr('可由本人复核 · 尚未签收', 'Ready for owner review · not attested') :
@@ -2310,11 +2322,11 @@ export function createPersonalDesk({
       checks,
     );
     if (signed)
-      content.append(info(tr('签收人：', 'Attested by: ') + signed.reviewer + ' · r' + signed.revision), el('p', 'pd-pre', signed.note));
+      appendNodes(content, info(tr('签收人：', 'Attested by: ') + signed.reviewer + ' · r' + signed.revision), el('p', 'pd-pre', signed.note));
     else if (ready)
-      content.append(row(button(tr('按契约复核', 'Review against contract'), () => verifyDialog(r, frozen, run, r.contract.owner), 'primary')));
+      appendNodes(content, row(button(tr('按契约复核', 'Review against contract'), () => verifyDialog(r, frozen, run, r.contract.owner), 'primary')));
     else if (r.closed)
-      content.append(info(tr('本轮草稿保留作记录；可退回待执行，在新治理回合中重做。', 'This draft remains on record. Return it to the backlog to run again under a new contract.')));
+      appendNodes(content, info(tr('本轮草稿保留作记录；可退回待执行，在新治理回合中重做。', 'This draft remains on record. Return it to the backlog to run again under a new contract.')));
     return content;
   }
 
@@ -2338,9 +2350,9 @@ export function createPersonalDesk({
         (carry.has(t.id) ? tr('结转 · ', 'Carry · ') : '') + t.brief.title,
         carry.size ? carry.has(t.id) : i === 0,
       );
-      choices.append(label);
+      appendNodes(choices, label);
       if (governed)
-        choices.append(details(
+        appendNodes(choices, details(
           tr('将冻结：', 'To be frozen: ') + t.brief.title,
           info(t.brief.goal), info(t.brief.constraints),
           info(tr('验收标准：', 'Acceptance criteria: ') + t.brief.acceptance),
@@ -2422,7 +2434,7 @@ export function createPersonalDesk({
           ].join(' · '), tr('批准并开始', 'Approve and start'));
       } else await commit(command);
     });
-    editor.append(
+    appendNodes(editor, 
       field(tr('这轮要交付什么', 'Goal'), goal),
       ...(governed ? [info(tr('当前签入账户负责目标、资源和最终签收。批准后，所选委派的目标、验收标准和来源将被冻结。', 'The signed-in account owns the goal, resources and final review. Approval freezes selected briefs, criteria and sources.'))] : []),
       choices,
@@ -2483,7 +2495,7 @@ export function createPersonalDesk({
         tr('确认结算', 'Close round'),
       );
     });
-    editor.append(
+    appendNodes(editor, 
       el('strong', '', r.goal),
       ...tasks.map((t) => split(el('span', '', t.brief.title), tag(resultLabel(t)))),
       ...(r.contract?.expectation ? [expectationPanel(r)] : []),
@@ -2567,12 +2579,12 @@ export function createPersonalDesk({
   function metricCard(title, metric, dimension) {
     const section = box('pd-evidence-preview', el('strong', '', title));
     if (!metric?.result) {
-      section.append(tag(tr('不可比较', 'Not comparable'), 'amber'),
+      appendNodes(section, tag(tr('不可比较', 'Not comparable'), 'amber'),
         info(metric?.gap ? pairGapName(metric.gap) : tr('缺记录', 'Evidence missing')));
       return section;
     }
     const r = metric.result;
-    section.append(
+    appendNodes(section, 
       tag(tr('可作描述性对照', 'Comparable for description'), 'blue'),
       info(tr('前值 / 后值：', 'Before / after: ') + r.before + ' / ' + r.after + ' ' + dimension),
       el('p', 'pd-observation-difference', tr('前值减后值：', 'Before minus after: ') + r.before_minus_after + ' ' + dimension),
@@ -3066,7 +3078,7 @@ export function createPersonalDesk({
       el('legend', '', tr('声明中限定的作用 · 不是执行授权', 'Declared bounded effects · Not execution grants')));
     const checks = effects.map((effect) => {
       const [group, check] = checkbox('goal-effect-' + effect, goalEffectName(effect), prior?.spec.boundary?.effects.includes(effect) || false);
-      effectSet.append(group);
+      appendNodes(effectSet, group);
       return [effect, check];
     });
     const latest = latestGoalRecords();
@@ -3124,7 +3136,7 @@ export function createPersonalDesk({
     level.addEventListener('change', () => updateParents());
     parent.addEventListener('change', updateBound);
     updateParents(prior?.spec.parent ? prior.spec.parent.id + '@' + prior.spec.parent.revision : null);
-    editor.append(
+    appendNodes(editor, 
       info(prior ? tr('登记新版本不覆盖旧审批；本版需要重新确认。', 'A new version does not replace the old approval; it needs separate confirmation.') :
         tr('由当前本人定义候选（支持 G0–G5 全链路）；G3/G4/G5 声明不构成模型真实提案或执行授权。', 'The current owner defines the candidate (full G0–G5 chain); G3/G4/G5 declarations are not real model proposals or execution grants.')),
       field(tr('层级', 'Level'), level),
@@ -3236,7 +3248,7 @@ export function createPersonalDesk({
     const label = tr('核对日期观察', 'Inspect dated observation');
     const [editor, save] = form(label, tr('只读观察', 'Observe read-only'), () => datedPreview(r, explicitInstant(asOf.value), back));
     editor.action = '/api/personal/dated-preview';
-    editor.append(
+    appendNodes(editor, 
       info(deadlineLine(r.contract.expectation)),
       field(tr('明确观察截至时刻', 'Explicit as-of instant'), asOf,
         tr('RFC3339 如 Z 或 +08:00。本人指定观察时刻，不自动填当前时间，不安排通知。', 'RFC3339 with Z or +08:00. You specify as-of; no automatic current time or notifications.')),
@@ -3410,10 +3422,10 @@ export function createPersonalDesk({
         b.className = 'pd-node pd-' + x.phase;
         b.setAttribute('aria-label', nodes[key][0] + ' · ' + state[x.phase]);
         b.title = nodes[key][1];
-        if (j) trail.append(el('span', 'pd-edge', '→'));
-        trail.append(b);
+        if (j) appendNodes(trail, el('span', 'pd-edge', '→'));
+        appendNodes(trail, b);
       });
-      tree.append(trail);
+      appendNodes(tree, trail);
     }
     const count = view.capabilities.filter((x) => x.phase === 'proven').length;
     const boxTree = box(
@@ -3431,7 +3443,7 @@ export function createPersonalDesk({
       ),
     );
     const controls = row();
-    if (prior) controls.append(button(tr('回合历史', 'History'), () => roundLog(own)));
+    if (prior) appendNodes(controls, button(tr('回合历史', 'History'), () => roundLog(own)));
     const title = active
       ? tr('第 ' + d.rounds.length + ' 轮', 'Round ' + d.rounds.length)
       : tr('下一轮', 'Next round');
@@ -3443,7 +3455,7 @@ export function createPersonalDesk({
       meter.max = r.limit;
       meter.value = r.used;
       meter.setAttribute('aria-label', tr('本轮已用执行次数', 'Attempts used'));
-      work.append(
+      appendNodes(work, 
         heading(active.goal),
         split(
           info(tr('执行次数 ', 'Attempts ') + r.used + ' / ' + r.limit),
@@ -3451,7 +3463,7 @@ export function createPersonalDesk({
         ),
         meter,
       );
-      if (active.contract) work.append(contractMeta(active));
+      if (active.contract) appendNodes(work, contractMeta(active));
       for (const task of tasks) {
         const link = button(task.brief.title, () => {
           selectedProject = own.id;
@@ -3460,24 +3472,24 @@ export function createPersonalDesk({
           id('pd-project')?.scrollIntoView({ block: 'center' });
         });
         link.className = 'pd-mission';
-        work.append(split(link, tag(taskStatus(task), task.status === 'done' ? 'green' : '')));
+        appendNodes(work, split(link, tag(taskStatus(task), task.status === 'done' ? 'green' : '')));
       }
       if (r.used >= r.limit)
-        work.append(
+        appendNodes(work, 
           info(tr('执行次数已用完。仍可验收或结转。', 'No attempts left. Review or carry tasks forward.')),
         );
       const settle = button(tr('结束并复盘', 'Review round'), () => settleRound(active, tasks), 'primary');
       settle.disabled = tasks.some((t) => t.status === 'in_progress');
       if (settle.disabled)
-        work.append(info(tr('请等待运行结束或取消执行。', 'Wait for the active run or cancel it.')));
-      work.append(row(settle));
+        appendNodes(work, info(tr('请等待运行结束或取消执行。', 'Wait for the active run or cancel it.')));
+      appendNodes(work, row(settle));
     } else {
       const canGovern = view.governance != null && own.tasks.some((t) => canJoinRound(t, true));
       const canPlan = own.tasks.some((t) => canJoinRound(t, false));
       const awaitingReturn = own.tasks.some((t) => !t.cancelled && t.status === 'in_review' && governedRound(t.id));
-      work.append(heading(prior?.closed.next || tr('为这轮选一个交付目标', 'Choose a delivery goal')));
+      appendNodes(work, heading(prior?.closed.next || tr('为这轮选一个交付目标', 'Choose a delivery goal')));
       if (prior)
-        work.append(
+        appendNodes(work, 
           info(
             tr('上轮验收 ', 'Last accepted ') +
               prior.closed.accepted.length +
@@ -3486,18 +3498,18 @@ export function createPersonalDesk({
           ),
         );
       if (canGovern || canPlan) {
-        work.append(row(
+        appendNodes(work, row(
           canGovern && planningAvailable() ?
             button(tr('规划含期望清单的治理回合', 'Plan round with expectations'), () => roundEditor(own, true, true), 'primary') : null,
           canGovern ? button(tr('规划受治理回合', 'Plan governed round'), () => roundEditor(own, true), planningAvailable() ? 'secondary' : 'primary') : null,
           canPlan ? button(tr('规划回合', 'Plan round'), () => roundEditor(own)) : null,
         ));
         if (canGovern)
-          work.append(info(tr('受治理回合会冻结目标与来源、限制执行，并要求本人复核后签收。', 'A governed round freezes scope and sources, caps runs and requires your review before acceptance.')));
+          appendNodes(work, info(tr('受治理回合会冻结目标与来源、限制执行，并要求本人复核后签收。', 'A governed round freezes scope and sources, caps runs and requires your review before acceptance.')));
         if (canGovern && planningAvailable())
-          work.append(info(tr('含期望清单模式还会记录所有未列入本轮的自营委派，不增加执行权限。', 'Expectation mode also accounts for internal assignments outside the selection. No additional authority.')));
+          appendNodes(work, info(tr('含期望清单模式还会记录所有未列入本轮的自营委派，不增加执行权限。', 'Expectation mode also accounts for internal assignments outside the selection. No additional authority.')));
       } else
-        work.append(
+        appendNodes(work, 
           info(
             tr(
               '在自营项目下新建委派，或准备发布核查后再开始。',
@@ -3514,7 +3526,7 @@ export function createPersonalDesk({
           ),
         );
       if (awaitingReturn)
-        work.append(info(tr('已结算回合的待审草稿不能补签。打开草稿，退回待执行后可加入新的治理回合。', 'A carried draft cannot be attested after closing. Open it and return it to backlog before starting a new governed round.')));
+        appendNodes(work, info(tr('已结算回合的待审草稿不能补签。打开草稿，退回待执行后可加入新的治理回合。', 'A carried draft cannot be attested after closing. Open it and return it to backlog before starting a new governed round.')));
     }
     return box('pd-round-board', work, boxTree);
   }
@@ -3523,12 +3535,12 @@ export function createPersonalDesk({
     const data = view.desk.inbox;
     const panel = card(split(heading(tr('Workdeck 自营', 'Workdeck operations')), tag('OPC-001', 'blue')));
     if (evidenceAvailable())
-      panel.append(button(tr('治理证据预览', 'Evidence previews'), evidenceMenu));
+      appendNodes(panel, button(tr('治理证据预览', 'Evidence previews'), evidenceMenu));
     if (goalsAvailable())
-      panel.append(button(tr('本人目标声明', 'Owner goal declarations'), goalMenu));
+      appendNodes(panel, button(tr('本人目标声明', 'Owner goal declarations'), goalMenu));
     const own = view.desk.projects.find((p) => p.id === data.opc);
     if (!own) {
-      panel.append(
+      appendNodes(panel, 
         info(
           tr(
             '从本次发布开始。只算自营交付，不计客户、收入或续费。',
@@ -3553,7 +3565,7 @@ export function createPersonalDesk({
     meter.max = Math.max(1, live.length);
     meter.value = accepted.length;
     meter.setAttribute('aria-label', tr('自营验收进度', 'Accepted internal work'));
-    panel.append(
+    appendNodes(panel, 
       el('strong', '', tr('已验收 ', 'Accepted ') + accepted.length + ' / ' + live.length),
       meter,
       info(
@@ -3563,7 +3575,7 @@ export function createPersonalDesk({
     );
     const focus = review[0] || current;
     if (focus)
-      panel.append(
+      appendNodes(panel, 
         button(tr('继续 · ', 'Continue · ') + focus.brief.title, () => {
           selectedProject = own.id;
           selectedTask = focus.id;
@@ -3572,7 +3584,7 @@ export function createPersonalDesk({
         }),
       );
     else
-      panel.append(
+      appendNodes(panel, 
         button(tr('准备自营发布核查', 'Prepare internal release check'), async () => {
           selectedProject = own.id;
           selectedTask = null;
@@ -3617,7 +3629,7 @@ export function createPersonalDesk({
           id('pd-project')?.scrollIntoView({ block: 'center' });
         }),
       );
-    panel.append(
+    appendNodes(panel, 
       button(tr('查看本轮复盘', 'Review this round'), () => {
         const lines = [
           own.name,
@@ -3644,7 +3656,7 @@ export function createPersonalDesk({
     anchorBar.replaceChildren();
     anchorBar.hidden = false;
     if (!anchor || !anchor.configured) {
-      anchorBar.append(
+      appendNodes(anchorBar, 
         tag(tr('未配置独立锚点', 'Unanchored local mode'), 'pd-anchor-pill'),
       );
       return;
@@ -3663,7 +3675,7 @@ export function createPersonalDesk({
         detailParts.length ? info(detailParts.join(' · ')) : null,
       );
       alertBox.setAttribute('role', 'alert');
-      anchorBar.append(alertBox);
+      appendNodes(anchorBar, alertBox);
       return;
     }
     if (anchor.verified) {
@@ -3678,11 +3690,11 @@ export function createPersonalDesk({
       if (anchor.scope) tipParts.push(anchor.scope);
       if (anchor.head_hash) tipParts.push(anchor.head_hash);
       if (tipParts.length) pill.title = tipParts.join(' · ');
-      anchorBar.append(pill);
+      appendNodes(anchorBar, pill);
       return;
     }
     const errSuffix = anchor.error ? ' · ' + String(anchor.error) : '';
-    anchorBar.append(
+    appendNodes(anchorBar, 
       tag(
         tr('独立锚点校验未通过', 'Detached anchor unverified') + errSuffix,
         'amber pd-anchor-pill',
@@ -3691,12 +3703,9 @@ export function createPersonalDesk({
   }
 
   // =========================================================================
-  // Stage 5: Daily Personal Assistant (oMLX), Briefings & Reminders, OPC CRM
+  // Stage 5: Daily Personal Assistant (oMLX / API), Briefings & Reminders, OPC CRM
   // =========================================================================
   let s5Tab = 'assistant';
-  let s5OmlxDraft = null;
-  let s5OmlxDraftDirty = false;
-  let s5Discovery = null;
   let s5TaskKind = 'daily_briefing';
   let s5Instruction = '';
   let s5GoalKeyValue = '';
@@ -3704,6 +3713,7 @@ export function createPersonalDesk({
   let s5SelectedRunId = null;
   let s5SelectedBriefingId = null;
   let s5PendingFocus = null;
+  let s5CurrencyTouched = false;
   let s5ReminderDraft = { title: '', notes: '', due_at: '', recurrence: 'once' };
   let s5DealDraft = {
     client_name: '',
@@ -3727,9 +3737,6 @@ export function createPersonalDesk({
 
   function resetStage5State() {
     s5Tab = 'assistant';
-    s5OmlxDraft = null;
-    s5OmlxDraftDirty = false;
-    s5Discovery = null;
     s5TaskKind = 'daily_briefing';
     s5Instruction = '';
     s5GoalKeyValue = '';
@@ -3737,6 +3744,7 @@ export function createPersonalDesk({
     s5SelectedRunId = null;
     s5SelectedBriefingId = null;
     s5PendingFocus = null;
+    s5CurrencyTouched = false;
     s5ReminderDraft = { title: '', notes: '', due_at: '', recurrence: 'once' };
     s5DealDraft = {
       client_name: '',
@@ -3759,28 +3767,77 @@ export function createPersonalDesk({
     };
   }
 
-  function defaultOmlxConfig() {
+  function normalizeProviderMode(mode) {
+    if (mode === 'openai_compatible' || mode === 'open_ai_compatible') return 'open_ai_compatible';
+    if (mode === 'company_default') return 'company_default';
+    return 'local_omlx';
+  }
+
+  function effectiveModelInfo() {
+    const eff = view?.effective_model || view?.desk?.omlx || {};
+    const mode = normalizeProviderMode(eff.provider_mode);
+    const source = eff.source || (mode === 'company_default' ? 'company_default' : 'personal');
+    const enabled = eff.enabled !== false && source !== 'unconfigured';
+    const followDefaults =
+      typeof eff.follow_provider_defaults === 'boolean'
+        ? eff.follow_provider_defaults
+        : eff.max_tokens == null && eff.temperature_pct == null;
+    const modelName = (eff.model || '').trim() || tr('自动模型', 'Auto');
+    const providerName = (eff.provider_name || '').trim();
+    let statusTone = 'is-online';
+    let labelText = '';
+    if (!enabled) {
+      statusTone = 'is-fallback';
+      labelText = tr('离线回退模式', 'Offline fallback mode');
+    } else if (source === 'company_default' || mode === 'company_default') {
+      statusTone = 'is-company';
+      labelText = tr(`公司默认 · ${modelName}`, `Company Default · ${modelName}`);
+    } else if (mode === 'open_ai_compatible') {
+      statusTone = 'is-online';
+      const prefix = providerName ? `API Key (${providerName})` : 'API Key';
+      labelText = `${prefix} · ${modelName}`;
+    } else {
+      statusTone = 'is-online';
+      labelText = tr(`本机 oMLX · ${modelName}`, `Local oMLX · ${modelName}`);
+    }
     return {
-      enabled: true,
-      base_url: 'http://127.0.0.1:8000',
-      model: '',
-      max_tokens: 1024,
-      temperature_pct: 20,
-      settings_path: '',
+      enabled,
+      mode,
+      source,
+      followDefaults,
+      modelName,
+      providerName,
+      baseUrl: eff.base_url || '',
+      maxTokens: eff.max_tokens ?? null,
+      temperaturePct: eff.temperature_pct ?? null,
+      statusTone,
+      labelText,
     };
   }
 
-  function syncOmlxDraftFromView() {
-    if (s5OmlxDraftDirty && s5OmlxDraft) return;
-    const raw = view?.desk?.omlx || defaultOmlxConfig();
-    s5OmlxDraft = {
-      enabled: raw.enabled !== false,
-      base_url: raw.base_url || 'http://127.0.0.1:8000',
-      model: raw.model || '',
-      max_tokens: Number(raw.max_tokens) || 1024,
-      temperature_pct: Number.isFinite(Number(raw.temperature_pct)) ? Number(raw.temperature_pct) : 20,
-      settings_path: raw.settings_path || '',
-    };
+  function syncDefaultCurrencyFromView() {
+    if (s5CurrencyTouched) return;
+    const prefCur = view?.preferences?.default_currency || view?.org_defaults?.default_currency || 'CNY';
+    if (s5Currencies.includes(prefCur)) {
+      s5DealDraft.currency = prefCur;
+      s5CashflowDraft.currency = prefCur;
+    }
+  }
+
+  function syncSettings(settingsPayload) {
+    if (!settingsPayload || !view) return;
+    if (settingsPayload.effective_model) view.effective_model = settingsPayload.effective_model;
+    if (settingsPayload.preferences) view.preferences = settingsPayload.preferences;
+    if (settingsPayload.org_defaults) view.org_defaults = settingsPayload.org_defaults;
+    if (settingsPayload.model && view.desk) view.desk.omlx = settingsPayload.model;
+    if (typeof settingsPayload.can_override_model === 'boolean') {
+      view.can_override_model = settingsPayload.can_override_model;
+    }
+    if (typeof settingsPayload.is_admin === 'boolean') {
+      view.is_admin = settingsPayload.is_admin;
+    }
+    syncDefaultCurrencyFromView();
+    if (isActive()) render();
   }
 
   function formatMinorAmount(minor, currency = 'CNY') {
@@ -3843,7 +3900,7 @@ export function createPersonalDesk({
     return { id: gid, version };
   }
 
-  const s5Currencies = ['CNY', 'USD', 'EUR', 'HKD', 'GBP', 'SGD'];
+  const s5Currencies = ['CNY', 'USD', 'EUR', 'GBP', 'JPY', 'HKD', 'SGD'];
   const s5TaskKinds = () => [
     ['daily_briefing', tr('今日简报', 'Daily Briefing')],
     ['draft_doc', tr('起草文档', 'Draft Doc')],
@@ -3976,196 +4033,51 @@ export function createPersonalDesk({
   }
 
   function renderStage5AssistantTab() {
-    syncOmlxDraftFromView();
-    const omlxCfg = view.desk.omlx || defaultOmlxConfig();
-    const draft = s5OmlxDraft || defaultOmlxConfig();
     const assistantRuns = Array.isArray(view.desk.assistant_runs) ? view.desk.assistant_runs : [];
     const notes = Array.isArray(view.desk.inbox?.notes) ? view.desk.inbox.notes : [];
     const deals = Array.isArray(view.desk.deals) ? view.desk.deals : [];
     const confirmedGoals = confirmedGoalsList();
 
-    // 1. oMLX Connection Bar
-    let connStatusTag;
-    if (s5Discovery) {
-      if (s5Discovery.reachable) {
-        connStatusTag = tag(
-          tr(`oMLX 在线 · ${s5Discovery.latency_ms ?? 0}ms`, `oMLX Online · ${s5Discovery.latency_ms ?? 0}ms`),
-          'green',
-        );
-      } else {
-        connStatusTag = tag(tr('oMLX 离线', 'oMLX Offline'), 'danger');
+    // 1. Slim Single-Row Model Status Bar (full configuration lives in #settings)
+    const modelInfo = effectiveModelInfo();
+    const statusDot = el('span', `pd-model-dot ${modelInfo.statusTone}`);
+    statusDot.setAttribute('aria-hidden', 'true');
+
+    const modelLabelEl = el('span', 'pd-model-label', modelInfo.labelText);
+    if (modelInfo.baseUrl) {
+      modelLabelEl.title = modelInfo.baseUrl;
+    }
+
+    const paramPill = tag(
+      modelInfo.followDefaults
+        ? tr('遵循默认参数', 'Default params')
+        : tr('自定义参数', 'Custom params'),
+      modelInfo.followDefaults ? '' : 'blue',
+    );
+    if (!modelInfo.followDefaults) {
+      const customDesc = [];
+      if (modelInfo.maxTokens != null) customDesc.push(`max_tokens=${modelInfo.maxTokens}`);
+      if (modelInfo.temperaturePct != null) {
+        customDesc.push(`temp=${(modelInfo.temperaturePct / 100).toFixed(2)}`);
       }
-    } else if (omlxCfg.enabled) {
-      connStatusTag = tag(
-        tr('本机回环已启用', 'Loopback Enabled') + (omlxCfg.model ? ' · ' + omlxCfg.model : ''),
-        'blue',
-      );
-    } else {
-      connStatusTag = tag(tr('已停用 · 确定性回退', 'Disabled · Deterministic fallback'));
+      if (customDesc.length) paramPill.title = customDesc.join(' · ');
     }
 
-    const urlInput = input('pd-omlx-url', '', 256);
-    urlInput.type = 'url';
-    urlInput.value = draft.base_url || '';
-    urlInput.autocomplete = 'off';
-    urlInput.autocorrect = 'off';
-    urlInput.autocapitalize = 'none';
-    urlInput.spellcheck = false;
-    urlInput.placeholder = 'http://127.0.0.1:8000';
-    urlInput.addEventListener('input', () => {
-      draft.base_url = urlInput.value;
-      s5OmlxDraftDirty = true;
-    });
-
-    const modelOptions = [['', tr('自动选择首个模型 (Auto)', 'Auto-select first model')]];
-    const seenModels = new Set(['']);
-    for (const m of s5Discovery?.models || []) {
-      if (m && !seenModels.has(m)) {
-        seenModels.add(m);
-        modelOptions.push([m, m]);
-      }
-    }
-    if (draft.model && !seenModels.has(draft.model)) {
-      seenModels.add(draft.model);
-      modelOptions.push([draft.model, draft.model]);
-    }
-    const modelSelect = choice('pd-omlx-model', modelOptions, draft.model);
-    modelSelect.addEventListener('change', () => {
-      draft.model = modelSelect.value;
-      s5OmlxDraftDirty = true;
-    });
-
-    const [enableRow, enableCheck] = checkbox(
-      'pd-omlx-enabled',
-      tr('启用本机 oMLX 推理', 'Enable local oMLX inference'),
-      draft.enabled,
+    const settingsJumpBtn = el(
+      'button',
+      'btn btn-secondary btn-sm pd-model-settings-btn',
+      tr('⚙ 设置模型', '⚙ Model Settings'),
     );
-    enableCheck.addEventListener('change', () => {
-      draft.enabled = enableCheck.checked;
-      s5OmlxDraftDirty = true;
+    settingsJumpBtn.type = 'button';
+    settingsJumpBtn.addEventListener('click', () => {
+      openSettings?.('model');
     });
 
-    const maxTokensInput = input('pd-omlx-max-tokens', '', 6);
-    maxTokensInput.type = 'number';
-    maxTokensInput.min = '128';
-    maxTokensInput.max = '4096';
-    maxTokensInput.step = '64';
-    maxTokensInput.value = String(draft.max_tokens);
-    maxTokensInput.addEventListener('input', () => {
-      draft.max_tokens = Number(maxTokensInput.value) || 1024;
-      s5OmlxDraftDirty = true;
-    });
-
-    const tempInput = input('pd-omlx-temp', '', 3);
-    tempInput.type = 'number';
-    tempInput.min = '0';
-    tempInput.max = '100';
-    tempInput.step = '5';
-    tempInput.value = String(draft.temperature_pct);
-    tempInput.addEventListener('input', () => {
-      draft.temperature_pct = Number(tempInput.value);
-      s5OmlxDraftDirty = true;
-    });
-
-    const settingsPathInput = input('pd-omlx-settings-path', draft.settings_path || '', 1024);
-    settingsPathInput.required = false;
-    settingsPathInput.autocomplete = 'off';
-    settingsPathInput.autocorrect = 'off';
-    settingsPathInput.autocapitalize = 'none';
-    settingsPathInput.spellcheck = false;
-    settingsPathInput.placeholder = '/Users/example/.omlx/settings.json';
-    settingsPathInput.addEventListener('input', () => {
-      draft.settings_path = settingsPathInput.value;
-      s5OmlxDraftDirty = true;
-    });
-
-    const discoverBtn = button(
-      tr('探测本机 oMLX', 'Discover oMLX'),
-      async () => {
-        const targetUrl = urlInput.value.trim();
-        const res = await api('/api/personal/omlx/discover', {
-          method: 'POST',
-          body: targetUrl ? { base_url: targetUrl } : {},
-        });
-        s5Discovery = res;
-        if (res?.base_url) draft.base_url = res.base_url;
-        if (res?.reachable && res.selected_model && (!draft.model || !(res.models || []).includes(draft.model))) {
-          draft.model = res.selected_model;
-          s5OmlxDraftDirty = true;
-        }
-        render();
-        notify?.(
-          res?.reachable
-            ? tr(
-                `本机 oMLX 在线 (${res.latency_ms ?? 0}ms)，发现 ${(res.models || []).length} 个模型。`,
-                `Local oMLX reachable (${res.latency_ms ?? 0}ms), ${(res.models || []).length} model(s) found.`,
-              )
-            : tr(
-                `未检测到本机 oMLX：${res?.error || '连接失败'}（离线时自动走确定性回退）`,
-                `Local oMLX offline: ${res?.error || 'unreachable'} (deterministic fallback remains ready).`,
-              ),
-          res?.reachable ? 'ok' : 'warn',
-        );
-      },
-      'secondary',
+    const modelStatusBar = box(
+      'pd-model-bar',
+      box('pd-model-bar-left', statusDot, modelLabelEl, paramPill),
+      settingsJumpBtn,
     );
-
-    const [omlxForm, omlxSaveBtn] = form(
-      tr('oMLX 本地连接配置', 'oMLX local connection settings'),
-      tr('保存配置', 'Save Config'),
-      async () => {
-        const maxTok = Math.min(4096, Math.max(128, Math.round(Number(maxTokensInput.value) || 1024)));
-        const tempPct = Math.min(100, Math.max(0, Math.round(Number(tempInput.value) || 0)));
-        const settingsPath = settingsPathInput.value.trim();
-        await api('/api/personal/omlx/config', {
-          method: 'POST',
-          body: {
-            enabled: enableCheck.checked,
-            base_url: urlInput.value.trim(),
-            model: modelSelect.value.trim(),
-            max_tokens: maxTok,
-            temperature_pct: tempPct,
-            settings_path: settingsPath || null,
-          },
-        });
-        s5OmlxDraftDirty = false;
-        await load();
-        notify?.(tr('oMLX 连接配置已保存。', 'oMLX configuration saved.'), 'ok');
-      },
-    );
-    omlxForm.action = '/api/personal/omlx/config';
-    omlxSaveBtn.className = 'btn btn-secondary';
-
-    const connBadges = row(connStatusTag);
-    if (s5Discovery?.settings_file_found) {
-      connBadges.append(tag('settings.json', 'blue'));
-    }
-    if (s5Discovery?.reachable && Array.isArray(s5Discovery.models)) {
-      connBadges.append(tag(tr(`${s5Discovery.models.length} 个本地模型`, `${s5Discovery.models.length} local models`)));
-    }
-
-    omlxForm.append(
-      split(el('h3', '', tr('本机 oMLX 连接（仅回环零外传）', 'Local oMLX Connection (Loopback Only)')), connBadges),
-      s5Discovery && !s5Discovery.reachable && s5Discovery.error
-        ? info(tr('探测详情：', 'Discovery note: ') + String(s5Discovery.error))
-        : null,
-      box(
-        'pd-s5-omlx-grid',
-        field(tr('本机 oMLX 地址', 'oMLX Base URL'), urlInput),
-        field(tr('推理模型 (/v1/models)', 'Model (/v1/models)'), modelSelect),
-      ),
-      row(enableRow, discoverBtn, omlxSaveBtn),
-      details(
-        tr('高级推理参数', 'Advanced inference settings'),
-        box(
-          'pd-s5-form-grid',
-          field(tr('最大输出 Tokens (128–4096)', 'Max tokens (128–4096)'), maxTokensInput),
-          field(tr('温度百分比 (0–100)', 'Temperature % (0–100)'), tempInput),
-          field(tr('settings.json 绝对路径（可选，不保存密钥）', 'settings.json absolute path (optional)'), settingsPathInput),
-        ),
-      ),
-    );
-    const connCard = box('pd-s5-subcard', omlxForm);
 
     // 2. Task Composer
     const presetBar = box('pd-s5-presets');
@@ -4179,7 +4091,7 @@ export function createPersonalDesk({
         s5TaskKind = k;
         render();
       });
-      presetBar.append(pbtn);
+      appendNodes(presetBar, pbtn);
     }
 
     const instrInput = input('pd-s5-instruction', s5Instruction, 16000, true);
@@ -4206,7 +4118,7 @@ export function createPersonalDesk({
     // Context chips
     const chipsBox = box('pd-s5-chips');
     if (s5AttachedContexts.length === 0) {
-      chipsBox.append(
+      appendNodes(chipsBox, 
         info(
           tr(
             '可附加收件箱笔记、OPC 商机，或从「企业邮件 / 文档」一键交给 oMLX 助理。',
@@ -4228,7 +4140,7 @@ export function createPersonalDesk({
           );
           render();
         });
-        chipsBox.append(
+        appendNodes(chipsBox, 
           el(
             'span',
             'pd-s5-chip',
@@ -4261,7 +4173,7 @@ export function createPersonalDesk({
           render();
         }
       });
-      contextPickers.append(box('pd-s5-inline-pick', noteSelect, addNoteBtn));
+      appendNodes(contextPickers, box('pd-s5-inline-pick', noteSelect, addNoteBtn));
     }
     if (deals.length > 0) {
       const dealSelect = choice(
@@ -4283,7 +4195,7 @@ export function createPersonalDesk({
           render();
         }
       });
-      contextPickers.append(box('pd-s5-inline-pick', dealSelect, addDealBtn));
+      appendNodes(contextPickers, box('pd-s5-inline-pick', dealSelect, addDealBtn));
     }
 
     const [runForm, runBtn] = form(
@@ -4317,7 +4229,7 @@ export function createPersonalDesk({
       }
     });
 
-    runForm.append(
+    appendNodes(runForm, 
       el('h3', '', tr('任务委派与上下文', 'Task Composer & Context')),
       presetBar,
       field(tr('助理指令', 'Assistant instruction'), instrInput),
@@ -4346,7 +4258,7 @@ export function createPersonalDesk({
 
     const outputCard = box('pd-s5-subcard');
     if (!selectedRun) {
-      outputCard.append(
+      appendNodes(outputCard, 
         el('h3', '', tr('助理输出与动作审批', 'Assistant Output & Action Approvals')),
         info(
           tr(
@@ -4374,14 +4286,22 @@ export function createPersonalDesk({
         tag(selectedRun.model || 'deterministic'),
         selectedRun.fallback_deterministic
           ? tag(tr('离线确定性回退', 'Deterministic Offline Fallback'), 'amber')
-          : tag(tr('本机 oMLX 推理', 'Local oMLX'), 'green'),
+          : modelInfo.mode === 'open_ai_compatible'
+            ? tag(tr('外部 API 模型推理', 'External API Inference'), 'blue')
+            : tag(
+                tr(
+                  '本机推理（无云端 API 计费；设备与电费成本：未知）',
+                  'Local inference (no API fee; power/hardware cost: unknown)',
+                ),
+                'green',
+              ),
         tag(
           `${selectedRun.prompt_tokens || 0}→${selectedRun.completion_tokens || 0} tok · ${selectedRun.elapsed_ms || 0}ms`,
           'pd-tabular',
         ),
       );
       if (selectedRun.goal_key) {
-        metaBadges.append(
+        appendNodes(metaBadges, 
           selectedRun.goal_verified
             ? tag(tr('目标链已校验', 'Goal Verified'), 'green')
             : tag(tr('目标未校验', 'Goal Unverified'), 'amber'),
@@ -4399,7 +4319,7 @@ export function createPersonalDesk({
         download(selectedRun.markdown_body || '', `omlx-${selectedRun.kind}`),
       );
 
-      outputCard.append(
+      appendNodes(outputCard, 
         split(
           el('h3', '', tr('助理输出与动作审批', 'Assistant Output & Action Approvals')),
           tag(tr(`共 ${runsOrdered.length} 次运行`, `${runsOrdered.length} run(s)`)),
@@ -4436,7 +4356,7 @@ export function createPersonalDesk({
         ),
       );
       if (proposed.length === 0) {
-        actionsBox.append(info(tr('本次运行未产生需要审批的副作用动作。', 'No side-effect actions proposed in this run.')));
+        appendNodes(actionsBox, info(tr('本次运行未产生需要审批的副作用动作。', 'No side-effect actions proposed in this run.')));
       } else {
         for (const act of proposed) {
           const [stLabel, stTone] = s5ActionStatusMeta(act.status);
@@ -4484,15 +4404,15 @@ export function createPersonalDesk({
               'secondary',
             );
             rejectActBtn.classList.add('btn-sm');
-            cardEl.append(row(approveActBtn, rejectActBtn));
+            appendNodes(cardEl, row(approveActBtn, rejectActBtn));
           }
-          actionsBox.append(cardEl);
+          appendNodes(actionsBox, cardEl);
         }
       }
-      outputCard.append(actionsBox);
+      appendNodes(outputCard, actionsBox);
     }
 
-    return box('pd-s5-panel-inner pd-stack', connCard, box('pd-s5-two-col', composerCard, outputCard));
+    return box('pd-s5-panel-inner pd-stack', modelStatusBar, box('pd-s5-two-col', composerCard, outputCard));
   }
 
   function renderStage5BriefingTab() {
@@ -4526,7 +4446,7 @@ export function createPersonalDesk({
     ];
     const kpiGrid = box('pd-s5-kpi-grid');
     for (const [lbl, val, tone] of kpiItems) {
-      kpiGrid.append(
+      appendNodes(kpiGrid, 
         box(
           'pd-s5-kpi-card' + (tone ? ' pd-s5-tone-' + tone : ''),
           el('span', 'pd-s5-kpi-label', lbl),
@@ -4606,7 +4526,7 @@ export function createPersonalDesk({
       ),
     );
     if (!activeBriefing) {
-      briefingCard.append(
+      appendNodes(briefingCard, 
         info(
           tr(
             '点击「生成晨报」或「生成晚间复盘」，综合日程、邮件、任务、提醒与 OPC 商机生成结构化简报。',
@@ -4633,9 +4553,9 @@ export function createPersonalDesk({
           s5SelectedBriefingId = bSelect.value;
           render();
         });
-        briefingCard.append(field(tr('历史简报', 'Past briefings'), bSelect));
+        appendNodes(briefingCard, field(tr('历史简报', 'Past briefings'), bSelect));
       }
-      briefingCard.append(
+      appendNodes(briefingCard, 
         row(
           tag(activeBriefing.date_ymd, 'blue'),
           tag(modeMap[activeBriefing.mode] || activeBriefing.mode),
@@ -4707,7 +4627,7 @@ export function createPersonalDesk({
     );
     remForm.action = '/api/personal/reminders';
 
-    remForm.append(
+    appendNodes(remForm, 
       el('h3', '', tr('快捷个人提醒', 'Quick Personal Reminders')),
       box(
         'pd-s5-form-grid',
@@ -4731,7 +4651,7 @@ export function createPersonalDesk({
 
     const remList = box('pd-s5-list');
     if (activeReminders.length === 0) {
-      remList.append(info(tr('当前没有待办提醒。', 'No active reminders right now.')));
+      appendNodes(remList, info(tr('当前没有待办提醒。', 'No active reminders right now.')));
     } else {
       for (const rem of activeReminders) {
         const effDue = rem.snoozed_until || rem.due_at;
@@ -4776,7 +4696,7 @@ export function createPersonalDesk({
         );
         dismissBtn.classList.add('btn-sm');
 
-        remList.append(
+        appendNodes(remList, 
           box(
             'pd-s5-list-item' + (overdue ? ' pd-s5-overdue' : ''),
             split(
@@ -4803,7 +4723,7 @@ export function createPersonalDesk({
 
     const remindersCard = box('pd-s5-subcard', remForm, remList);
     if (closedReminders.length > 0) {
-      remindersCard.append(
+      appendNodes(remindersCard, 
         details(
           tr(`已完成 / 已忽略提醒 (${closedReminders.length})`, `Done & Dismissed (${closedReminders.length})`),
           ...closedReminders.slice(0, 20).map((rem) =>
@@ -4860,7 +4780,7 @@ export function createPersonalDesk({
         notify?.(tr('OPC 商机已更新。', 'OPC deal updated.'), 'ok');
       },
     );
-    editForm.append(
+    appendNodes(editForm, 
       info(`${deal.client_name} · ${deal.project_title} (${deal.currency})`),
       box(
         'pd-s5-form-grid',
@@ -4889,21 +4809,21 @@ export function createPersonalDesk({
     };
     const confirmedGoals = confirmedGoalsList();
 
-    // 1. Multi-currency KPI Strip + Chain Verification + oMLX Free Tokens
+    // 1. Multi-currency KPI Strip + Chain Verification + Honest Inference Accounting (V4.0 Charter)
     const topBadges = row(
       summary.cashflow_chain_valid
         ? tag(
             tr(
-              `SHA-256 账本链已验真 · ${summary.cashflow_entries || 0} 笔`,
-              `SHA-256 Chain Verified · ${summary.cashflow_entries || 0} entries`,
+              `自记经营账本哈希链已验真 · ${summary.cashflow_entries || 0} 笔`,
+              `Self-recorded ledger chain verified · ${summary.cashflow_entries || 0} entries`,
             ),
             'green',
           )
-        : tag(tr('SHA-256 账本链校验异常', 'Cashflow Chain Verification Failed'), 'danger'),
+        : tag(tr('自记账本哈希链校验异常', 'Self-Recorded Ledger Chain Failed'), 'danger'),
       tag(
         tr(
-          `本机 oMLX 零成本推理 · ${summary.omlx_runs_total || 0} 次 / ${(summary.omlx_tokens_total || 0).toLocaleString()} tokens`,
-          `Local oMLX Free · ${summary.omlx_runs_total || 0} runs / ${(summary.omlx_tokens_total || 0).toLocaleString()} tokens`,
+          `本机推理（无云端 API 计费；设备与电费成本：未知） · ${summary.omlx_runs_total || 0} 次 / ${(summary.omlx_tokens_total || 0).toLocaleString()} tokens`,
+          `Local inference (no API fee; power/hardware cost: unknown) · ${summary.omlx_runs_total || 0} runs / ${(summary.omlx_tokens_total || 0).toLocaleString()} tokens`,
         ),
         'blue pd-tabular',
       ),
@@ -4913,28 +4833,56 @@ export function createPersonalDesk({
         : null,
     );
 
+    const ledgerHonestyNotice = box(
+      'pd-ledger-notice',
+      el(
+        'strong',
+        '',
+        tr(
+          '自记经营账本（内部记录，不等同权威外部实收凭证）',
+          'Self-recorded ledger (internal record, not verified external receipt)',
+        ),
+      ),
+      info(
+        tr(
+          '下方多币种汇总与 SHA-256 哈希链条目均为本人录入的内部经营账目，用于自我核对，不构成银行回单、税务发票或权威外部实收凭证。',
+          'The currency totals and SHA-256 hash-chained entries below are self-entered internal bookkeeping records and do not replace verified bank statements, invoices, or external revenue receipts.',
+        ),
+      ),
+    );
+
     const currencyGrid = box('pd-s5-currency-grid');
     const totals = Array.isArray(summary.totals_by_currency) ? summary.totals_by_currency : [];
     if (totals.length === 0) {
-      currencyGrid.append(
+      appendNodes(currencyGrid, 
         box(
           'pd-s5-kpi-card',
-          el('span', 'pd-s5-kpi-label', tr('多币种财务总览', 'Multi-Currency Totals')),
-          info(tr('登记商机或记入账本后自动按币种汇总收入、支出、净现金流与应收款。', 'Totals per currency appear automatically as you add deals or cashflow.')),
+          el(
+            'span',
+            'pd-s5-kpi-label',
+            tr(
+              '自记经营账本多币种汇总（内部记录）',
+              'Self-recorded ledger totals (internal record)',
+            ),
+          ),
+          info(tr('登记商机或记入自记账本后自动按币种汇总收入、支出、净现金流与应收款。', 'Totals per currency appear automatically as you add deals or self-recorded cashflow.')),
         ),
       );
     } else {
       for (const cur of totals) {
-        currencyGrid.append(
+        appendNodes(currencyGrid, 
           box(
             'pd-s5-currency-card',
-            split(el('strong', '', cur.currency), tag(tr('整数分精算', 'Exact minor units'))),
+            split(
+              el('strong', '', cur.currency),
+              tag(tr('自记汇总 · 整数分', 'Self-recorded · exact minor units')),
+            ),
             box(
               'pd-s5-cur-metrics',
-              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('累计收入', 'Revenue')), el('strong', 'pd-tabular pd-s5-val-pos', formatMinorAmount(cur.revenue_minor, cur.currency))),
-              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('累计支出', 'Expense')), el('strong', 'pd-tabular', formatMinorAmount(cur.expense_minor, cur.currency))),
-              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('净现金流', 'Net Cashflow')), el('strong', 'pd-tabular', formatMinorAmount(cur.net_minor, cur.currency))),
-              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('应收余额', 'Receivable')), el('strong', 'pd-tabular pd-s5-val-warn', formatMinorAmount(cur.receivable_minor, cur.currency))),
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('自记收入', 'Recorded Revenue')), el('strong', 'pd-tabular pd-s5-val-pos', formatMinorAmount(cur.revenue_minor, cur.currency))),
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('自记支出', 'Recorded Expense')), el('strong', 'pd-tabular', formatMinorAmount(cur.expense_minor, cur.currency))),
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('自记净额', 'Recorded Net')), el('strong', 'pd-tabular', formatMinorAmount(cur.net_minor, cur.currency))),
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('自记应收', 'Recorded Receivable')), el('strong', 'pd-tabular pd-s5-val-warn', formatMinorAmount(cur.receivable_minor, cur.currency))),
             ),
           ),
         );
@@ -4966,6 +4914,7 @@ export function createPersonalDesk({
     );
     dealCur.addEventListener('change', () => {
       s5DealDraft.currency = dealCur.value;
+      s5CurrencyTouched = true;
     });
 
     const dealQuoted = input('pd-s5-deal-quoted', s5DealDraft.quoted_major, 20);
@@ -5055,7 +5004,7 @@ export function createPersonalDesk({
     );
     dealForm.action = '/api/personal/opc/deals';
 
-    dealForm.append(
+    appendNodes(dealForm, 
       el('h3', '', tr('OPC 客户商机管线', 'OPC Client Deals Pipeline')),
       box(
         'pd-s5-form-grid',
@@ -5077,7 +5026,7 @@ export function createPersonalDesk({
 
     const dealList = box('pd-s5-list');
     if (deals.length === 0) {
-      dealList.append(info(tr('尚无 OPC 客户商机记录。', 'No OPC deals tracked yet.')));
+      appendNodes(dealList, info(tr('尚无 OPC 客户商机记录。', 'No OPC deals tracked yet.')));
     } else {
       const nowMs = Date.now();
       for (const dl of [...deals].reverse()) {
@@ -5128,7 +5077,7 @@ export function createPersonalDesk({
         );
         toOmlxBtn.classList.add('btn-sm');
 
-        dealList.append(
+        appendNodes(dealList, 
           box(
             'pd-s5-list-item',
             split(
@@ -5197,6 +5146,7 @@ export function createPersonalDesk({
     );
     cfCur.addEventListener('change', () => {
       s5CashflowDraft.currency = cfCur.value;
+      s5CurrencyTouched = true;
     });
 
     const cfDeal = choice(
@@ -5219,8 +5169,11 @@ export function createPersonalDesk({
     });
 
     const [cfForm, cfSaveBtn] = form(
-      tr('记入 SHA-256 防篡改收支账本', 'Record SHA-256 hash-chained cashflow entry'),
-      tr('记入防篡改账本', 'Record Cashflow'),
+      tr(
+        '记入自记经营账本（内部记录，不等同权威外部实收凭证）',
+        'Record to self-recorded ledger (internal record, not verified external receipt)',
+      ),
+      tr('记入自记账本', 'Record Entry'),
       async () => {
         const minor = parseMajorToMinor(cfAmount.value, false);
         if (minor === null) {
@@ -5246,13 +5199,20 @@ export function createPersonalDesk({
           memo: '',
         };
         await load();
-        notify?.(tr('已追加 SHA-256 防篡改账本记录。', 'Hash-chained cashflow entry recorded.'), 'ok');
+        notify?.(tr('已追加自记经营账本 SHA-256 记录。', 'Self-recorded SHA-256 ledger entry saved.'), 'ok');
       },
     );
     cfForm.action = '/api/personal/opc/cashflow';
 
-    cfForm.append(
-      el('h3', '', tr('SHA-256 防篡改收支账本', 'SHA-256 Hash-Chained Cashflow Ledger')),
+    appendNodes(cfForm, 
+      el(
+        'h3',
+        '',
+        tr(
+          '自记经营账本（内部记录，不等同权威外部实收凭证）',
+          'Self-recorded ledger (internal record, not verified external receipt)',
+        ),
+      ),
       box(
         'pd-s5-form-grid',
         field(tr('收支方向', 'Kind'), cfKind),
@@ -5271,7 +5231,7 @@ export function createPersonalDesk({
     const dealById = new Map(deals.map((dl) => [dl.id, dl]));
     const cfList = box('pd-s5-list');
     if (cashflow.length === 0) {
-      cfList.append(info(tr('暂无收支账本记录。', 'No cashflow entries yet.')));
+      appendNodes(cfList, info(tr('暂无自记经营账本记录。', 'No self-recorded ledger entries yet.')));
     } else {
       for (const entry of [...cashflow].reverse().slice(0, 30)) {
         const linked = entry.deal_id ? dealById.get(entry.deal_id) : null;
@@ -5281,12 +5241,12 @@ export function createPersonalDesk({
           `#${entry.sequence} · ${(entry.entry_hash || '').slice(0, 12)}…`,
         );
         hashPill.title = `prev: ${entry.prev_hash || ''}\nhash: ${entry.entry_hash || ''}`;
-        cfList.append(
+        appendNodes(cfList, 
           box(
             'pd-s5-list-item',
             split(
               row(
-                tag(entry.kind === 'revenue' ? tr('收入', 'Revenue') : tr('支出', 'Expense'), entry.kind === 'revenue' ? 'green' : 'amber'),
+                tag(entry.kind === 'revenue' ? tr('自记收入', 'Recorded Revenue') : tr('自记支出', 'Recorded Expense'), entry.kind === 'revenue' ? 'green' : 'amber'),
                 tag(s5CashflowCategoryLabel(entry.category)),
                 el('strong', 'pd-tabular', formatMinorAmount(entry.amount_minor, entry.currency)),
               ),
@@ -5306,6 +5266,7 @@ export function createPersonalDesk({
     return box(
       'pd-s5-panel-inner pd-stack',
       topBadges,
+      ledgerHonestyNotice,
       currencyGrid,
       box('pd-s5-two-col', dealsCard, cashflowCard),
     );
@@ -5313,9 +5274,9 @@ export function createPersonalDesk({
 
   function dailyAssistantHub() {
     const tabs = [
-      ['assistant', tr('oMLX 助理委派', 'oMLX Agent Desk')],
+      ['assistant', tr('AI 助理委派', 'AI Agent Desk')],
       ['briefing', tr('今日简报与提醒', 'Today Briefing & Reminders')],
-      ['opc', tr('OPC 客户与账本', 'OPC Deals & Cashflow')],
+      ['opc', tr('OPC 客户与自记账本', 'OPC Deals & Self-Recorded Ledger')],
     ];
 
     const tablist = box('pd-s5-tablist');
@@ -5357,7 +5318,7 @@ export function createPersonalDesk({
           activateTab(tabs[tabs.length - 1][0], true);
         }
       });
-      tablist.append(btn);
+      appendNodes(tablist, btn);
     }
 
     const activePanel = box(
@@ -5378,6 +5339,7 @@ export function createPersonalDesk({
     );
     const overdueCount = view.briefing_stats?.overdue_reminders || 0;
 
+    const hubModelInfo = effectiveModelInfo();
     const hub = el(
       'section',
       'pd-s5-hub',
@@ -5385,14 +5347,14 @@ export function createPersonalDesk({
         box(
           'pd-lines',
           (() => {
-            const h = heading(tr('日常自用 · oMLX 助理与 OPC', 'Daily oMLX Assistant & OPC'));
+            const h = heading(tr('日常自用 · AI 助理与 OPC', 'Daily AI Assistant & OPC'));
             h.id = 'pd-s5-heading';
             return h;
           })(),
           info(
             tr(
-              '本机零成本推理、每日简报提醒、SHA-256 防篡改 OPC 账本与显式人工审批闭环。',
-              'Local loopback oMLX inference, daily briefings & reminders, SHA-256 OPC ledger, and explicit approval.',
+              '本机推理（无云端 API 计费；设备与电费成本：未知）或可配置 API 模型、每日简报提醒、自记经营账本与显式人工审批闭环。',
+              'Local inference (no API fee; power/hardware cost: unknown) or configured API model, daily briefings & reminders, self-recorded ledger, and explicit approval.',
             ),
           ),
         ),
@@ -5402,12 +5364,8 @@ export function createPersonalDesk({
             : null,
           overdueCount > 0 ? tag(tr(`逾期提醒 ${overdueCount}`, `Overdue ${overdueCount}`), 'danger') : null,
           tag(
-            s5Discovery?.reachable
-              ? tr('oMLX 在线', 'oMLX Online')
-              : view.desk.omlx?.enabled !== false
-                ? tr('oMLX 就绪', 'oMLX Ready')
-                : tr('确定性模式', 'Deterministic'),
-            s5Discovery?.reachable ? 'green' : 'blue',
+            hubModelInfo.labelText,
+            hubModelInfo.enabled ? (hubModelInfo.source === 'company_default' ? 'blue' : 'green') : 'amber',
           ),
         ),
       ),
@@ -5497,8 +5455,8 @@ export function createPersonalDesk({
     );
     const left = box('pd-stack'),
       right = box('pd-stack');
-    left.append(intakePanel());
-    right.append(operatingPanel(), intakeReview());
+    appendNodes(left, intakePanel());
+    appendNodes(right, operatingPanel(), intakeReview());
     if (p) {
       const select = choice(
         'pd-project',
@@ -5521,31 +5479,31 @@ export function createPersonalDesk({
         render();
       });
       const fields = box('pd-switch', field(tr('项目', 'Project'), select));
-      if (t) fields.append(field(tr('我的委派', 'Assignment'), picker));
-      left.append(fields);
+      if (t) appendNodes(fields, field(tr('我的委派', 'Assignment'), picker));
+      appendNodes(left, fields);
     }
-    if (!t) left.append(empty());
+    if (!t) appendNodes(left, empty());
     else {
-      left.append(
+      appendNodes(left, 
         !t.cancelled && run?.draft && ['review', 'accepted'].includes(run.status)
           ? deliverable(t, run)
           : preview(t),
       );
-      if (t.runs.length) left.append(history(t));
-      left.append(
+      if (t.runs.length) appendNodes(left, history(t));
+      appendNodes(left, 
         split(
           info(tr('仅本人可访问，链接不授予权限。', 'A private link grants no extra access.')),
           addTaskLink(t, p),
         ),
       );
     }
-    right.append(learning(p));
+    appendNodes(right, learning(p));
     if (view.can_review_workflows)
-      right.append(button(tr('内置流程复盘', 'Workflow review'), workflowHealth));
+      appendNodes(right, button(tr('内置流程复盘', 'Workflow review'), workflowHealth));
     const queue = decisionQueue(d);
-    if (queue) right.append(queue);
+    if (queue) appendNodes(right, queue);
     if (view.demo)
-      right.append(
+      appendNodes(right, 
         card(
           heading(tr('试产与备料', 'Pilot batch')),
           info(
@@ -5582,7 +5540,7 @@ export function createPersonalDesk({
         'rsi.rollback': tr('恢复历史规则', 'Prior rules restored'),
       })[action] || action;
     if (p)
-      right.append(
+      appendNodes(right, 
         details(
           tr('本项目活动', 'Project activity'),
           ...d.events
@@ -5646,5 +5604,6 @@ export function createPersonalDesk({
     focusAssistant,
     openTab,
     refreshIfActive,
+    syncSettings,
   };
 }

@@ -31,7 +31,7 @@ PUBLISH_ORDER = [
     "workdeck-server",
 ]
 
-WEB_FILES = ("index.html", "styles.css", "app.js", "personal.js", "personal.css", "manifest.webmanifest", "icon.svg")
+WEB_FILES = ("index.html", "styles.css", "app.js", "personal.js", "personal.css", "settings.js", "manifest.webmanifest", "icon.svg")
 OPTIONAL_WEB_FILES = ("sw.js",)
 
 

@@ -1257,12 +1257,15 @@ async fn e2e_stage5_mail_draft_task_reject_reminders_deals_goal_conflict_and_ope
     assert_eq!(cf_resp.status, 201);
     assert_eq!(cf_resp.json()?["sequence"], 1);
 
-    // OpenAPI 3.1.0 advertises all 12 Stage 5 endpoints.
+    // OpenAPI 3.1.0 advertises all Stage 5 and Unified Settings endpoints.
     let openapi = http_req(server.addr, "GET", "/api/openapi.json", &[], None)
         .await?
         .json()?;
     let paths = openapi["paths"].as_object().ok_or("openapi paths")?;
     for p in [
+        "/api/settings",
+        "/api/settings/personal",
+        "/api/settings/org-defaults",
         "/api/personal/omlx/discover",
         "/api/personal/omlx/config",
         "/api/personal/assistant/run",
@@ -1280,5 +1283,814 @@ async fn e2e_stage5_mail_draft_task_reject_reminders_deals_goal_conflict_and_ope
     }
 
     mock_task.abort();
+    Ok(())
+}
+
+#[derive(Default)]
+struct CaptureProviderRecorder {
+    model_auth_headers: Vec<Option<String>>,
+    chat_auth_headers: Vec<Option<String>>,
+    chat_bodies: Vec<Value>,
+}
+
+async fn spawn_capturing_provider(
+    recorder: Arc<Mutex<CaptureProviderRecorder>>,
+    model_id: &'static str,
+    required_bearer: Option<String>,
+) -> TestResult<(SocketAddr, JoinHandle<()>)> {
+    let rec_models = Arc::clone(&recorder);
+    let rec_chat = Arc::clone(&recorder);
+    let req_bearer_models = required_bearer.clone();
+    let req_bearer_chat = required_bearer;
+
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let rec = Arc::clone(&rec_models);
+                let expected = req_bearer_models.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToOwned::to_owned);
+                    if let Ok(mut guard) = rec.lock() {
+                        guard.model_auth_headers.push(auth.clone());
+                    }
+                    if let Some(ref want) = expected {
+                        if auth.as_deref() != Some(want.as_str()) {
+                            return (
+                                axum::http::StatusCode::UNAUTHORIZED,
+                                Json(json!({ "error": "unauthorized" })),
+                            );
+                        }
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({
+                            "object": "list",
+                            "data": [{ "id": model_id, "object": "model" }]
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let rec = Arc::clone(&rec_chat);
+                let expected = req_bearer_chat.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToOwned::to_owned);
+                    if let Ok(mut guard) = rec.lock() {
+                        guard.chat_auth_headers.push(auth.clone());
+                        guard.chat_bodies.push(body.clone());
+                    }
+                    if let Some(ref want) = expected {
+                        if auth.as_deref() != Some(want.as_str()) {
+                            return (
+                                axum::http::StatusCode::UNAUTHORIZED,
+                                Json(json!({ "error": "unauthorized" })),
+                            );
+                        }
+                    }
+                    let user_content = body["messages"][1]["content"].as_str().unwrap_or("");
+                    let content = if user_content.contains("briefing") {
+                        format!("# Daily Briefing ({model_id})\n\n- All priorities captured.")
+                    } else {
+                        json!({
+                            "title": format!("Synthesis from {model_id}"),
+                            "summary": "Verified multi-provider completion.",
+                            "markdown_body": "# Verified Output\n\nProvider responded cleanly.",
+                            "key_points": ["Default parameters honored"],
+                            "open_questions": [],
+                            "proposed_actions": []
+                        })
+                        .to_string()
+                    };
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({
+                            "id": "chatcmpl-capture-1",
+                            "model": model_id,
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": content
+                                }
+                            }],
+                            "usage": {
+                                "prompt_tokens": 42,
+                                "completion_tokens": 24
+                            }
+                        })),
+                    )
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((addr, handle))
+}
+
+#[tokio::test]
+async fn e2e_settings_default_follow_params_openai_compatible_and_preferences() -> TestResult {
+    let data_dir = TempDir::new("settings-data")?;
+    let authority_dir = TempDir::new("settings-auth")?;
+
+    let recorder = Arc::new(Mutex::new(CaptureProviderRecorder::default()));
+    let (mock_addr, mock_handle) =
+        spawn_capturing_provider(Arc::clone(&recorder), "qwen3-capture", None).await?;
+
+    let server = spawn_server(
+        Some(data_dir.path().to_owned()),
+        Some(authority_dir.path().to_owned()),
+    )
+    .await?;
+    let cookie = setup_owner(server.addr).await?;
+    let auth_hdr = [("Cookie", cookie.as_str())];
+
+    // Verify embedded /settings.js asset is served cleanly.
+    let settings_js = http_req(server.addr, "GET", "/settings.js", &[], None).await?;
+    assert_eq!(settings_js.status, 200);
+    assert!(settings_js
+        .headers
+        .get("content-type")
+        .is_some_and(|v| v.contains("javascript")));
+    assert!(settings_js.text()?.contains("createSettingsCenter"));
+
+    // (a) Default LocalOmlx omits BOTH "max_tokens" and "temperature" from /v1/chat/completions JSON!
+    let save_default_local = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "provider_name": "oMLX",
+                "base_url": format!("http://{mock_addr}"),
+                "model": "qwen3-capture"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(
+        save_default_local.status,
+        200,
+        "save default local: {}",
+        save_default_local.text()?
+    );
+    let settings_a = save_default_local.json()?;
+    assert_eq!(settings_a["model"]["follow_provider_defaults"], true);
+    assert!(settings_a["model"].get("max_tokens").is_none());
+    assert!(settings_a["model"].get("temperature_pct").is_none());
+    assert_eq!(settings_a["effective_model"]["source"], "personal");
+    assert_eq!(
+        settings_a["effective_model"]["follow_provider_defaults"],
+        true
+    );
+    assert_eq!(settings_a["authority_anchor"]["active"], true);
+    assert_eq!(settings_a["authority_anchor"]["detached"], true);
+    assert!(settings_a["authority_anchor"]["path"].is_string());
+
+    let run_a = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/assistant/run",
+        &auth_hdr,
+        Some(&json!({
+            "kind": "custom",
+            "instruction": "Verify omitted default inference parameters"
+        })),
+    )
+    .await?;
+    assert_eq!(run_a.status, 200, "run_a: {}", run_a.text()?);
+    assert_eq!(run_a.json()?["fallback_deterministic"], false);
+
+    {
+        let guard = recorder.lock().map_err(|_| "lock poisoned")?;
+        let captured = guard.chat_bodies.last().ok_or("missing chat body a")?;
+        assert!(
+            captured.get("max_tokens").is_none(),
+            "max_tokens MUST be omitted when None, got: {captured}"
+        );
+        assert!(
+            captured.get("temperature").is_none(),
+            "temperature MUST be omitted when None, got: {captured}"
+        );
+    }
+
+    // (b) Explicit override (max_tokens: 512, temperature_pct: 35) sends "max_tokens": 512 and "temperature" (~0.35).
+    let save_override = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "provider_name": "oMLX",
+                "base_url": format!("http://{mock_addr}"),
+                "model": "qwen3-capture",
+                "max_tokens": 512,
+                "temperature_pct": 35
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(save_override.status, 200, "{}", save_override.text()?);
+    let settings_b = save_override.json()?;
+    assert_eq!(settings_b["model"]["follow_provider_defaults"], false);
+    assert_eq!(settings_b["model"]["max_tokens"], 512);
+    assert_eq!(settings_b["model"]["temperature_pct"], 35);
+
+    let run_b = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/assistant/run",
+        &auth_hdr,
+        Some(&json!({
+            "kind": "custom",
+            "instruction": "Verify explicit max_tokens and temperature override"
+        })),
+    )
+    .await?;
+    assert_eq!(run_b.status, 200, "run_b: {}", run_b.text()?);
+    assert_eq!(run_b.json()?["fallback_deterministic"], false);
+
+    {
+        let guard = recorder.lock().map_err(|_| "lock poisoned")?;
+        let captured = guard.chat_bodies.last().ok_or("missing chat body b")?;
+        assert_eq!(captured["max_tokens"], 512);
+        let temp = captured["temperature"]
+            .as_f64()
+            .ok_or("missing temperature number")?;
+        assert!((temp - 0.35).abs() < 1e-6, "unexpected temperature: {temp}");
+    }
+
+    // (c) OpenAiCompatible (loopback mock server with /v1 suffix):
+    //     - SSRF rejection on metadata & remote plain HTTP URLs.
+    let bad_ssrf = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/omlx/discover",
+        &auth_hdr,
+        Some(&json!({
+            "provider_mode": "openai_compatible",
+            "base_url": "https://169.254.169.254/v1"
+        })),
+    )
+    .await?;
+    assert_eq!(bad_ssrf.status, 400);
+
+    let personal_secret = format!("sk-ephemeral-personal-{}", Uuid::new_v4());
+    let expected_bearer = format!("Bearer {personal_secret}");
+    let openai_base = format!("http://{mock_addr}/v1");
+
+    // Pre-save discovery with inline api_key.
+    let discover_pre = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/omlx/discover",
+        &auth_hdr,
+        Some(&json!({
+            "provider_mode": "openai_compatible",
+            "base_url": openai_base,
+            "api_key": personal_secret
+        })),
+    )
+    .await?;
+    assert_eq!(discover_pre.status, 200, "{}", discover_pre.text()?);
+    assert!(!discover_pre.text()?.contains(&personal_secret));
+    let discover_pre_json = discover_pre.json()?;
+    assert_eq!(discover_pre_json["reachable"], true);
+    assert_eq!(discover_pre_json["models"][0], "qwen3-capture");
+    assert_eq!(discover_pre_json["settings_file_found"], false);
+
+    // Save OpenAiCompatible config with API key (default params omitted).
+    let save_openai = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "openai_compatible",
+                "enabled": true,
+                "provider_name": "Example Cloud",
+                "base_url": openai_base,
+                "model": "qwen3-capture",
+                "api_key": personal_secret
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(save_openai.status, 200, "{}", save_openai.text()?);
+    assert!(!save_openai.text()?.contains(&personal_secret));
+
+    // Verify GET /api/settings and GET /api/personal NEVER leak raw key and show api_key_configured: true.
+    let get_settings = http_req(server.addr, "GET", "/api/settings", &auth_hdr, None).await?;
+    assert_eq!(get_settings.status, 200);
+    let settings_raw = get_settings.text()?;
+    assert!(!settings_raw.contains(&personal_secret));
+    let settings_json = get_settings.json()?;
+    assert_eq!(settings_json["model"]["api_key_configured"], true);
+    assert_eq!(
+        settings_json["model"]["provider_mode"],
+        "open_ai_compatible"
+    );
+    assert_eq!(settings_json["model"]["follow_provider_defaults"], true);
+    assert_eq!(settings_json["effective_model"]["source"], "personal");
+    assert_eq!(settings_json["effective_model"]["api_key_configured"], true);
+
+    let get_personal = http_req(server.addr, "GET", "/api/personal", &auth_hdr, None).await?;
+    assert_eq!(get_personal.status, 200);
+    let personal_raw = get_personal.text()?;
+    assert!(!personal_raw.contains(&personal_secret));
+    let personal_json = get_personal.json()?;
+    assert!(personal_json["desk"]["omlx"].get("api_key").is_none());
+    assert_eq!(personal_json["model"]["api_key_configured"], true);
+    assert_eq!(personal_json["effective_model"]["source"], "personal");
+    assert_eq!(personal_json["is_admin"], true);
+    assert_eq!(personal_json["can_override_model"], true);
+    assert_eq!(personal_json["demo"], false);
+
+    // Post-save discover without inline api_key reuses stored server-side key.
+    let discover_saved = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/omlx/discover",
+        &auth_hdr,
+        Some(&json!({})),
+    )
+    .await?;
+    assert_eq!(discover_saved.status, 200);
+    assert!(!discover_saved.text()?.contains(&personal_secret));
+    assert_eq!(discover_saved.json()?["reachable"], true);
+
+    // Run assistant & daily briefing against OpenAiCompatible provider.
+    let run_c = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/assistant/run",
+        &auth_hdr,
+        Some(&json!({
+            "kind": "draft_doc",
+            "instruction": "Verify OpenAI-compatible bearer auth and smart /v1 joining"
+        })),
+    )
+    .await?;
+    assert_eq!(run_c.status, 200, "run_c: {}", run_c.text()?);
+    assert_eq!(run_c.json()?["fallback_deterministic"], false);
+
+    let brief_c = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/briefing/generate",
+        &auth_hdr,
+        Some(&json!({ "mode": "adhoc" })),
+    )
+    .await?;
+    assert_eq!(brief_c.status, 200, "brief_c: {}", brief_c.text()?);
+    assert_eq!(brief_c.json()?["generated_by"], "openai:qwen3-capture");
+
+    {
+        let guard = recorder.lock().map_err(|_| "lock poisoned")?;
+        assert_eq!(
+            guard.model_auth_headers.last().and_then(|o| o.as_deref()),
+            Some(expected_bearer.as_str())
+        );
+        assert_eq!(
+            guard.chat_auth_headers.last().and_then(|o| o.as_deref()),
+            Some(expected_bearer.as_str())
+        );
+    }
+
+    // Clear API key via clear_api_key: true.
+    let clear_key = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "openai_compatible",
+                "enabled": true,
+                "provider_name": "Example Cloud",
+                "base_url": openai_base,
+                "model": "qwen3-capture",
+                "clear_api_key": true
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(clear_key.status, 200, "{}", clear_key.text()?);
+    let cleared_json = clear_key.json()?;
+    assert_eq!(cleared_json["model"]["api_key_configured"], false);
+    assert_eq!(cleared_json["effective_model"]["api_key_configured"], false);
+
+    let run_after_clear = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/assistant/run",
+        &auth_hdr,
+        Some(&json!({
+            "kind": "custom",
+            "instruction": "Verify cleared key sends no Authorization header"
+        })),
+    )
+    .await?;
+    assert_eq!(run_after_clear.status, 200);
+    {
+        let guard = recorder.lock().map_err(|_| "lock poisoned")?;
+        assert!(guard
+            .chat_auth_headers
+            .last()
+            .and_then(|o| o.as_deref())
+            .is_none());
+    }
+
+    // (e) POST /api/settings/personal updates & persists preferences across restart!
+    let save_prefs = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &auth_hdr,
+        Some(&json!({
+            "preferences": {
+                "onboarding_completed": true,
+                "default_currency": "USD",
+                "default_language": "en",
+                "landing_view": "tasks",
+                "desktop_notifications": true,
+                "briefing_hour_local": 8
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(save_prefs.status, 200, "{}", save_prefs.text()?);
+    let prefs_json = save_prefs.json()?;
+    assert_eq!(prefs_json["preferences"]["onboarding_completed"], true);
+    assert_eq!(prefs_json["preferences"]["default_currency"], "USD");
+    assert_eq!(prefs_json["preferences"]["default_language"], "en");
+    assert_eq!(prefs_json["preferences"]["landing_view"], "tasks");
+    assert_eq!(prefs_json["preferences"]["desktop_notifications"], true);
+    assert_eq!(prefs_json["preferences"]["briefing_hour_local"], 8);
+
+    // Restart server and confirm preferences + cleared key persisted cleanly.
+    drop(server);
+    let restarted = spawn_server(
+        Some(data_dir.path().to_owned()),
+        Some(authority_dir.path().to_owned()),
+    )
+    .await?;
+    let persisted = http_req(restarted.addr, "GET", "/api/settings", &auth_hdr, None)
+        .await?
+        .json()?;
+    assert_eq!(persisted["preferences"]["onboarding_completed"], true);
+    assert_eq!(persisted["preferences"]["default_currency"], "USD");
+    assert_eq!(persisted["preferences"]["default_language"], "en");
+    assert_eq!(persisted["preferences"]["landing_view"], "tasks");
+    assert_eq!(persisted["model"]["api_key_configured"], false);
+
+    mock_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_settings_org_defaults_company_model_rbac_and_inheritance() -> TestResult {
+    let data_dir = TempDir::new("orgdef-data")?;
+    let authority_dir = TempDir::new("orgdef-auth")?;
+
+    let company_key = format!("sk-company-secret-{}", Uuid::new_v4());
+    let expected_bearer = format!("Bearer {company_key}");
+    let recorder = Arc::new(Mutex::new(CaptureProviderRecorder::default()));
+    let (company_addr, company_handle) = spawn_capturing_provider(
+        Arc::clone(&recorder),
+        "company-llm-v1",
+        Some(expected_bearer.clone()),
+    )
+    .await?;
+
+    let server = spawn_server(
+        Some(data_dir.path().to_owned()),
+        Some(authority_dir.path().to_owned()),
+    )
+    .await?;
+    let owner_cookie = setup_owner(server.addr).await?;
+    let owner_hdr = [("Cookie", owner_cookie.as_str())];
+
+    // Invite & register a regular Member (bob@example.com).
+    let invite_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/org/invites",
+        &owner_hdr,
+        Some(&json!({ "email": "bob@example.com", "role": "member" })),
+    )
+    .await?;
+    assert_eq!(invite_resp.status, 201, "invite: {}", invite_resp.text()?);
+    let invite_code = invite_resp.json()?["invite"]["code"]
+        .as_str()
+        .ok_or("missing invite code")?
+        .to_owned();
+
+    let bob_reg = http_req(
+        server.addr,
+        "POST",
+        "/api/auth/register",
+        &[],
+        Some(&json!({
+            "invite_code": invite_code,
+            "display_name": "Bob Member",
+            "email": "bob@example.com",
+            "password": format!("pw-bob-{}", Uuid::new_v4())
+        })),
+    )
+    .await?;
+    assert_eq!(bob_reg.status, 201, "bob register: {}", bob_reg.text()?);
+    let bob_cookie = extract_cookie(&bob_reg)?;
+    let bob_hdr = [("Cookie", bob_cookie.as_str())];
+
+    let org_defaults_payload = json!({
+        "default_language": "en",
+        "default_currency": "USD",
+        "default_landing_view": "messenger",
+        "allow_personal_model_override": false,
+        "default_model": {
+            "provider_mode": "openai_compatible",
+            "enabled": true,
+            "provider_name": "Company Gateway",
+            "base_url": format!("http://{company_addr}/v1"),
+            "model": "company-llm-v1",
+            "api_key": company_key
+        }
+    });
+
+    // (d1) Regular member MUST get 403 Forbidden on POST /api/settings/org-defaults and org_defaults probe!
+    let member_org_update = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/org-defaults",
+        &bob_hdr,
+        Some(&org_defaults_payload),
+    )
+    .await?;
+    assert_eq!(member_org_update.status, 403);
+
+    let member_org_probe = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/omlx/discover",
+        &bob_hdr,
+        Some(&json!({ "scope": "org_defaults" })),
+    )
+    .await?;
+    assert_eq!(member_org_probe.status, 403);
+
+    // (d2) Admin/Owner sets OrgDefaultsConfig via POST /api/settings/org-defaults.
+    let admin_org_update = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/org-defaults",
+        &owner_hdr,
+        Some(&org_defaults_payload),
+    )
+    .await?;
+    assert_eq!(
+        admin_org_update.status,
+        200,
+        "admin org defaults: {}",
+        admin_org_update.text()?
+    );
+    assert!(!admin_org_update.text()?.contains(&company_key));
+    let org_updated_json = admin_org_update.json()?;
+    assert_eq!(
+        org_updated_json["org_defaults"]["allow_personal_model_override"],
+        false
+    );
+    assert_eq!(
+        org_updated_json["org_defaults"]["default_model"]["api_key_configured"],
+        true
+    );
+
+    // Admin can probe org_defaults using the saved server-side company key.
+    let admin_org_probe = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/omlx/discover",
+        &owner_hdr,
+        Some(&json!({ "scope": "org_defaults" })),
+    )
+    .await?;
+    assert_eq!(admin_org_probe.status, 200, "{}", admin_org_probe.text()?);
+    assert!(!admin_org_probe.text()?.contains(&company_key));
+    assert_eq!(admin_org_probe.json()?["reachable"], true);
+    assert_eq!(admin_org_probe.json()?["selected_model"], "company-llm-v1");
+
+    // (d3) Member inspects GET /api/settings and GET /api/personal:
+    //      - sees effective_model.source == "company_default"
+    //      - can_override_model == false, is_admin == false
+    //      - NEVER receives company API key!
+    let bob_settings = http_req(server.addr, "GET", "/api/settings", &bob_hdr, None).await?;
+    assert_eq!(bob_settings.status, 200);
+    assert!(!bob_settings.text()?.contains(&company_key));
+    let bob_settings_json = bob_settings.json()?;
+    assert_eq!(bob_settings_json["is_admin"], false);
+    assert_eq!(bob_settings_json["can_override_model"], false);
+    assert_eq!(
+        bob_settings_json["effective_model"]["source"],
+        "company_default"
+    );
+    assert_eq!(
+        bob_settings_json["effective_model"]["model"],
+        "company-llm-v1"
+    );
+    assert_eq!(
+        bob_settings_json["effective_model"]["api_key_configured"],
+        true
+    );
+    assert!(bob_settings_json["authority_anchor"]["path"].is_null());
+
+    let bob_personal = http_req(server.addr, "GET", "/api/personal", &bob_hdr, None).await?;
+    assert_eq!(bob_personal.status, 200);
+    assert!(!bob_personal.text()?.contains(&company_key));
+    let bob_personal_json = bob_personal.json()?;
+    assert_eq!(bob_personal_json["is_admin"], false);
+    assert_eq!(bob_personal_json["can_override_model"], false);
+    assert_eq!(
+        bob_personal_json["effective_model"]["source"],
+        "company_default"
+    );
+
+    // (d4) Member gets 403 Forbidden trying to override personal model (both /api/settings/personal and /api/personal/omlx/config).
+    let bob_override_settings = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &bob_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "base_url": "http://127.0.0.1:8000"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(bob_override_settings.status, 403);
+
+    let bob_override_legacy = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/omlx/config",
+        &bob_hdr,
+        Some(&json!({
+            "provider_mode": "openai_compatible",
+            "enabled": true,
+            "base_url": format!("http://{company_addr}/v1")
+        })),
+    )
+    .await?;
+    assert_eq!(bob_override_legacy.status, 403);
+
+    // Member CAN still update personal UI preferences when model override is locked.
+    let bob_prefs_ok = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &bob_hdr,
+        Some(&json!({
+            "preferences": {
+                "onboarding_completed": true,
+                "default_currency": "EUR",
+                "default_language": "en",
+                "landing_view": "messenger"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(bob_prefs_ok.status, 200, "{}", bob_prefs_ok.text()?);
+    assert_eq!(
+        bob_prefs_ok.json()?["preferences"]["default_currency"],
+        "EUR"
+    );
+
+    // (d5) Member probes company_default (without seeing key; spoofed base_url is ignored!)
+    //      and runs assistant + daily briefing via CompanyDefault.
+    let bob_company_probe = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/omlx/discover",
+        &bob_hdr,
+        Some(&json!({
+            "scope": "company_default",
+            "base_url": "https://attacker.example.com/v1"
+        })),
+    )
+    .await?;
+    assert_eq!(
+        bob_company_probe.status,
+        200,
+        "{}",
+        bob_company_probe.text()?
+    );
+    assert!(!bob_company_probe.text()?.contains(&company_key));
+    assert_eq!(bob_company_probe.json()?["reachable"], true);
+    assert_eq!(
+        bob_company_probe.json()?["selected_model"],
+        "company-llm-v1"
+    );
+
+    let bob_run = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/assistant/run",
+        &bob_hdr,
+        Some(&json!({
+            "kind": "research_memo",
+            "instruction": "Run via inherited company default model"
+        })),
+    )
+    .await?;
+    assert_eq!(bob_run.status, 200, "bob run: {}", bob_run.text()?);
+    assert!(!bob_run.text()?.contains(&company_key));
+    let bob_run_json = bob_run.json()?;
+    assert_eq!(bob_run_json["fallback_deterministic"], false);
+    assert_eq!(bob_run_json["model"], "company-llm-v1");
+
+    let bob_brief = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/briefing/generate",
+        &bob_hdr,
+        Some(&json!({ "mode": "morning" })),
+    )
+    .await?;
+    assert_eq!(bob_brief.status, 200, "bob brief: {}", bob_brief.text()?);
+    assert_eq!(bob_brief.json()?["generated_by"], "company:company-llm-v1");
+
+    {
+        let guard = recorder.lock().map_err(|_| "lock poisoned")?;
+        assert_eq!(
+            guard.chat_auth_headers.last().and_then(|o| o.as_deref()),
+            Some(expected_bearer.as_str())
+        );
+        let captured = guard
+            .chat_bodies
+            .last()
+            .ok_or("missing company chat body")?;
+        assert!(captured.get("max_tokens").is_none());
+        assert!(captured.get("temperature").is_none());
+    }
+
+    // Verify Cordon audit chain stayed valid and never logged raw company_key.
+    let audit_resp = http_req(
+        server.addr,
+        "GET",
+        "/api/admin/audit/verify",
+        &owner_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(audit_resp.status, 200);
+    assert_eq!(audit_resp.json()?["cordon_audit"]["valid"], true);
+
+    let audit_list = http_req(server.addr, "GET", "/api/audit", &owner_hdr, None).await?;
+    assert_eq!(audit_list.status, 200);
+    assert!(!audit_list.text()?.contains(&company_key));
+
+    // Verify org_defaults persists across server restart.
+    drop(server);
+    let restarted = spawn_server(
+        Some(data_dir.path().to_owned()),
+        Some(authority_dir.path().to_owned()),
+    )
+    .await?;
+    let bob_after_restart = http_req(restarted.addr, "GET", "/api/settings", &bob_hdr, None)
+        .await?
+        .json()?;
+    assert_eq!(
+        bob_after_restart["effective_model"]["source"],
+        "company_default"
+    );
+    assert_eq!(bob_after_restart["can_override_model"], false);
+    assert_eq!(
+        bob_after_restart["org_defaults"]["default_model"]["api_key_configured"],
+        true
+    );
+
+    company_handle.abort();
     Ok(())
 }

@@ -13,6 +13,10 @@ const WEB_FILES: &[(&str, &str)] = &[
     ),
     ("personal.js", "export function createPersonalDesk() {return {open(){},reset(){},pause(){},translate(){}}}"),
     ("personal.css", "/* Optional personal layout */"),
+    (
+        "settings.js",
+        "export function createSettingsCenter() { return { open() {}, reset() {}, translate() {}, checkFirstRun() {}, refresh() {} }; }\n",
+    ),
     ("styles.css", "body{font-family:system-ui,sans-serif;margin:2rem}\n"),
     ("app.js", "// Workdeck minimal fallback console.\n"),
     ("sw.js", "// Workdeck minimal service worker fallback.\n"),

@@ -34,8 +34,9 @@ use crate::infra::{
     ServerHealthStatus, UpsertManagedDomainInput, UpsertManagedServerInput,
 };
 use crate::integrations::{
-    validate_llm_config, validate_oidc_config, validate_registration_policy, LlmProviderConfig,
-    OidcProviderConfig, PublicLlmConfigView, PublicOidcConfigView, RegistrationPolicyConfig,
+    validate_llm_config, validate_oidc_config, validate_org_defaults, validate_registration_policy,
+    LlmProviderConfig, OidcProviderConfig, OrgDefaultsConfig, OrgDefaultsUpdate,
+    PublicLlmConfigView, PublicOidcConfigView, PublicOrgDefaultsView, RegistrationPolicyConfig,
 };
 use crate::mail::{
     generate_ics_invite, InboundMailInput, MailDeliveryMode, MailFolder, MailMessage, MailStore,
@@ -155,6 +156,7 @@ pub struct WorkspaceStore {
     mail: MailStore,
     drive: DriveStore,
     registration_policy: RegistrationPolicyConfig,
+    org_defaults: OrgDefaultsConfig,
     infra: InfraManager,
 }
 
@@ -188,6 +190,7 @@ impl Default for WorkspaceStore {
             mail: MailStore::new(),
             drive: DriveStore::new(),
             registration_policy: RegistrationPolicyConfig::default(),
+            org_defaults: OrgDefaultsConfig::default(),
             infra: InfraManager::new(),
         }
     }
@@ -238,6 +241,7 @@ impl WorkspaceStore {
             drive_folders: self.drive.folders().to_vec(),
             drive_files: self.drive.files().to_vec(),
             registration_policy: self.registration_policy.clone(),
+            org_defaults: self.org_defaults.clone(),
             infra: self.infra.clone(),
         }
     }
@@ -252,6 +256,7 @@ impl WorkspaceStore {
             )));
         }
         snapshot.personal.validate()?;
+        validate_org_defaults(&snapshot.org_defaults)?;
         let mut store = Self {
             personal: snapshot.personal,
             organization_name: snapshot.organization_name,
@@ -284,6 +289,7 @@ impl WorkspaceStore {
             mail: MailStore::from_messages(snapshot.mail_messages),
             drive: DriveStore::from_parts(snapshot.drive_folders, snapshot.drive_files),
             registration_policy: snapshot.registration_policy,
+            org_defaults: snapshot.org_defaults,
             infra: snapshot.infra,
         };
 
@@ -3083,6 +3089,64 @@ impl WorkspaceStore {
         validate_registration_policy(&config)?;
         self.registration_policy = config;
         Ok(self.registration_policy.clone())
+    }
+
+    /// Returns the internal [`OrgDefaultsConfig`] (server runtime only; may contain
+    /// a server-side `default_model.api_key` — use [`WorkspaceStore::public_org_defaults`]
+    /// for public API responses).
+    pub fn org_defaults(&self) -> OrgDefaultsConfig {
+        self.org_defaults.clone()
+    }
+
+    /// Returns the secret-free [`PublicOrgDefaultsView`].
+    pub fn public_org_defaults(&self) -> PublicOrgDefaultsView {
+        self.org_defaults.to_public_view()
+    }
+
+    /// Enforces Admin/Owner authorization, applies and validates `update` onto
+    /// `self.org_defaults` (safely preserving or clearing `default_model.api_key`),
+    /// and returns `(PublicOrgDefaultsView, AuditEvent)` for Cordon audit recording.
+    pub fn update_org_defaults(
+        &mut self,
+        actor_id: &str,
+        update: OrgDefaultsUpdate,
+    ) -> Result<(PublicOrgDefaultsView, AuditEvent), WorkdeckError> {
+        let actor_trimmed = actor_id.trim();
+        if actor_trimmed.is_empty() {
+            return Err(WorkdeckError::InvalidInput(
+                "actor_id must not be empty".into(),
+            ));
+        }
+        let actor = self
+            .get_user(actor_trimmed)
+            .filter(|u| u.active && u.role.is_admin_or_owner())
+            .ok_or_else(|| {
+                WorkdeckError::Forbidden(
+                    "only active workspace Admins or Owners may update organization defaults"
+                        .into(),
+                )
+            })?;
+
+        let next = update.apply_onto(&self.org_defaults)?;
+        let public = next.to_public_view();
+        let params_value = serde_json::to_value(&public).map_err(|err| {
+            WorkdeckError::Internal(format!(
+                "failed to serialize org defaults audit view: {err}"
+            ))
+        })?;
+        let params_digest = canonical_json_digest(&params_value)?;
+        let audit_event = AuditEvent {
+            principal_id: actor.email,
+            agent_id: None,
+            action: "office.org_defaults.update".to_string(),
+            risk_tier: Some(RiskTier::L2HumanConsent),
+            params_digest,
+            consent_nonce: None,
+            outcome: AuditOutcome::Allowed,
+        };
+
+        self.org_defaults = next;
+        Ok((public, audit_event))
     }
 
     // -------------------------------------------------------------------------

@@ -203,6 +203,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   min-block-size: 100vh;
@@ -524,6 +528,51 @@ code {
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
+}
+
+.card-actions-primary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+.btn-grow {
+  flex: 1 1 210px;
+  min-inline-size: 0;
+  white-space: normal;
+  text-align: center;
+}
+
+.btn-settings-inline {
+  flex: 0 0 auto;
+  padding-inline: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.btn-settings-inline:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.btn-settings-subtle {
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  border-color: var(--emerald-border);
+  padding-inline: 0.85rem;
+}
+
+.btn-settings-subtle:hover:not(:disabled) {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: 1em;
+  line-height: 1;
 }
 
 .storage-hints {

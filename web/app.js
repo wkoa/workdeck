@@ -5,7 +5,9 @@
 'use strict';
 
 import { createPersonalDesk } from './personal.js';
+import { createSettingsCenter } from './settings.js';
 let personalDesk;
+let settingsCenter;
 
 // ============================================================================
 // Constants & TPVF Binary Video Frame Codec (telepane-proto / TelepaneFrameCodec.kt)
@@ -33,6 +35,7 @@ const VALID_VIEWS = [
   'copilot',
   'infra',
   'directory',
+  'settings',
 ];
 
 const QUICK_EMOJIS = ['👍', '✅', '🚀', '👀', '❤️'];
@@ -66,6 +69,9 @@ const I18N = {
     'nav.copilot': 'Copilot, SOPs & Audit',
     'nav.infra': 'Servers & Domains',
     'nav.directory': 'Directory & Admin',
+    'nav.settings': 'Settings',
+    'settings.title': 'Settings',
+    'settings.subtitle': 'Manage personal workspace preferences, AI model providers, organization defaults, and security governance.',
     'kpi.panelsOnline': 'Panels Online',
     'kpi.pendingApprovals': 'Pending Approvals',
     'kpi.sopGates': 'SOP Gates',
@@ -710,6 +716,9 @@ const I18N = {
     'nav.copilot': 'AI 助手与 SOP',
     'nav.infra': '服务器与域名运维',
     'nav.directory': '通讯录与管理',
+    'nav.settings': '设置',
+    'settings.title': '设置中心',
+    'settings.subtitle': '管理个人工作台偏好、AI 模型与 API 接入、公司默认设置及安全治理状态。',
     'kpi.panelsOnline': '在线会议屏',
     'kpi.pendingApprovals': '待处理审批',
     'kpi.sopGates': 'SOP 人工门控',
@@ -1588,6 +1597,7 @@ function formatBytes(size) {
 const state = {
   lang: 'en',
   activeView: 'panels',
+  landingAppliedForUser: null,
   mobileNavOpen: false,
   serverVersion: null,
   serverVersionMeta: '',
@@ -1829,6 +1839,7 @@ function applyI18n() {
   renderAuthRegisterPolicyUI();
   renderTotpDialog();
   personalDesk?.translate();
+  settingsCenter?.translate();
 }
 
 function initLanguageToggle() {
@@ -1877,8 +1888,10 @@ async function apiRequest(path, options = {}) {
   if (!resp.ok) {
     if (resp.status === 401 && !path.startsWith('/api/auth/')) {
       state.auth.authenticated = false;
+      state.landingAppliedForUser = null;
       disconnectWorkspaceWebSocket(true);
       personalDesk?.reset();
+      settingsCenter?.reset();
       openAuthDialog();
     }
     const message =
@@ -1920,8 +1933,10 @@ async function streamUploadFile(file) {
   if (!resp.ok) {
     if (resp.status === 401) {
       state.auth.authenticated = false;
+      state.landingAppliedForUser = null;
       disconnectWorkspaceWebSocket(true);
       personalDesk?.reset();
+      settingsCenter?.reset();
       openAuthDialog();
     }
     const msg =
@@ -2543,6 +2558,7 @@ function switchView(viewId, updateHash = true) {
   state.activeView = viewId;
   if (viewId === 'today' && state.auth.authenticated) personalDesk?.open();
   if (viewId !== 'today') personalDesk?.pause();
+  if (viewId === 'settings' && state.auth.authenticated) settingsCenter?.open();
 
   for (const id of VALID_VIEWS) {
     const section = byId(`view-${id}`);
@@ -2567,6 +2583,11 @@ function switchView(viewId, updateHash = true) {
   } else if (viewId === 'infra' && state.auth.authenticated && isOperatorOrAdmin()) {
     loadInfraData();
   }
+}
+
+function openSettings(initialTab = null) {
+  if (initialTab) settingsCenter?.selectTab?.(initialTab);
+  switchView('settings');
 }
 
 function initNavigation() {
@@ -2875,7 +2896,11 @@ function openAuthDialog(preferredTab = null) {
 async function loadAuthStatus() {
   try {
     const data = await apiRequest('/api/auth/status');
-    if (data.user?.id !== state.auth.user?.id || !data.authenticated) personalDesk?.reset();
+    if (data.user?.id !== state.auth.user?.id || !data.authenticated) {
+      state.landingAppliedForUser = null;
+      personalDesk?.reset();
+      settingsCenter?.reset();
+    }
     state.auth = {
       personal: Boolean(data.personal),
       initialized: Boolean(data.initialized),
@@ -12250,10 +12275,37 @@ async function onAuthenticatedRefresh() {
     openAuthDialog();
     return;
   }
-  if (!window.location.hash && status.personal) switchView('today', false);
-  else if (state.activeView === 'today') personalDesk.open();
+  const loadedSettings = await settingsCenter?.load?.();
+  if (loadedSettings && !window.localStorage.getItem('workdeck-lang')) {
+    const desiredLang =
+      loadedSettings.preferences?.default_language ||
+      loadedSettings.org_defaults?.default_language ||
+      '';
+    if ((desiredLang === 'zh' || desiredLang === 'en') && desiredLang !== state.lang) {
+      state.lang = desiredLang;
+      applyI18n();
+    }
+  }
+  const userKey = status.user?.id || '__authed__';
+  if (!window.location.hash && state.landingAppliedForUser !== userKey) {
+    state.landingAppliedForUser = userKey;
+    const preferredLanding =
+      loadedSettings?.preferences?.landing_view ||
+      loadedSettings?.org_defaults?.default_landing_view ||
+      (status.personal ? 'today' : '');
+    if (preferredLanding && VALID_VIEWS.includes(preferredLanding)) {
+      switchView(preferredLanding, false);
+    } else if (state.activeView === 'today') {
+      personalDesk.open();
+    }
+  } else if (state.activeView === 'today') {
+    personalDesk.open();
+  } else if (state.activeView === 'settings') {
+    settingsCenter?.open?.();
+  }
   connectWorkspaceWebSocket();
   await refreshAllData();
+  settingsCenter?.checkFirstRun?.();
 }
 
 function bootstrap() {
@@ -12263,6 +12315,7 @@ function bootstrap() {
     actor: () => state.auth.user?.id,
     isActive: () => state.activeView === 'today' && state.auth.authenticated,
     notify: showToast,
+    openSettings,
     onNotifyPermissionChange: () => {
       state.desktopNotificationsEnabled =
         'Notification' in window && window.Notification.permission === 'granted';
@@ -12277,6 +12330,60 @@ function bootstrap() {
       else if (actionKind === 'create_kanban_task') loadTasks();
     },
   });
+  settingsCenter = createSettingsCenter({
+    api: apiRequest,
+    language: () => state.lang,
+    setLanguage: (lang, persistLocal = false) => {
+      if (lang !== 'zh' && lang !== 'en') return;
+      state.lang = lang;
+      if (persistLocal) {
+        window.localStorage.setItem('workdeck-lang', lang);
+      } else {
+        window.localStorage.removeItem('workdeck-lang');
+      }
+      applyI18n();
+    },
+    notify: showToast,
+    openView: (viewId) => switchView(viewId),
+    openTotpDialog,
+    verifyAdminAuditChain,
+    exportAuditJsonl,
+    getServerVersion: () => ({
+      version: state.serverVersion,
+      meta: state.serverVersionMeta,
+    }),
+    onSettingsSaved: (updatedSettings) => {
+      personalDesk?.syncSettings?.(updatedSettings);
+    },
+    onDesktopNotificationsChange: async (enabled) => {
+      if (!enabled) {
+        state.desktopNotificationsEnabled = false;
+        window.localStorage.setItem(NOTIFY_STORAGE_KEY, '0');
+        renderNotifyToggle();
+        return;
+      }
+      if (!('Notification' in window)) return;
+      let perm = window.Notification.permission;
+      if (perm === 'default') {
+        try {
+          perm = await window.Notification.requestPermission();
+        } catch {
+          perm = 'denied';
+        }
+      }
+      state.desktopNotificationsEnabled = perm === 'granted';
+      window.localStorage.setItem(NOTIFY_STORAGE_KEY, state.desktopNotificationsEnabled ? '1' : '0');
+      renderNotifyToggle();
+    },
+    onDialogClose: flushDeferredToasts,
+    anyModalOpen: anyModalDialogOpen,
+    isActive: () => state.activeView === 'settings' && state.auth.authenticated,
+    actor: () => state.auth.user?.id,
+  });
+  const settingsRefreshBtn = byId('settings-refresh-btn');
+  if (settingsRefreshBtn) {
+    settingsRefreshBtn.addEventListener('click', () => settingsCenter?.open?.());
+  }
   initThemeSwitcher();
   initLanguageToggle();
   initDesktopNotifications();

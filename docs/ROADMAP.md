@@ -1,60 +1,98 @@
-# Workdeck × Trestle · Visual Roadmap
+# Workdeck × Trestle · Dual-Layer Visual Roadmap (V4.0)
 
-> **真正的 1.0.0 里程碑 = 本人每天可用本地 oMLX 作为个人助理 + OPC 经营工作台稳定运行**  
-> 当前进度：**Stage 5 工程已落地 → 进入本人日常自用验收（90%）**（工程基线 `v1.0.0`，自用门槛 **5/6**，更新时间 `2026-12-25`）
+> **双轨诚实口径：Track A 工程能力交付与 Track B 217 节点真实人工/商业签收严格分离，绝不以自动化测试或工程交付折算真实签收。**  
+> - **Track A · 工程能力交付**：Stage 1–5 工程能力与 V4.0 治理门控（G40-01..G40-07）已交付，转入 Track B 真实人工试点签收（工程基线 `v1.0.0`，阶段 **5 / 5**，更新时间 `2026-12-25`）  
+> - **Track B · 217 节点真实人工与商业签收账本**：**`0 / 217`**（原 V3.2 204 节点（Workdeck 158 + Trestle 32 + 商业验证 14 [C01..C14]） + V4.0 13 治理增量（G40-01..G40-X3）；当前阻塞于 **`G40-H1 / W164 / C01`** 与 **`G40-H2 / W165 / C03`**）  
+> - **治理宪章依据**：[`docs/GOVERNANCE-CHARTER-V4.md`](GOVERNANCE-CHARTER-V4.md)
 
-![Workdeck Visual Roadmap](assets/roadmap.svg)
+![Workdeck Dual-Layer Visual Roadmap](assets/roadmap.svg)
 
 ---
 
-## 阶段演进图（Mermaid）
+## 双轨演进与真实签收门控图（Mermaid）
 
 ```mermaid
 flowchart LR
-    S1["S1 底座与团队办公 (100% · 已完成)"]
-    S2["S2 个人台与受控RSI (100% · 已完成)"]
-    S3["S3 随手记与OPC回合 (100% · 已完成)"]
-    S4["S4 治理与防回滚锚点 (100% · 已完成)"]
-    S5["S5 每天自用 (oMLX) (80% · 可自用验收)"]
-    S1 --> S2 --> S3 --> S4 --> S5
+    subgraph TrackA["Track A · 工程能力交付 (Engineering Delivery)"]
+        S1["S1 底座与团队办公 (100% · 工程已交付)"]
+        S2["S2 个人台与受控RSI (100% · 工程已交付)"]
+        S3["S3 随手记与OPC回合 (100% · 工程已交付)"]
+        S4["S4 治理与防回滚锚点 (100% · 工程已交付)"]
+        S5["S5 个人助理与设置台 (100% · 工程就绪)"]
+        S1 --> S2 --> S3 --> S4 --> S5
+    end
+    subgraph TrackB["Track B · V4.0 217 节点真实签收账本 (0 / 217)"]
+        H1["G40-H1 / W164 / C01 · 签收试点范围与基线 (待签收)"]
+        H2["G40-H2 / W165 / C03 · 跨 >=10 工作日 · 2 份真实交付 (待签收)"]
+        EXT["锁定后置扩展 · G40-R1 / G40-X1..X3 (锁定)"]
+        H1 --> H2 --> EXT
+    end
+    S5 -. "工程交付 ≠ 人工签收" .-> H1
     style S1 fill:#dafbe1,stroke:#1a7f37,color:#1f2328
     style S2 fill:#dafbe1,stroke:#1a7f37,color:#1f2328
     style S3 fill:#dafbe1,stroke:#1a7f37,color:#1f2328
     style S4 fill:#dafbe1,stroke:#1a7f37,color:#1f2328
     style S5 fill:#ddf4ff,stroke:#0969da,stroke-width:3px,color:#1f2328
+    style H1 fill:#fff8c5,stroke:#9a6700,stroke-width:2px,color:#1f2328
+    style H2 fill:#fff8c5,stroke:#9a6700,stroke-width:2px,color:#1f2328
+    style EXT fill:#eff2f5,stroke:#57606a,stroke-dasharray: 5 3,color:#57606a
 ```
 
 ---
 
-## 「本人每天自用」6 大硬门槛（5 / 6）
+## Track A · 工程能力交付明细（Stage 1 → Stage 5）
 
-- [x] **01 · 通用本地 oMLX Agent 执行与 L1/L2 真落地** — 7 类任务 + 5 类可审批真执行动作 + 离线回退
-- [x] **02 · 主动式个人助理节律（提醒 / 晨报 / 晚报）** — 30s 后台调度 + WS 推送 + 原生系统通知
-- [x] **03 · OPC 客户管道与哈希链收支账本闭环** — 6 阶段 CRM + SHA-256 现金流 + 应收/净利汇总
-- [x] **04 · 跨模块一键交办与快捷收集入口** — 邮件/文档一键交办 oMLX + Cmd/Ctrl+Shift+N
-- [x] **05 · 桌面端与脚本零配置防回滚自用** — 自动挂载 sibling authority-anchor + 实时 oMLX 探测
-- [ ] **06 · 本人 2–4 周真实日常自用验收** — 进入真实自用磨合期，按实际体感打磨后发新包
-
----
-
-## 各阶段详细交付与剩余项
-
-| 阶段 | 状态 | 进度 | 已在代码与 CI 中落地 | 剩余事项 |
+| 阶段 | 工程状态 | 代码进度 | 已在代码与 CI 中落地 | 剩余事项 / 转入 Track B 说明 |
 | --- | --- | :---: | --- | --- |
-| **S1 · 底座与团队办公** | 已完成 | `100%` | • Trestle 1.0.0（27 crates：Cordon L0–L3、Waybook、Weir、Telepane、Workgraph、Ferry、Tallier）<br>• Workdeck 11 模块团队办公（IM/邮件/云盘/文档/看板/OA/WebRTC/域名与邮件 Agent 运维）<br>• Server + Desktop Tauri 2 + Android 会议平板 APK 三端 Release 流水线与 6/6 全绿 CI | —（已完成） |
-| **S2 · 个人台与受控RSI** | 已完成 | `100%` | • 私有「今天」与「我的看板」（与团队搜索/MCP 严格隔离）<br>• 独立留样对照回放、退回修改、L2 确认启用与历史版本回滚<br>• Tallier 硬件 BOM / 备料与成本试算 | —（已完成） |
-| **S3 · 随手记与OPC回合** | 已完成 | `100%` | • 私有随手记、分类复盘学习与 L2 Forget 遗忘清除<br>• 本机 oMLX 动态 /v1/models 探测、多模型切换与 settings.json 内存擦除读取<br>• OPC 经营回合规划、结转、复盘与 Cmd/Ctrl+Shift+N 全局快捷直达 | —（已完成） |
-| **S4 · 治理与防回滚锚点** | 已完成 | `100%` | • 物理隔离 --authority-dir（Ed25519 签名头 + SHA-256 哈希链），实测拦截快照回滚<br>• G0 价值 → G5 行动 6 级目标链声明、校验与撤回级联阻断<br>• oMLX Agent 委派支持绑定已确认 G0–G5 目标链，遇回滚或撤回 fail-closed 拒执行 | —（已完成） |
-| **S5 · 每天自用 (oMLX)** | 可自用验收 | `80%` | • 通用本地 oMLX Agent 执行台：7 类任务 + 跨模块上下文 + 5 类动作 L1/L2 批准真落地（离线优雅回退）<br>• 主动助理节律：30s 后台定时提醒调度器 + WS 推送 + 系统原生通知 + oMLX 晨报/晚间复盘<br>• OPC 客户管道（Lead→Paid）与 SHA-256 哈希链收支账本 + 多币种净利/应收/免费本机 Token 统计<br>• 邮件/文档一键「交给 oMLX 助理」+ 桌面端零配置自动挂载独立 authority-anchor | • 本人 2–4 周真实个人事务与 OPC 项目日常自用验收，按真实体感打磨细节后再切自用正式版包 |
+| **S1 · 底座与团队办公** | 工程已交付 | `100%` | • Trestle 1.0.0（27 crates：Cordon L0–L3、Waybook、Weir、Telepane、Workgraph、Ferry、Tallier）<br>• Workdeck 11 模块团队办公（IM/邮件/云盘/文档/看板/OA/WebRTC/域名与邮件 Agent 运维）<br>• Server + Desktop Tauri 2 + Android 会议平板 APK 三端 Release 流水线与全绿 CI | —（工程阶段已交付） |
+| **S2 · 个人台与受控RSI** | 工程已交付 | `100%` | • 私有「今天」与「我的看板」（与团队搜索/MCP 严格隔离，Cache-Control: private, no-store）<br>• 独立留样对照回放、退回修改、L2 确认启用与历史版本回滚<br>• Tallier 硬件 BOM / 备料与成本试算 | —（工程阶段已交付） |
+| **S3 · 随手记与OPC回合** | 工程已交付 | `100%` | • 私有随手记、分类复盘学习与 L2 Forget 遗忘清除<br>• 本机 oMLX 动态 /v1/models 探测、多模型切换与 settings.json 内存擦除读取<br>• OPC 经营回合规划、结转、复盘与 Cmd/Ctrl+Shift+N 全局快捷直达 | —（工程阶段已交付） |
+| **S4 · 治理与防回滚锚点** | 工程已交付 | `100%` | • 物理隔离 --authority-dir（Ed25519 签名头 + SHA-256 哈希链），实测拦截快照回滚<br>• G0 价值 → G5 行动 6 级目标链声明、单调收敛校验与撤回级联阻断（不自动签发执行权）<br>• 独立期望清单冻结、显式 RFC 3339 时间观察、可比回合与来源撤回影响预览 | —（工程阶段已交付） |
+| **S5 · 个人助理与设置台** | 工程就绪 | `100%` | • 独立 #settings 前端设置中心（web/settings.js）与首次启动引导向导（First-Launch Onboarding Wizard）<br>• 本地 oMLX 默认跟随服务推理参数（支持按需覆写）+ 多厂商 OpenAI 兼容 API Key 与公司默认配置（Company Defaults）<br>• 精简 #today 顶栏与桌面启动器 ⚙ 设置入口，自动挂载物理隔离 authority-anchor<br>• 通用本地 oMLX 助理执行台（7 类任务 + 5 类 L1/L2 审批动作 + 离线回退）、30s 主动提醒/晨晚报与 OPC CRM<br>• 全面对齐 V4.0 宪章诚实口径：本地免费推理 ≠ 零总成本（未计量项为 unknown）；内部 SHA-256 自记账本 ≠ 外部实收（C04/C12） | • 工程能力已齐备；所有真实人工与商业签收严格转入 Track B 217 节点账本独立核算（当前 0 / 217，阻塞于 G40-H1 / G40-H2） |
 
 ---
 
-## 如何保持 Roadmap 与代码同步
+## Track B · V4.0 治理与 217 节点真实签收账本（`0 / 217`）
 
-本页面与 `docs/assets/roadmap.svg` 均由 [`docs/roadmap.json`](roadmap.json) 自动生成，并由 GitHub Actions CI 通过 `--check` 强制校验同步：
+> **宪章铁律（三问治理）：工程落地与自动化测试通过 ≠ 真实人工签收 ≠ 外部实收商业验证；本地免费推理 ≠ 零总成本（未计量成本为 unknown）。**
+
+### 1. 217 节点账本构成（`V3.2 204 + V4.0 Delta 13`）
+
+| 账本分区 | 节点范围 | 总节点数 | 当前真实签收 | 状态说明 |
+| --- | --- | :---: | :---: | --- |
+| **Workdeck V3.2 基线** | `W001..W158` | `158` | `0 / 158` | 工程基线已入 v1.0.0，待真实周期签收 |
+| **Trestle 底层协议** | `T01..T32` | `32` | `0 / 32` | T01..T31 已交付；T32 真实计量锁定于 G40-X1 |
+| **商业验证门控** | `C01..C14` | `14` | `0 / 14` | 需真实自营交付、客户反馈与外部实收凭证（含 C04 / C12） |
+| **V4.0 治理增量** | `G40-01..G40-X3` | `13` | `0 / 13` | 7 工程增量已落地 + 2 阻塞人工试点 + 4 锁定后置扩展 |
+| **合计（217 节点）** | `W158 + T32 + C14 + G40(13)` | **`217`** | **`0 / 217`** | **严禁以自动化测试或代码落地替代真实人工与商业签收** |
+
+### 2. 工程门控已就绪（Engineering Gates Done — 不折算人工签收）
+
+- [x] **`G40-01..G40-07` · V4.0 三问治理与口径对齐** — G0–G5 目标链、冻结期望与未知成本诚实口径
+- [x] **`--authority-dir` · 独立防回滚权威锚点** — Ed25519 + SHA-256 物理隔离日志与快照拦截
+- [x] **`#settings` · 独立设置与多厂商配置** — 首次启动引导 / 多厂商 API Key / 公司默认配置
+- [x] **`oMLX Runtime` · 本地助理运行时就绪** — 默认跟随 oMLX 参数 / 精简 #today / 7 任务 5 动作
+
+### 3. 当前阻塞真实门控（Current Blocking Real-World Gates · Pending Owner Sign-Off）
+
+- [ ] **`G40-H1 / W164 / C01` · 签收试点范围与基线期望**（待本人签收）— 由产品负责人书面确认个人/OPC 真实试点范围、冻结期望基线与成本/账本诚实口径，不以合成演示数据替代。
+- [ ] **`G40-H2 / W165 / C03` · 跨 ≥10 工作日 · 2 份真实自营交付**（待本人签收）— 跨至少 10 个工作日完成 2 份不同真实自营交付与复盘签收，实测验证遗漏检出、自报分钟与防回滚可用性。
+
+### 4. 锁定后置扩展（Locked Post-Pilot Extensions · 仅在 `G40-H1` 与 `G40-H2` 签收后解锁）
+
+- [ ] **`G40-R1 / W166` · 受约束 RSI 启用**（锁定于 `G40-H1 + G40-H2`）— 禁改目标主体、权限范围、预算与验收标准
+- [ ] **`G40-X1 / T32 / W167 / C06` · 真实资源与成本计量**（锁定于 `G40-H1 + G40-H2`）— 真实能耗/硬件/货币计量（替代 unknown）
+- [ ] **`G40-X2 / W169 / C10` · 多人真实交接与复核**（锁定于 `G40-H1 + G40-H2`）— 多人真实交接与跨自然人独立复核签收
+- [ ] **`G40-X3 / W170 / C12` · 权威外部实收对账**（锁定于 `G40-H1 + G40-H2`）— 权威外部实收对账（区分内部自记账本）
+
+---
+
+## 如何保持 Dual-Layer Roadmap 与宪章同步
+
+本页面与 `docs/assets/roadmap.svg` 均由 [`docs/roadmap.json`](roadmap.json) 自动生成，并由 GitHub Actions CI 通过 `--check` 强制校验同步（遵循 [`docs/GOVERNANCE-CHARTER-V4.md`](GOVERNANCE-CHARTER-V4.md) 与 `AGENTS.md` Article V）：
 
 ```bash
-# 每次完成里程碑更新后编辑 docs/roadmap.json，然后运行：
+# 每次完成工程里程碑或真实签收后编辑 docs/roadmap.json，然后运行：
 python3 scripts/render_roadmap.py
 
 # CI 校验（若未重新渲染则报错）：

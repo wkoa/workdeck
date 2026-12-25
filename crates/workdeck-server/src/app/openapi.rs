@@ -157,12 +157,44 @@ fn openapi_components() -> Value {
             "OmlxConfig": {
                 "type": "object",
                 "properties": {
+                    "provider_mode": { "type": "string", "enum": ["local_omlx", "open_ai_compatible", "company_default"], "description": "Provider mode (also accepts alias 'openai_compatible')." },
                     "enabled": { "type": "boolean" },
-                    "base_url": { "type": "string", "description": "Strictly loopback http://127.0.0.1:<port>, http://localhost:<port>, or http://[::1]:<port>." },
+                    "provider_name": { "type": "string" },
+                    "base_url": { "type": "string", "description": "Loopback http:// for local_omlx, or SSRF-protected https:// (or loopback http://) for open_ai_compatible." },
                     "model": { "type": "string" },
-                    "max_tokens": { "type": "integer", "minimum": 128, "maximum": 4096 },
-                    "temperature_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
-                    "settings_path": { "type": ["string", "null"] }
+                    "max_tokens": { "type": ["integer", "null"], "minimum": 128, "maximum": 131072, "description": "Optional token limit override (null follows provider default)." },
+                    "temperature_pct": { "type": ["integer", "null"], "minimum": 0, "maximum": 200, "description": "Optional temperature override in integer percent 0..=200 (null follows provider default)." },
+                    "settings_path": { "type": ["string", "null"] },
+                    "api_key": { "type": ["string", "null"], "writeOnly": true, "description": "Optional Bearer API key stored server-side and never returned." },
+                    "clear_api_key": { "type": "boolean", "description": "Set true to clear any stored server-side API key." }
+                }
+            },
+            "PersonalPreferences": {
+                "type": "object",
+                "properties": {
+                    "onboarding_completed": { "type": "boolean" },
+                    "default_currency": { "type": "string", "description": "3-letter uppercase ISO currency code (e.g. CNY, USD)." },
+                    "default_language": { "type": "string", "enum": ["", "zh", "en"] },
+                    "landing_view": { "type": "string", "enum": ["today", "messenger", "mail", "docs", "tasks", "settings"] },
+                    "desktop_notifications": { "type": "boolean" },
+                    "briefing_hour_local": { "type": "integer", "minimum": 0, "maximum": 23 }
+                }
+            },
+            "PersonalSettingsUpdateRequest": {
+                "type": "object",
+                "properties": {
+                    "preferences": { "$ref": "#/components/schemas/PersonalPreferences" },
+                    "model": { "$ref": "#/components/schemas/OmlxConfig" }
+                }
+            },
+            "OrgDefaultsUpdate": {
+                "type": "object",
+                "properties": {
+                    "default_language": { "type": "string", "enum": ["zh", "en"] },
+                    "default_currency": { "type": "string" },
+                    "default_landing_view": { "type": "string", "enum": ["today", "messenger"] },
+                    "allow_personal_model_override": { "type": "boolean" },
+                    "default_model": { "$ref": "#/components/schemas/OmlxConfig" }
                 }
             },
             "AssistantRunRequest": {
@@ -868,8 +900,61 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
     );
     add_path(
         paths,
+        "/api/settings",
+        json!({ "get": op(tag, "Fetch unified personal preferences, redacted model settings, effective resolved model, org defaults, permissions, and authority anchor status", true, "200", "Unified settings payload") }),
+    );
+    add_path(
+        paths,
+        "/api/settings/personal",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Update personal UI preferences and/or personal assistant model configuration",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/PersonalSettingsUpdateRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Updated unified settings payload" },
+                    "400": { "description": "Invalid preference or model configuration" },
+                    "403": { "description": "Organization policy disables personal model overrides for non-admins" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/settings/org-defaults",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Update organization-wide default UI settings, personal model override policy, and shared company default AI model (Admin/Owner only)",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/OrgDefaultsUpdate" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Updated PublicOrgDefaultsView and EffectiveAssistantModelView" },
+                    "400": { "description": "Invalid org defaults or recursive company_default model" },
+                    "403": { "description": "Admin or Owner role required" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
         "/api/personal/omlx/discover",
-        json!({ "post": op(tag, "Probe local loopback oMLX server (/v1/models) and return discovered models", true, "200", "OmlxDiscoveryResult") }),
+        json!({ "post": op(tag, "Probe local oMLX, OpenAI-compatible, or company-default model endpoint (/models or /v1/models) and return discovered models", true, "200", "OmlxDiscoveryResult") }),
     );
     add_path(
         paths,
@@ -877,7 +962,7 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
         json!({
             "post": {
                 "tags": [tag],
-                "summary": "Validate and persist owner-local loopback oMLX assistant configuration (never stores API keys)",
+                "summary": "Validate and persist owner-local assistant model configuration (returns secret-free PublicOmlxConfigView)",
                 "security": [{ "sessionCookie": [] }],
                 "requestBody": {
                     "required": true,
@@ -888,8 +973,9 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
                     }
                 },
                 "responses": {
-                    "200": { "description": "Persisted OmlxConfig" },
-                    "400": { "description": "Invalid non-loopback URL or out-of-range settings" }
+                    "200": { "description": "Persisted PublicOmlxConfigView" },
+                    "400": { "description": "Invalid URL, SSRF violation, or out-of-range settings" },
+                    "403": { "description": "Personal model override disabled by organization policy" }
                 }
             }
         }),
