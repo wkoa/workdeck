@@ -57,10 +57,13 @@
           <span class="status-dot" aria-hidden="true"></span>
           <h2 id="active-server-heading">Local Server Running</h2>
           <span id="active-server-mode-pill" class="pill pill-success">Persistent</span>
+          <span id="active-authority-pill" class="pill pill-info" hidden>Detached Authority Anchor</span>
         </div>
         <p id="active-server-url-text" class="mono-line">http://127.0.0.1:8787</p>
+        <p id="active-authority-dir-text" class="active-meta mono-line" hidden></p>
       </div>
       <div class="active-server-actions">
+        <button type="button" id="btn-open-active-today" class="btn btn-emerald">Personal Assistant (#today)</button>
         <button type="button" id="btn-open-active" class="btn btn-primary">Open Workspace</button>
         <button type="button" id="btn-stop-local" class="btn btn-danger-outline">Stop Server</button>
       </div>
@@ -75,10 +78,19 @@
             <h2 id="card-local-heading">Built-In Local Team Server</h2>
           </div>
           <p id="card-local-desc" class="card-desc">
-            Start the bundled Workdeck server on loopback <code>127.0.0.1</code> with crash-safe local storage inside your OS application data directory.
+            Start the bundled Workdeck server on loopback <code>127.0.0.1</code> with crash-safe local storage and an automatically detached anti-rollback authority anchor inside your OS application data directory.
           </p>
-          <p id="data-dir-note" class="card-meta mono-line"></p>
-          <div class="card-actions">
+          <div class="storage-hints" id="local-storage-hints">
+            <p id="data-dir-note" class="card-meta mono-line"></p>
+            <div id="authority-dir-row" class="authority-hint-row" hidden>
+              <span id="authority-anchor-pill" class="pill pill-emerald">Anti-Rollback Anchor Active</span>
+              <span id="authority-dir-note" class="card-meta mono-line"></span>
+            </div>
+          </div>
+          <div class="card-actions card-actions-stack">
+            <button type="button" id="btn-launch-personal" class="btn btn-emerald btn-full">
+              Personal &amp; OPC Daily Assistant (#today)
+            </button>
             <button type="button" id="btn-launch-local" class="btn btn-primary btn-full">
               Launch Local Team Server
             </button>
@@ -104,6 +116,38 @@
           </div>
         </article>
       </div>
+
+      <!-- Local oMLX Agent Status Card -->
+      <article class="omlx-card" aria-labelledby="omlx-heading">
+        <header class="omlx-card-header">
+          <div class="omlx-card-title-group">
+            <span class="pill pill-info" id="omlx-tag">Local AI · 127.0.0.1:8000</span>
+            <h2 id="omlx-heading">Local oMLX Agent Status</h2>
+            <span id="omlx-status-pill" class="pill pill-neutral">Checking...</span>
+          </div>
+          <button type="button" id="btn-probe-omlx" class="btn btn-secondary btn-sm">
+            Refresh / Re-probe
+          </button>
+        </header>
+
+        <dl class="omlx-facts">
+          <div class="omlx-fact">
+            <dt id="label-omlx-endpoint">Loopback Endpoint</dt>
+            <dd id="omlx-endpoint-val" class="mono-line">http://127.0.0.1:8000</dd>
+          </div>
+          <div class="omlx-fact">
+            <dt id="label-omlx-settings">Auth Config (~/.omlx/settings.json)</dt>
+            <dd id="omlx-settings-val">Checking...</dd>
+          </div>
+          <div class="omlx-fact">
+            <dt id="label-omlx-models">Discovered MLX Models</dt>
+            <dd id="omlx-models-count-val">—</dd>
+          </div>
+        </dl>
+
+        <ul id="omlx-models-list" class="omlx-models-list" role="list" hidden></ul>
+        <p id="omlx-detail-note" class="card-meta" role="status" aria-live="polite"></p>
+      </article>
 
       <!-- Option 3: Self-Hosted Remote Server + Saved Profiles -->
       <section class="remote-section" aria-labelledby="remote-heading">

@@ -18,6 +18,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -29,6 +31,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow};
 use url::{Host, Url};
+use zeroize::Zeroizing;
 
 /// Application version synchronized with Cargo package version.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -39,10 +42,17 @@ const MENU_QUIT: &str = "quit_workdeck";
 const MAIN_WINDOW_LABEL: &str = "main";
 const PROFILES_FILENAME: &str = "profiles.json";
 const LOCAL_WORKSPACE_DIR_NAME: &str = "workspace-data";
+const LOCAL_AUTHORITY_DIR_NAME: &str = "authority-anchor";
 const LAN_DROP_DIR_NAME: &str = "lan-drop";
 const HEALTH_POLL_TIMEOUT: Duration = Duration::from_secs(12);
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(120);
 const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const DEFAULT_OMLX_PORT: u16 = 8000;
+const OMLX_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_OMLX_SETTINGS_BYTES: u64 = 1024 * 1024;
+const MAX_OMLX_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_OMLX_MODELS: usize = 128;
+const PERSONAL_TODAY_FRAGMENT: &str = "today";
 const MAX_PROFILE_NAME_CHARS: usize = 80;
 
 /// Target triple recorded at compile time by `build.rs`.
@@ -74,6 +84,9 @@ pub struct LocalServerStatus {
     pub demo: bool,
     /// Persistent workspace data directory when running in persistent mode.
     pub data_dir: Option<String>,
+    /// Physically detached anti-rollback authority anchor directory when running in persistent mode.
+    #[serde(default)]
+    pub authority_dir: Option<String>,
 }
 
 /// Initial state payload returned to the zero-build launcher UI.
@@ -91,6 +104,9 @@ pub struct LauncherInfo {
     pub profiles: Vec<ServerProfile>,
     /// Suggested OS app data directory path used for persistent local server mode.
     pub data_dir_hint: Option<String>,
+    /// Suggested sibling OS directory path used for the detached anti-rollback authority anchor.
+    #[serde(default)]
+    pub authority_dir_hint: Option<String>,
     /// Target CPU architecture label (`aarch64`, `x86_64`, etc.) for release verification defaults.
     pub target_arch: String,
     /// Attended Remote Assistance (Telepane) capabilities on the current host OS.
@@ -116,6 +132,23 @@ pub struct RemoteProbeResult {
     pub health_ok: bool,
 }
 
+/// Result of probing a local loopback oMLX OpenAI-compatible inference server (`127.0.0.1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OmlxProbeResult {
+    /// Whether `127.0.0.1:<port>` answered `GET /v1/models` with HTTP 200 OK.
+    pub reachable: bool,
+    /// Loopback base URL (`http://127.0.0.1:<port>`).
+    pub base_url: String,
+    /// Discovered model IDs parsed from OpenAI-compatible `{"data":[{"id":"..."}]}`.
+    pub models: Vec<String>,
+    /// Whether `~/.omlx/settings.json` was found on disk.
+    pub settings_file_found: bool,
+    /// Measured probe latency in milliseconds.
+    pub latency_ms: u64,
+    /// Optional sanitized error message (never includes secrets or raw auth headers).
+    pub error: Option<String>,
+}
+
 /// Managed lifecycle state for the bundled local `workdeck-server` child process.
 #[derive(Debug, Default)]
 pub struct LocalServerManager {
@@ -123,6 +156,7 @@ pub struct LocalServerManager {
     port: Option<u16>,
     demo: bool,
     data_dir: Option<PathBuf>,
+    authority_dir: Option<PathBuf>,
     binary_path: Option<PathBuf>,
 }
 
@@ -133,27 +167,36 @@ impl LocalServerManager {
         binary: PathBuf,
         demo: bool,
         data_dir: Option<PathBuf>,
+        authority_dir: Option<PathBuf>,
         web_dir: Option<PathBuf>,
     ) -> Result<LocalServerStatus, String> {
         self.stop();
 
         let port = allocate_loopback_port()?;
-        let effective_data_dir = if demo {
-            None
+        let (effective_data_dir, effective_authority_dir) = if demo {
+            (None, None)
         } else {
             if let Some(ref dir) = data_dir {
                 fs::create_dir_all(dir)
                     .map_err(|err| format!("failed to create workspace data directory: {err}"))?;
             }
-            data_dir
+            if let Some(ref auth_dir) = authority_dir {
+                prepare_detached_authority_dir(auth_dir, data_dir.as_deref())?;
+            }
+            (data_dir, authority_dir)
         };
 
         let mut cmd = Command::new(&binary);
         cmd.arg("--bind").arg(format!("127.0.0.1:{port}"));
         if demo {
             cmd.arg("--demo");
-        } else if let Some(ref dir) = effective_data_dir {
-            cmd.arg("--data-dir").arg(dir);
+        } else {
+            if let Some(ref dir) = effective_data_dir {
+                cmd.arg("--data-dir").arg(dir);
+            }
+            if let Some(ref auth_dir) = effective_authority_dir {
+                cmd.arg("--authority-dir").arg(auth_dir);
+            }
         }
         if let Some(ref web) = web_dir {
             cmd.arg("--web-dir").arg(web);
@@ -187,6 +230,7 @@ impl LocalServerManager {
         self.port = Some(port);
         self.demo = demo;
         self.data_dir = effective_data_dir;
+        self.authority_dir = effective_authority_dir;
         self.binary_path = Some(binary);
 
         Ok(self.status())
@@ -201,6 +245,7 @@ impl LocalServerManager {
         self.port = None;
         self.demo = false;
         self.data_dir = None;
+        self.authority_dir = None;
         self.binary_path = None;
     }
 
@@ -218,6 +263,7 @@ impl LocalServerManager {
             self.port = None;
             self.demo = false;
             self.data_dir = None;
+            self.authority_dir = None;
             self.binary_path = None;
         }
 
@@ -229,6 +275,10 @@ impl LocalServerManager {
                 demo: self.demo,
                 data_dir: self
                     .data_dir
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                authority_dir: self
+                    .authority_dir
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
             },
@@ -343,6 +393,103 @@ pub fn validate_server_url(raw: &str) -> Result<Url, String> {
 
     parsed.set_fragment(None);
     Ok(parsed)
+}
+
+/// Validates a workspace URL and optionally attaches a strictly validated route fragment
+/// (for example `"today"` -> `<url>/#today`).
+pub fn build_workspace_url_with_fragment(raw: &str, fragment: Option<&str>) -> Result<Url, String> {
+    let mut parsed = validate_server_url(raw)?;
+    if let Some(raw_frag) = fragment {
+        let cleaned = raw_frag.trim().trim_start_matches('#');
+        if !cleaned.is_empty() {
+            if cleaned.len() > 64
+                || !cleaned
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/'))
+            {
+                return Err("workspace route fragment contains invalid characters".to_string());
+            }
+            parsed.set_fragment(Some(cleaned));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Builds a validated direct URL to the Personal & OPC Daily Assistant view (`#today`).
+pub fn build_personal_workspace_url(raw: &str) -> Result<Url, String> {
+    build_workspace_url_with_fragment(raw, Some(PERSONAL_TODAY_FRAGMENT))
+}
+
+/// Resolves the persistent local workspace data directory under `app_data_dir`.
+pub fn persistent_data_dir_from_base(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(LOCAL_WORKSPACE_DIR_NAME)
+}
+
+/// Resolves the physically detached anti-rollback authority-anchor directory as a sibling
+/// next to `workspace-data` under `app_data_dir` (never nested inside `workspace-data`).
+pub fn persistent_authority_dir_from_base(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(LOCAL_AUTHORITY_DIR_NAME)
+}
+
+/// Validates sibling separation, creates the detached authority-anchor directory, and sets
+/// restrictive `0700` permissions on Unix.
+pub fn prepare_detached_authority_dir(
+    authority_dir: &Path,
+    data_dir: Option<&Path>,
+) -> Result<(), String> {
+    if authority_dir.as_os_str().is_empty() {
+        return Err("authority directory path must not be empty".to_string());
+    }
+    if authority_dir.to_string_lossy().contains('\0') {
+        return Err("authority directory path must not contain NUL bytes".to_string());
+    }
+    if let Some(workspace) = data_dir {
+        if authority_dir == workspace
+            || authority_dir.starts_with(workspace)
+            || workspace.starts_with(authority_dir)
+        {
+            return Err(
+                "authority-anchor directory must be a physically separate sibling of workspace-data"
+                    .to_string(),
+            );
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(authority_dir) {
+        if meta.file_type().is_symlink() {
+            return Err("authority-anchor directory must not be a symbolic link".to_string());
+        }
+        if !meta.file_type().is_dir() {
+            return Err("authority-anchor path exists and is not a directory".to_string());
+        }
+    }
+    fs::create_dir_all(authority_dir)
+        .map_err(|err| format!("failed to create authority-anchor directory: {err}"))?;
+
+    #[cfg(unix)]
+    {
+        fs::set_permissions(authority_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|err| format!("failed to set 0700 permissions on authority-anchor: {err}"))?;
+    }
+
+    if let Some(workspace) = data_dir {
+        if workspace.exists() {
+            let canon_auth = fs::canonicalize(authority_dir)
+                .map_err(|err| format!("failed to resolve authority-anchor directory: {err}"))?;
+            let canon_workspace = fs::canonicalize(workspace)
+                .map_err(|err| format!("failed to resolve workspace data directory: {err}"))?;
+            if canon_auth == canon_workspace
+                || canon_auth.starts_with(&canon_workspace)
+                || canon_workspace.starts_with(&canon_auth)
+            {
+                return Err(
+                    "authority-anchor directory must not resolve inside or overlap workspace-data"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn server_executable_names(target_triple: Option<&str>) -> Vec<String> {
@@ -587,6 +734,334 @@ pub fn probe_server_blocking(raw_url: &str) -> Result<RemoteProbeResult, String>
     })
 }
 
+fn default_omlx_settings_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+
+    home.map(|dir| PathBuf::from(dir).join(".omlx").join("settings.json"))
+}
+
+/// Reads optional `auth.api_key` from `~/.omlx/settings.json` strictly in memory via `Zeroizing`.
+/// Never logs or exposes the key or raw file contents.
+fn read_omlx_settings_key(path: Option<&Path>) -> (bool, Option<Zeroizing<String>>) {
+    #[derive(Deserialize)]
+    struct OmlxSettings {
+        auth: Option<OmlxAuth>,
+    }
+    #[derive(Deserialize)]
+    struct OmlxAuth {
+        api_key: Option<String>,
+    }
+
+    let Some(path) = path else {
+        return (false, None);
+    };
+    let Ok(meta) = fs::metadata(path) else {
+        return (false, None);
+    };
+    if !meta.is_file() {
+        return (false, None);
+    }
+    if meta.len() > MAX_OMLX_SETTINGS_BYTES {
+        return (true, None);
+    }
+    let Ok(raw_bytes) = fs::read(path) else {
+        return (true, None);
+    };
+    let raw = Zeroizing::new(raw_bytes);
+    let Ok(parsed) = serde_json::from_slice::<OmlxSettings>(&raw) else {
+        return (true, None);
+    };
+    let Some(api_key) = parsed.auth.and_then(|a| a.api_key) else {
+        return (true, None);
+    };
+    let key = Zeroizing::new(api_key);
+    if key.trim().is_empty() || key.len() > 4096 || key.chars().any(char::is_control) {
+        return (true, None);
+    }
+    (true, Some(key))
+}
+
+fn split_http_head_and_body(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        return Some((&raw[..pos], &raw[pos + 4..]));
+    }
+    if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
+        return Some((&raw[..pos], &raw[pos + 2..]));
+    }
+    None
+}
+
+fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let Some(line_rel_end) = raw[cursor..].iter().position(|&b| b == b'\n') else {
+            return Err("truncated chunked HTTP response".to_string());
+        };
+        let line_bytes = &raw[cursor..cursor + line_rel_end];
+        let line_str = std::str::from_utf8(line_bytes)
+            .map_err(|_| "invalid UTF-8 in chunk size header".to_string())?;
+        let size_hex = line_str
+            .trim_end_matches('\r')
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let chunk_size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| "invalid HTTP chunk size".to_string())?;
+        cursor += line_rel_end + 1;
+        if chunk_size == 0 {
+            return Ok(out);
+        }
+        if out.len().saturating_add(chunk_size) > MAX_OMLX_RESPONSE_BYTES {
+            return Err("oMLX response exceeded maximum size".to_string());
+        }
+        if cursor.saturating_add(chunk_size) > raw.len() {
+            return Err("truncated chunk payload".to_string());
+        }
+        out.extend_from_slice(&raw[cursor..cursor + chunk_size]);
+        cursor += chunk_size;
+        if raw.get(cursor) == Some(&b'\r') {
+            cursor += 1;
+        }
+        if raw.get(cursor) == Some(&b'\n') {
+            cursor += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_omlx_models_json(body: &[u8]) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct ModelsResponse {
+        data: Vec<ModelEntry>,
+    }
+    #[derive(Deserialize)]
+    struct ModelEntry {
+        id: String,
+    }
+
+    let parsed: ModelsResponse = serde_json::from_slice(body)
+        .map_err(|_| "unexpected JSON format from /v1/models".to_string())?;
+    let mut models = Vec::new();
+    for entry in parsed.data {
+        let id = entry.id.trim();
+        if id.is_empty() || id.chars().any(char::is_control) {
+            continue;
+        }
+        if !models.iter().any(|existing: &String| existing == id) {
+            models.push(id.to_string());
+            if models.len() >= MAX_OMLX_MODELS {
+                break;
+            }
+        }
+    }
+    Ok(models)
+}
+
+fn probe_local_omlx_with_settings(port: u16, settings_path: Option<&Path>) -> OmlxProbeResult {
+    let base_url = format!("http://127.0.0.1:{port}");
+    let (settings_file_found, api_key) = read_omlx_settings_key(settings_path);
+    if port == 0 {
+        return OmlxProbeResult {
+            reachable: false,
+            base_url,
+            models: Vec::new(),
+            settings_file_found,
+            latency_ms: 0,
+            error: Some("oMLX port must be between 1 and 65535".to_string()),
+        };
+    }
+
+    let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+    let started = Instant::now();
+    let deadline = started + OMLX_PROBE_TIMEOUT;
+    let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    let mut stream = match TcpStream::connect_timeout(&addr, OMLX_PROBE_TIMEOUT) {
+        Ok(s) => s,
+        Err(err) => {
+            return OmlxProbeResult {
+                reachable: false,
+                base_url,
+                models: Vec::new(),
+                settings_file_found,
+                latency_ms: elapsed_ms(),
+                error: Some(format!("127.0.0.1:{port} unreachable ({err})")),
+            };
+        }
+    };
+
+    let _ = stream.set_read_timeout(Some(OMLX_PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(OMLX_PROBE_TIMEOUT));
+
+    let mut req = Zeroizing::new(Vec::with_capacity(256));
+    req.extend_from_slice(
+        format!(
+            "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n"
+        )
+        .as_bytes(),
+    );
+    if let Some(ref key) = api_key {
+        req.extend_from_slice(b"Authorization: Bearer ");
+        req.extend_from_slice(key.as_bytes());
+        req.extend_from_slice(b"\r\n");
+    }
+    req.extend_from_slice(b"\r\n");
+
+    if let Err(err) = stream.write_all(&req) {
+        return OmlxProbeResult {
+            reachable: false,
+            base_url,
+            models: Vec::new(),
+            settings_file_found,
+            latency_ms: elapsed_ms(),
+            error: Some(format!("failed to send /v1/models request: {err}")),
+        };
+    }
+    drop(req);
+
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    while raw.len() < MAX_OMLX_RESPONSE_BYTES {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let _ = stream.set_read_timeout(Some(remaining));
+        let max_read = (MAX_OMLX_RESPONSE_BYTES - raw.len()).min(chunk.len());
+        match stream.read(&mut chunk[..max_read]) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if raw.is_empty() {
+                    return OmlxProbeResult {
+                        reachable: false,
+                        base_url,
+                        models: Vec::new(),
+                        settings_file_found,
+                        latency_ms: elapsed_ms(),
+                        error: Some("timed out waiting for /v1/models response".to_string()),
+                    };
+                }
+                break;
+            }
+            Err(err) => {
+                return OmlxProbeResult {
+                    reachable: false,
+                    base_url,
+                    models: Vec::new(),
+                    settings_file_found,
+                    latency_ms: elapsed_ms(),
+                    error: Some(format!("failed to read /v1/models response: {err}")),
+                };
+            }
+        }
+    }
+
+    let Some((head_bytes, body_bytes)) = split_http_head_and_body(&raw) else {
+        return OmlxProbeResult {
+            reachable: false,
+            base_url,
+            models: Vec::new(),
+            settings_file_found,
+            latency_ms: elapsed_ms(),
+            error: Some("invalid HTTP response from local oMLX endpoint".to_string()),
+        };
+    };
+
+    let head_text = String::from_utf8_lossy(head_bytes);
+    let mut lines = head_text.lines();
+    let status_code = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok());
+
+    let Some(status) = status_code else {
+        return OmlxProbeResult {
+            reachable: false,
+            base_url,
+            models: Vec::new(),
+            settings_file_found,
+            latency_ms: elapsed_ms(),
+            error: Some("malformed HTTP status line from local oMLX endpoint".to_string()),
+        };
+    };
+
+    if status != 200 {
+        let msg = if status == 401 || status == 403 {
+            format!("oMLX returned HTTP {status} (authentication required; check ~/.omlx/settings.json)")
+        } else {
+            format!("oMLX returned HTTP {status}")
+        };
+        return OmlxProbeResult {
+            reachable: false,
+            base_url,
+            models: Vec::new(),
+            settings_file_found,
+            latency_ms: elapsed_ms(),
+            error: Some(msg),
+        };
+    }
+
+    let is_chunked = lines.any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+
+    let decoded_body = if is_chunked {
+        match decode_chunked_body(body_bytes) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return OmlxProbeResult {
+                    reachable: false,
+                    base_url,
+                    models: Vec::new(),
+                    settings_file_found,
+                    latency_ms: elapsed_ms(),
+                    error: Some(err),
+                };
+            }
+        }
+    } else {
+        body_bytes.to_vec()
+    };
+
+    match parse_omlx_models_json(&decoded_body) {
+        Ok(models) => OmlxProbeResult {
+            reachable: true,
+            base_url,
+            models,
+            settings_file_found,
+            latency_ms: elapsed_ms(),
+            error: None,
+        },
+        Err(err) => OmlxProbeResult {
+            reachable: false,
+            base_url,
+            models: Vec::new(),
+            settings_file_found,
+            latency_ms: elapsed_ms(),
+            error: Some(err),
+        },
+    }
+}
+
+/// Probes a local loopback oMLX server strictly on `127.0.0.1:<port>` (`GET /v1/models`, 2s timeout).
+///
+/// If `~/.omlx/settings.json` exists, reads `auth.api_key` strictly in memory via `Zeroizing`
+/// to authenticate the loopback probe without ever logging or returning the key.
+pub fn probe_local_omlx_blocking(port: u16) -> OmlxProbeResult {
+    probe_local_omlx_with_settings(port, default_omlx_settings_path().as_deref())
+}
+
 fn normalize_profile_url(parsed: &Url) -> String {
     let raw = parsed.as_str();
     if parsed.path() == "/" && parsed.query().is_none() {
@@ -711,7 +1186,14 @@ fn persistent_data_dir_for(app: &AppHandle) -> Option<PathBuf> {
     app.path()
         .app_data_dir()
         .ok()
-        .map(|dir| dir.join(LOCAL_WORKSPACE_DIR_NAME))
+        .map(|dir| persistent_data_dir_from_base(&dir))
+}
+
+fn persistent_authority_dir_for(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| persistent_authority_dir_from_base(&dir))
 }
 
 #[tauri::command]
@@ -729,6 +1211,8 @@ fn get_launcher_info(app: AppHandle, state: State<'_, AppState>) -> Result<Launc
         .unwrap_or_default();
 
     let data_dir_hint = persistent_data_dir_for(&app).map(|dir| dir.to_string_lossy().into_owned());
+    let authority_dir_hint =
+        persistent_authority_dir_for(&app).map(|dir| dir.to_string_lossy().into_owned());
 
     Ok(LauncherInfo {
         app_version: APP_VERSION.to_string(),
@@ -737,6 +1221,7 @@ fn get_launcher_info(app: AppHandle, state: State<'_, AppState>) -> Result<Launc
         local_server,
         profiles,
         data_dir_hint,
+        authority_dir_hint,
         target_arch: updater::current_target_arch().to_string(),
         remote_assist: remote_assist::remote_assist_capabilities(),
     })
@@ -754,13 +1239,14 @@ async fn start_local_server(
             .to_string()
     })?;
 
-    let data_dir = if demo {
-        None
+    let (data_dir, authority_dir) = if demo {
+        (None, None)
     } else {
-        Some(
-            persistent_data_dir_for(&app)
-                .ok_or_else(|| "failed to resolve OS app data directory".to_string())?,
-        )
+        let data = persistent_data_dir_for(&app)
+            .ok_or_else(|| "failed to resolve OS app data directory".to_string())?;
+        let authority = persistent_authority_dir_for(&app)
+            .ok_or_else(|| "failed to resolve OS authority-anchor directory".to_string())?;
+        (Some(data), Some(authority))
     };
 
     let resource_dir = app.path().resource_dir().ok();
@@ -771,7 +1257,7 @@ async fn start_local_server(
         let mut guard = manager
             .lock()
             .map_err(|_| "local server state lock poisoned".to_string())?;
-        guard.start(binary, demo, data_dir, web_dir)
+        guard.start(binary, demo, data_dir, authority_dir, web_dir)
     })
     .await
     .map_err(|err| format!("local server start task failed: {err}"))?
@@ -804,6 +1290,14 @@ async fn probe_remote_server(url: String) -> Result<RemoteProbeResult, String> {
 }
 
 #[tauri::command]
+async fn probe_local_omlx(port: Option<u16>) -> Result<OmlxProbeResult, String> {
+    let target_port = port.unwrap_or(DEFAULT_OMLX_PORT);
+    tauri::async_runtime::spawn_blocking(move || probe_local_omlx_blocking(target_port))
+        .await
+        .map_err(|err| format!("local oMLX probe task failed: {err}"))
+}
+
+#[tauri::command]
 fn list_server_profiles(app: AppHandle) -> Result<Vec<ServerProfile>, String> {
     let path = profiles_path_for(&app)?;
     load_profiles(&path)
@@ -826,11 +1320,43 @@ fn delete_server_profile(app: AppHandle, id: String) -> Result<Vec<ServerProfile
 }
 
 #[tauri::command]
-fn open_workspace_url(window: WebviewWindow, url: String) -> Result<(), String> {
-    let parsed = validate_server_url(&url)?;
+fn open_workspace_url(
+    window: WebviewWindow,
+    url: String,
+    fragment: Option<String>,
+) -> Result<(), String> {
+    let parsed = build_workspace_url_with_fragment(&url, fragment.as_deref())?;
     window
         .navigate(parsed)
         .map_err(|err| format!("failed to navigate to workspace URL: {err}"))?;
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn open_personal_workspace(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    url: Option<String>,
+) -> Result<(), String> {
+    let target_raw = match url.filter(|s| !s.trim().is_empty()) {
+        Some(raw) => raw,
+        None => {
+            let mut guard = state
+                .local_server
+                .lock()
+                .map_err(|_| "local server state lock poisoned".to_string())?;
+            guard
+                .status()
+                .url
+                .ok_or_else(|| "local server is not running".to_string())?
+        }
+    };
+    let parsed = build_personal_workspace_url(&target_raw)?;
+    window
+        .navigate(parsed)
+        .map_err(|err| format!("failed to navigate to personal workspace: {err}"))?;
     let _ = window.show();
     let _ = window.set_focus();
     Ok(())
@@ -1009,10 +1535,12 @@ pub fn run() {
             stop_local_server,
             get_local_server_status,
             probe_remote_server,
+            probe_local_omlx,
             list_server_profiles,
             save_server_profile,
             delete_server_profile,
             open_workspace_url,
+            open_personal_workspace,
             return_to_launcher,
             get_lan_drop_status,
             start_lan_drop_receiver,
@@ -1240,6 +1768,172 @@ mod tests {
         assert_eq!(result.port, port);
 
         let _ = server_thread.join();
+        Ok(())
+    }
+
+    #[test]
+    fn persistent_authority_dir_is_detached_sibling_of_workspace_data() -> Result<(), String> {
+        let base = unique_temp_dir("authority-sibling")?;
+        let data_dir = persistent_data_dir_from_base(&base);
+        let authority_dir = persistent_authority_dir_from_base(&base);
+
+        assert_eq!(data_dir, base.join(LOCAL_WORKSPACE_DIR_NAME));
+        assert_eq!(authority_dir, base.join(LOCAL_AUTHORITY_DIR_NAME));
+        assert_eq!(data_dir.parent(), authority_dir.parent());
+        assert_ne!(data_dir, authority_dir);
+        assert!(!authority_dir.starts_with(&data_dir));
+        assert!(!data_dir.starts_with(&authority_dir));
+
+        fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+        prepare_detached_authority_dir(&authority_dir, Some(&data_dir))?;
+        assert!(authority_dir.is_dir());
+
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&authority_dir)
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+
+        // Overlapping or nested authority directories must fail closed.
+        let nested_auth = data_dir.join(LOCAL_AUTHORITY_DIR_NAME);
+        assert!(prepare_detached_authority_dir(&nested_auth, Some(&data_dir)).is_err());
+        assert!(prepare_detached_authority_dir(&data_dir, Some(&data_dir)).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn probe_local_omlx_blocking_parses_loopback_models_response() -> Result<(), String> {
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .map_err(|err| format!("bind failed: {err}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|err| format!("local_addr failed: {err}"))?
+            .port();
+
+        let server_thread = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut req_buf = [0u8; 2048];
+                let _ = stream.read(&mut req_buf);
+                let body = r#"{"data":[{"id":"Qwen4-35B-A3B-oQ3e-mtp"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let result = probe_local_omlx_blocking(port);
+        assert!(result.reachable);
+        assert_eq!(result.base_url, format!("http://127.0.0.1:{port}"));
+        assert_eq!(result.models, vec!["Qwen4-35B-A3B-oQ3e-mtp".to_string()]);
+        assert!(result.error.is_none());
+
+        let _ = server_thread.join();
+        Ok(())
+    }
+
+    #[test]
+    fn probe_local_omlx_with_settings_sends_bearer_and_supports_chunked_response(
+    ) -> Result<(), String> {
+        let dir = unique_temp_dir("omlx-settings")?;
+        let settings_path = dir.join("settings.json");
+        let fixture_token = "workdeck-test-local-token-9942";
+        fs::write(
+            &settings_path,
+            format!(r#"{{"auth":{{"api_key":"{fixture_token}"}}}}"#),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .map_err(|err| format!("bind failed: {err}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|err| format!("local_addr failed: {err}"))?
+            .port();
+
+        let expected_auth = format!("Authorization: Bearer {fixture_token}");
+        let server_thread = thread::spawn(move || -> bool {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                let has_auth = req_text.contains(&expected_auth);
+                let body = r#"{"data":[{"id":"Qwen4-35B-A3B-oQ3e-mtp"},{"id":"mlx-community/Llama-3.2-3B-Instruct"}]}"#;
+                let chunk_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(chunk_resp.as_bytes());
+                return has_auth;
+            }
+            false
+        });
+
+        let result = probe_local_omlx_with_settings(port, Some(&settings_path));
+        let saw_auth = server_thread.join().unwrap_or(false);
+        assert!(saw_auth);
+        assert!(result.reachable);
+        assert!(result.settings_file_found);
+        assert_eq!(
+            result.models,
+            vec![
+                "Qwen4-35B-A3B-oQ3e-mtp".to_string(),
+                "mlx-community/Llama-3.2-3B-Instruct".to_string(),
+            ]
+        );
+        let serialized = serde_json::to_string(&result).map_err(|e| e.to_string())?;
+        assert!(!serialized.contains(fixture_token));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn probe_local_omlx_blocking_handles_unreachable_port_gracefully() -> Result<(), String> {
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .map_err(|err| format!("bind failed: {err}"))?;
+        let closed_port = listener
+            .local_addr()
+            .map_err(|err| format!("local_addr failed: {err}"))?
+            .port();
+        drop(listener);
+
+        let result = probe_local_omlx_blocking(closed_port);
+        assert!(!result.reachable);
+        assert_eq!(result.base_url, format!("http://127.0.0.1:{closed_port}"));
+        assert!(result.models.is_empty());
+        assert!(result.error.is_some());
+
+        let zero_port = probe_local_omlx_blocking(0);
+        assert!(!zero_port.reachable);
+        assert!(zero_port.error.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn build_personal_workspace_url_appends_today_fragment() -> Result<(), String> {
+        let personal = build_personal_workspace_url("http://127.0.0.1:8787")?;
+        assert_eq!(personal.as_str(), "http://127.0.0.1:8787/#today");
+        assert_eq!(personal.fragment(), Some("today"));
+
+        let custom =
+            build_workspace_url_with_fragment("https://workdeck.example.com", Some("#today"))?;
+        assert_eq!(custom.as_str(), "https://workdeck.example.com/#today");
+
+        assert!(
+            build_workspace_url_with_fragment("http://127.0.0.1:8787", Some("bad<script>"))
+                .is_err()
+        );
+        assert!(build_personal_workspace_url("http://workdeck.example.com").is_err());
         Ok(())
     }
 }

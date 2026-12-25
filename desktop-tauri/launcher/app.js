@@ -15,14 +15,39 @@ const STRINGS = {
     activeHeading: 'Local Server Running',
     modePersistent: 'Persistent',
     modeDemo: 'Demo (--demo)',
+    activeAuthorityPill: 'Detached Anti-Rollback Anchor',
+    activeAuthorityPrefix: 'Authority anchor: ',
+    openActiveToday: 'Personal Assistant (#today)',
     openWorkspace: 'Open Workspace',
     stopServer: 'Stop Server',
     localTag: 'Option 1 · Built-In',
     localHeading: 'Built-In Local Team Server',
-    localDesc: 'Start the bundled Workdeck server on loopback 127.0.0.1 with crash-safe local storage inside your OS application data directory.',
+    localDesc: 'Start the bundled Workdeck server on loopback 127.0.0.1 with crash-safe local storage and an automatically detached anti-rollback authority anchor inside your OS application data directory.',
     localDataDirPrefix: 'Data directory: ',
+    localAuthorityPill: 'Anti-Rollback Anchor Active',
+    localAuthorityDirPrefix: 'Authority anchor: ',
+    personalLaunchBtn: 'Personal & OPC Daily Assistant (#today)',
+    personalStartingBtn: 'Launching #today Assistant...',
     localLaunchBtn: 'Launch Local Team Server',
     localStartingBtn: 'Starting Local Server...',
+    omlxTag: 'Local AI · 127.0.0.1:8000',
+    omlxHeading: 'Local oMLX Agent Status',
+    omlxChecking: 'Checking...',
+    omlxReachablePrefix: 'Reachable · ',
+    omlxOffline: 'Offline',
+    omlxRefreshBtn: 'Refresh / Re-probe',
+    omlxRefreshingBtn: 'Probing...',
+    labelOmlxEndpoint: 'Loopback Endpoint',
+    labelOmlxSettings: 'Auth Config (~/.omlx/settings.json)',
+    labelOmlxModels: 'Discovered MLX Models',
+    omlxSettingsFound: 'Detected (~/.omlx/settings.json)',
+    omlxSettingsMissing: 'Not found (unauthenticated probe)',
+    omlxModelsCountSuffix: ' model(s)',
+    omlxModelsNone: '0 models loaded',
+    omlxReadyDetail: 'Local oMLX loopback endpoint is reachable and ready for explicit single-item personal assistant suggestions.',
+    omlxNoModelsDetail: 'Loopback oMLX server responded, but no loaded MLX models were listed by /v1/models yet.',
+    omlxOfflineDetailPrefix: 'Local oMLX endpoint is not reachable: ',
+    omlxPreviewDetail: 'Live loopback oMLX probing runs inside the Workdeck Desktop (Tauri) application.',
     demoTag: 'Option 2 · Sandbox',
     demoHeading: 'Instant Local Demo',
     demoDesc: 'Launch an ephemeral sandbox preloaded with all 8 modules (Messenger, Docs, Tasks, OA Approvals, Calendar, Meetings, Casting) and a simulated Android conference panel.',
@@ -57,7 +82,8 @@ const STRINGS = {
     errUrlCleartext: 'Remote servers must use https://. Plain http:// is only allowed for 127.0.0.1 or localhost.',
     errUrlCredentials: 'Do not embed usernames or passwords directly in the server URL.',
     statusNoTauri: 'Browser preview mode: native sidecar launch requires running inside the Workdeck Desktop (Tauri) application.',
-    statusStartingLocal: 'Starting built-in local server and waiting for /api/health...',
+    statusStartingLocal: 'Starting built-in local server with detached authority anchor and waiting for /api/health...',
+    statusStartingPersonal: 'Starting local persistent server with detached authority anchor and opening #today...',
     statusStartingDemo: 'Starting instant demo workspace (--demo) and waiting for /api/health...',
     statusStoppedLocal: 'Local server stopped.',
     statusProfileSaved: 'Saved server profile.',
@@ -122,14 +148,39 @@ const STRINGS = {
     activeHeading: '本地服务端运行中',
     modePersistent: '持久化模式',
     modeDemo: '演示模式 (--demo)',
+    activeAuthorityPill: '独立防回滚锚点已启用',
+    activeAuthorityPrefix: '防回滚锚点目录：',
+    openActiveToday: '直达每日助手 (#today)',
     openWorkspace: '进入工作台',
     stopServer: '停止服务',
-    localTag: '选项 1 · 内置本地团队服务',
+    localTag: '选项 1 · 内置本地服务',
     localHeading: '启动内置本地团队服务端',
-    localDesc: '在本地回环地址 127.0.0.1 启动内置 Workdeck 服务端，数据安全持久化在系统应用数据目录中。',
+    localDesc: '在本地回环地址 127.0.0.1 启动内置 Workdeck 服务端，数据安全持久化并自动启用物理隔离的防回滚权威锚点目录。',
     localDataDirPrefix: '数据目录：',
+    localAuthorityPill: '防回滚锚点已启用',
+    localAuthorityDirPrefix: '锚点目录：',
+    personalLaunchBtn: '个人与 OPC 每日助手 (#today)',
+    personalStartingBtn: '正在进入 #today 助手...',
     localLaunchBtn: '一键启动本地团队工作台',
     localStartingBtn: '正在启动本地服务...',
+    omlxTag: '本机 AI · 127.0.0.1:8000',
+    omlxHeading: '本地 oMLX 智能体状态',
+    omlxChecking: '正在检测...',
+    omlxReachablePrefix: '已连接 · ',
+    omlxOffline: '未运行 / 不可达',
+    omlxRefreshBtn: '刷新 / 重新探测',
+    omlxRefreshingBtn: '正在探测...',
+    labelOmlxEndpoint: '本机回环端点',
+    labelOmlxSettings: '鉴权配置 (~/.omlx/settings.json)',
+    labelOmlxModels: '已发现的 MLX 模型',
+    omlxSettingsFound: '已检测到 ~/.omlx/settings.json',
+    omlxSettingsMissing: '未检测到（匿名探测）',
+    omlxModelsCountSuffix: ' 个模型',
+    omlxModelsNone: '0 个已加载模型',
+    omlxReadyDetail: '本地 oMLX 回环服务可达，可在个人助手中按需触发显式单条建议。',
+    omlxNoModelsDetail: '本地 oMLX 服务端已响应，但 /v1/models 尚未返回已加载的 MLX 模型。',
+    omlxOfflineDetailPrefix: '本地 oMLX 回环服务暂不可达：',
+    omlxPreviewDetail: '实时回环 oMLX 探测需在 Workdeck 桌面端（Tauri）中运行。',
     demoTag: '选项 2 · 零配置演示沙箱',
     demoHeading: '即时本地演示 (--demo)',
     demoDesc: '一键体验全部 8 大核心模块（消息、文档、任务、OA 审批、日历、音视频会议、无线投屏）及内置模拟会议大屏。',
@@ -164,7 +215,8 @@ const STRINGS = {
     errUrlCleartext: '远程服务器必须使用 https:// 加密连接，明文 http:// 仅限 127.0.0.1 或 localhost。',
     errUrlCredentials: '请勿在服务器地址中内嵌用户名或密码。',
     statusNoTauri: '浏览器预览模式：启动内置本地服务需要在 Workdeck 桌面端（Tauri）内运行。',
-    statusStartingLocal: '正在启动内置本地服务端并等待 /api/health 就绪...',
+    statusStartingLocal: '正在启动内置本地服务端（自动启用独立防回滚锚点）并等待 /api/health 就绪...',
+    statusStartingPersonal: '正在启动本地持久化服务端（含防回滚锚点）并直达 #today 个人助手...',
     statusStartingDemo: '正在启动即时演示沙箱 (--demo) 并等待 /api/health 就绪...',
     statusStoppedLocal: '已停止本地服务端。',
     statusProfileSaved: '已保存服务器配置。',
@@ -225,16 +277,21 @@ const STRINGS = {
 const state = {
   lang: detectInitialLanguage(),
   busy: false,
+  probingOmlx: false,
   sidecarAvailable: false,
   appVersion: '1.0.0',
   targetArch: '',
   remoteAssist: null,
   dataDirHint: '',
+  authorityDirHint: '',
+  omlxStatus: null,
   localServer: {
     running: false,
     url: null,
     port: null,
     demo: false,
+    data_dir: null,
+    authority_dir: null,
   },
   profiles: [],
   pendingDeleteProfile: null,
@@ -352,10 +409,13 @@ function setUrlFieldError(errorKey) {
 
 function updateBusyUi() {
   const noSidecar = !state.sidecarAvailable;
+  dom.btnLaunchPersonal.disabled = state.busy || noSidecar;
   dom.btnLaunchLocal.disabled = state.busy || noSidecar;
   dom.btnLaunchDemo.disabled = state.busy || noSidecar;
   dom.btnStopLocal.disabled = state.busy;
+  dom.btnOpenActiveToday.disabled = state.busy;
   dom.btnOpenActive.disabled = state.busy;
+  dom.btnProbeOmlx.disabled = state.probingOmlx;
   dom.btnConnectRemote.disabled = state.busy;
   dom.btnProbeRemote.disabled = state.busy;
   dom.btnSaveProfile.disabled = state.busy;
@@ -375,8 +435,89 @@ function renderActiveServer() {
   dom.activeServerHeading.textContent = t('activeHeading');
   dom.activeServerModePill.textContent = srv.demo ? t('modeDemo') : t('modePersistent');
   dom.activeServerUrlText.textContent = srv.url;
+  if (!srv.demo && srv.authority_dir) {
+    dom.activeAuthorityPill.textContent = t('activeAuthorityPill');
+    dom.activeAuthorityPill.hidden = false;
+    dom.activeAuthorityDirText.textContent = t('activeAuthorityPrefix') + srv.authority_dir;
+    dom.activeAuthorityDirText.hidden = false;
+  } else {
+    dom.activeAuthorityPill.hidden = true;
+    dom.activeAuthorityDirText.textContent = '';
+    dom.activeAuthorityDirText.hidden = true;
+  }
+  dom.btnOpenActiveToday.textContent = t('openActiveToday');
   dom.btnOpenActive.textContent = t('openWorkspace');
   dom.btnStopLocal.textContent = t('stopServer');
+}
+
+function renderOmlxStatus() {
+  const res = state.omlxStatus;
+  dom.btnProbeOmlx.textContent = state.probingOmlx ? t('omlxRefreshingBtn') : t('omlxRefreshBtn');
+
+  if (!res) {
+    dom.omlxStatusPill.className = 'pill pill-neutral';
+    dom.omlxStatusPill.textContent = t('omlxChecking');
+    dom.omlxEndpointVal.textContent = 'http://127.0.0.1:8000';
+    dom.omlxSettingsVal.textContent = t('omlxChecking');
+    dom.omlxModelsCountVal.textContent = '—';
+    dom.omlxModelsList.replaceChildren();
+    dom.omlxModelsList.hidden = true;
+    dom.omlxDetailNote.textContent = '';
+    return;
+  }
+
+  if (res.previewOnly) {
+    dom.omlxStatusPill.className = 'pill pill-neutral';
+    dom.omlxStatusPill.textContent = t('omlxOffline');
+    dom.omlxEndpointVal.textContent = 'http://127.0.0.1:8000';
+    dom.omlxSettingsVal.textContent = '—';
+    dom.omlxModelsCountVal.textContent = '—';
+    dom.omlxModelsList.replaceChildren();
+    dom.omlxModelsList.hidden = true;
+    dom.omlxDetailNote.textContent = t('omlxPreviewDetail');
+    return;
+  }
+
+  dom.omlxEndpointVal.textContent = res.base_url || 'http://127.0.0.1:8000';
+  dom.omlxSettingsVal.textContent = res.settings_file_found
+    ? t('omlxSettingsFound')
+    : t('omlxSettingsMissing');
+
+  const models = Array.isArray(res.models) ? res.models : [];
+  if (res.reachable) {
+    dom.omlxStatusPill.className = 'pill pill-emerald';
+    dom.omlxStatusPill.textContent =
+      t('omlxReachablePrefix') + String(res.latency_ms ?? 0) + t('probeLatencyUnit');
+    dom.omlxModelsCountVal.textContent =
+      models.length > 0
+        ? String(models.length) + t('omlxModelsCountSuffix')
+        : t('omlxModelsNone');
+
+    if (models.length > 0) {
+      const frag = document.createDocumentFragment();
+      for (const modelId of models) {
+        const li = document.createElement('li');
+        li.className = 'omlx-model-chip';
+        li.textContent = modelId;
+        frag.append(li);
+      }
+      dom.omlxModelsList.replaceChildren(frag);
+      dom.omlxModelsList.hidden = false;
+      dom.omlxDetailNote.textContent = t('omlxReadyDetail');
+    } else {
+      dom.omlxModelsList.replaceChildren();
+      dom.omlxModelsList.hidden = true;
+      dom.omlxDetailNote.textContent = t('omlxNoModelsDetail');
+    }
+  } else {
+    dom.omlxStatusPill.className = 'pill pill-warn';
+    dom.omlxStatusPill.textContent = t('omlxOffline');
+    dom.omlxModelsCountVal.textContent = t('omlxModelsNone');
+    dom.omlxModelsList.replaceChildren();
+    dom.omlxModelsList.hidden = true;
+    dom.omlxDetailNote.textContent =
+      t('omlxOfflineDetailPrefix') + (res.error || '127.0.0.1:8000');
+  }
 }
 
 function formatPlatformLabel(platform) {
@@ -443,6 +584,14 @@ function renderSidecarBadge() {
   } else {
     dom.dataDirNote.textContent = '';
     dom.dataDirNote.hidden = true;
+  }
+  if (state.authorityDirHint) {
+    dom.authorityAnchorPill.textContent = t('localAuthorityPill');
+    dom.authorityDirNote.textContent = t('localAuthorityDirPrefix') + state.authorityDirHint;
+    dom.authorityDirRow.hidden = false;
+  } else {
+    dom.authorityDirNote.textContent = '';
+    dom.authorityDirRow.hidden = true;
   }
   renderRemoteAssistStatus();
 }
@@ -519,7 +668,14 @@ function applyLanguage() {
   dom.cardLocalTag.textContent = t('localTag');
   dom.cardLocalHeading.textContent = t('localHeading');
   dom.cardLocalDesc.textContent = t('localDesc');
+  dom.btnLaunchPersonal.textContent = t('personalLaunchBtn');
   dom.btnLaunchLocal.textContent = t('localLaunchBtn');
+
+  dom.omlxTag.textContent = t('omlxTag');
+  dom.omlxHeading.textContent = t('omlxHeading');
+  dom.labelOmlxEndpoint.textContent = t('labelOmlxEndpoint');
+  dom.labelOmlxSettings.textContent = t('labelOmlxSettings');
+  dom.labelOmlxModels.textContent = t('labelOmlxModels');
 
   dom.cardDemoTag.textContent = t('demoTag');
   dom.cardDemoHeading.textContent = t('demoHeading');
@@ -579,6 +735,7 @@ function applyLanguage() {
 
   renderSidecarBadge();
   renderActiveServer();
+  renderOmlxStatus();
   renderProfiles();
 }
 
@@ -611,9 +768,17 @@ async function refreshLauncherInfo() {
     state.appVersion = info.app_version || '1.0.0';
     state.sidecarAvailable = Boolean(info.sidecar_available);
     state.dataDirHint = info.data_dir_hint || '';
+    state.authorityDirHint = info.authority_dir_hint || '';
     state.targetArch = info.target_arch || '';
     state.remoteAssist = info.remote_assist || null;
-    state.localServer = info.local_server || { running: false, url: null, port: null, demo: false };
+    state.localServer = info.local_server || {
+      running: false,
+      url: null,
+      port: null,
+      demo: false,
+      data_dir: null,
+      authority_dir: null,
+    };
     state.profiles = Array.isArray(info.profiles) ? info.profiles : [];
     if (state.targetArch && !dom.updaterArch.value.trim()) {
       dom.updaterArch.value = state.targetArch;
@@ -773,27 +938,95 @@ async function validateRemoteAssistInvite() {
   }
 }
 
-async function startLocalServer(demo) {
+async function probeLocalOmlx() {
+  if (state.probingOmlx) {
+    return;
+  }
+  if (!getTauriInvoke()) {
+    state.omlxStatus = { previewOnly: true };
+    renderOmlxStatus();
+    return;
+  }
+  state.probingOmlx = true;
+  updateBusyUi();
+  renderOmlxStatus();
+
+  try {
+    const res = await invokeTauri('probe_local_omlx', { port: 8000 });
+    state.omlxStatus = res;
+  } catch (err) {
+    state.omlxStatus = {
+      reachable: false,
+      base_url: 'http://127.0.0.1:8000',
+      models: [],
+      settings_file_found: false,
+      latency_ms: 0,
+      error: String(err),
+    };
+  } finally {
+    state.probingOmlx = false;
+    updateBusyUi();
+    renderOmlxStatus();
+  }
+}
+
+async function openPersonalWorkspace(url) {
   if (state.busy) {
     return;
   }
   state.busy = true;
   updateBusyUi();
-  dom.btnLaunchLocal.textContent = demo ? t('localLaunchBtn') : t('localStartingBtn');
+  try {
+    await invokeTauri('open_personal_workspace', { url: url || null });
+  } catch (err) {
+    showStatusBanner(String(err), 'error');
+  } finally {
+    state.busy = false;
+    updateBusyUi();
+    renderProfiles();
+  }
+}
+
+async function startLocalServer(demo, targetView) {
+  if (state.busy) {
+    return;
+  }
+  const isPersonal = !demo && targetView === 'today';
+  if (isPersonal && state.localServer && state.localServer.running && !state.localServer.demo && state.localServer.url) {
+    await openPersonalWorkspace(state.localServer.url);
+    return;
+  }
+
+  state.busy = true;
+  updateBusyUi();
+  dom.btnLaunchPersonal.textContent = isPersonal ? t('personalStartingBtn') : t('personalLaunchBtn');
+  dom.btnLaunchLocal.textContent = !demo && !isPersonal ? t('localStartingBtn') : t('localLaunchBtn');
   dom.btnLaunchDemo.textContent = demo ? t('demoStartingBtn') : t('demoLaunchBtn');
-  showStatusBanner(demo ? t('statusStartingDemo') : t('statusStartingLocal'), 'info');
+  showStatusBanner(
+    demo
+      ? t('statusStartingDemo')
+      : isPersonal
+        ? t('statusStartingPersonal')
+        : t('statusStartingLocal'),
+    'info'
+  );
 
   try {
     const status = await invokeTauri('start_local_server', { demo: Boolean(demo) });
     state.localServer = status;
     renderActiveServer();
     if (status && status.url) {
-      await invokeTauri('open_workspace_url', { url: status.url });
+      if (isPersonal) {
+        await invokeTauri('open_personal_workspace', { url: status.url });
+      } else {
+        await invokeTauri('open_workspace_url', { url: status.url });
+      }
     }
   } catch (err) {
     showStatusBanner(String(err), 'error');
   } finally {
     state.busy = false;
+    dom.btnLaunchPersonal.textContent = t('personalLaunchBtn');
     dom.btnLaunchLocal.textContent = t('localLaunchBtn');
     dom.btnLaunchDemo.textContent = t('demoLaunchBtn');
     updateBusyUi();
@@ -969,7 +1202,10 @@ function bindDom() {
   dom.activeServerBanner = document.getElementById('active-server-banner');
   dom.activeServerHeading = document.getElementById('active-server-heading');
   dom.activeServerModePill = document.getElementById('active-server-mode-pill');
+  dom.activeAuthorityPill = document.getElementById('active-authority-pill');
   dom.activeServerUrlText = document.getElementById('active-server-url-text');
+  dom.activeAuthorityDirText = document.getElementById('active-authority-dir-text');
+  dom.btnOpenActiveToday = document.getElementById('btn-open-active-today');
   dom.btnOpenActive = document.getElementById('btn-open-active');
   dom.btnStopLocal = document.getElementById('btn-stop-local');
 
@@ -977,7 +1213,24 @@ function bindDom() {
   dom.cardLocalHeading = document.getElementById('card-local-heading');
   dom.cardLocalDesc = document.getElementById('card-local-desc');
   dom.dataDirNote = document.getElementById('data-dir-note');
+  dom.authorityDirRow = document.getElementById('authority-dir-row');
+  dom.authorityAnchorPill = document.getElementById('authority-anchor-pill');
+  dom.authorityDirNote = document.getElementById('authority-dir-note');
+  dom.btnLaunchPersonal = document.getElementById('btn-launch-personal');
   dom.btnLaunchLocal = document.getElementById('btn-launch-local');
+
+  dom.omlxTag = document.getElementById('omlx-tag');
+  dom.omlxHeading = document.getElementById('omlx-heading');
+  dom.omlxStatusPill = document.getElementById('omlx-status-pill');
+  dom.btnProbeOmlx = document.getElementById('btn-probe-omlx');
+  dom.labelOmlxEndpoint = document.getElementById('label-omlx-endpoint');
+  dom.omlxEndpointVal = document.getElementById('omlx-endpoint-val');
+  dom.labelOmlxSettings = document.getElementById('label-omlx-settings');
+  dom.omlxSettingsVal = document.getElementById('omlx-settings-val');
+  dom.labelOmlxModels = document.getElementById('label-omlx-models');
+  dom.omlxModelsCountVal = document.getElementById('omlx-models-count-val');
+  dom.omlxModelsList = document.getElementById('omlx-models-list');
+  dom.omlxDetailNote = document.getElementById('omlx-detail-note');
 
   dom.cardDemoTag = document.getElementById('card-demo-tag');
   dom.cardDemoHeading = document.getElementById('card-demo-heading');
@@ -1055,22 +1308,36 @@ function attachEvents() {
   dom.langZh.addEventListener('click', () => setLanguage('zh'));
   dom.langEn.addEventListener('click', () => setLanguage('en'));
 
+  dom.btnLaunchPersonal.addEventListener('click', () => {
+    void startLocalServer(false, 'today');
+  });
+
   dom.btnLaunchLocal.addEventListener('click', () => {
-    void startLocalServer(false);
+    void startLocalServer(false, 'workspace');
   });
 
   dom.btnLaunchDemo.addEventListener('click', () => {
-    void startLocalServer(true);
+    void startLocalServer(true, 'workspace');
   });
 
   dom.btnStopLocal.addEventListener('click', () => {
     void stopLocalServer();
   });
 
+  dom.btnOpenActiveToday.addEventListener('click', () => {
+    if (state.localServer && state.localServer.url) {
+      void openPersonalWorkspace(state.localServer.url);
+    }
+  });
+
   dom.btnOpenActive.addEventListener('click', () => {
     if (state.localServer && state.localServer.url) {
       void connectToUrl(state.localServer.url);
     }
+  });
+
+  dom.btnProbeOmlx.addEventListener('click', () => {
+    void probeLocalOmlx();
   });
 
   dom.btnProbeRemote.addEventListener('click', () => {
@@ -1138,4 +1405,5 @@ document.addEventListener('DOMContentLoaded', () => {
   attachEvents();
   applyLanguage();
   void refreshLauncherInfo();
+  void probeLocalOmlx();
 });

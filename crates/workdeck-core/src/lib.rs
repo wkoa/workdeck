@@ -133,6 +133,15 @@ pub use panel::{
     current_epoch_ms, generate_six_digit_cast_code, CastFrameMeta, PanelRecord,
     SimulatedAndroidPanel, SimulatedScreenSnapshot, SimulatedTouchPoint, MINIMAL_VALID_JPEG,
 };
+pub use personal::{
+    validate_currency_code, verify_cashflow_chain, AssistantContextRefs, AssistantRun,
+    AssistantTaskKind, CashflowCategory, CashflowKind, CreateOpcDealInput, CreateReminderInput,
+    CurrencyFinancialTotals, DailyBriefingRecord, DailyBriefingStats, DealStage, OmlxConfig,
+    OpcCashflowEntry, OpcDeal, OpcFinancialSummary, ProposedActionKind, ProposedActionStatus,
+    ProposedAssistantAction, RecordOpcCashflowInput, Reminder, ReminderRecurrence, ReminderStatus,
+    UpdateOpcDealInput, UpdateReminderInput, MAX_ASSISTANT_RUNS, MAX_BRIEFINGS, MAX_OPC_CASHFLOW,
+    MAX_OPC_DEALS, MAX_REMINDERS, OPC_CASHFLOW_GENESIS_HASH,
+};
 pub use snapshot::{PersistedWorkspaceSnapshot, SNAPSHOT_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION};
 pub use sops::{
     build_sop_progress_card, SopManager, SopRunOutcome, SopStoreBackend, SopSummary,

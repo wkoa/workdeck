@@ -566,6 +566,34 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/personal/magpie", post(personal::discover))
         .route("/api/personal/batch", post(personal::batch))
+        // Stage 5: Local oMLX Personal Assistant, Proactive Reminders, Daily Briefing & OPC CRM
+        .route("/api/personal/omlx/discover", post(personal::omlx_discover))
+        .route("/api/personal/omlx/config", post(personal::omlx_config))
+        .route("/api/personal/assistant/run", post(personal::assistant_run))
+        .route(
+            "/api/personal/assistant/action",
+            post(personal::assistant_action),
+        )
+        .route("/api/personal/briefing", get(personal::briefing_get))
+        .route(
+            "/api/personal/briefing/generate",
+            post(personal::briefing_generate),
+        )
+        .route("/api/personal/reminders", post(personal::reminder_create))
+        .route(
+            "/api/personal/reminders/{id}",
+            patch(personal::reminder_update),
+        )
+        .route("/api/personal/opc/deals", post(personal::opc_deal_create))
+        .route(
+            "/api/personal/opc/deals/{id}",
+            patch(personal::opc_deal_update),
+        )
+        .route(
+            "/api/personal/opc/cashflow",
+            post(personal::opc_cashflow_record),
+        )
+        .route("/api/personal/opc/summary", get(personal::opc_summary))
         // Conference Panel Operations, Provisioning Bundle, Cordon L0-L3, Waybook SOPs, Weir OTA
         .route("/api/panels", get(api_list_panels))
         .route(
@@ -661,6 +689,48 @@ pub async fn bind_and_prepare(
     Ok((local_addr, router, listener))
 }
 
+/// Scans all owner personal desks for unnotified due reminders, atomically marks them
+/// notified, persists the snapshot, and broadcasts `assistant_reminder_due` events via
+/// [`WorkspaceRealtimeHub`].
+pub fn dispatch_due_personal_reminders(state: &ServerState) -> usize {
+    let Ok(claimed) = state.core.claim_due_personal_reminders(Utc::now(), |snap| {
+        personal::save(state.snapshot_store.as_deref(), snap)
+    }) else {
+        return 0;
+    };
+    let count = claimed.len();
+    for (owner, reminder) in claimed {
+        state.realtime.broadcast_event(&json!({
+            "type": "assistant_reminder_due",
+            "owner": owner,
+            "reminder": reminder,
+        }));
+    }
+    count
+}
+
+fn spawn_reminder_ticker(
+    state: ServerState,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    let _ = dispatch_due_personal_reminders(&state);
+                }
+            }
+        }
+    })
+}
+
 /// Runs the Workdeck HTTP + WebSocket server until `Ctrl-C` or `SIGTERM` graceful shutdown.
 pub async fn serve(config: ServerConfig) -> Result<(), WorkdeckError> {
     let listener = TcpListener::bind(config.bind_addr).await.map_err(|err| {
@@ -670,6 +740,8 @@ pub async fn serve(config: ServerConfig) -> Result<(), WorkdeckError> {
         .local_addr()
         .map_err(|err| WorkdeckError::Internal(format!("failed to read local_addr: {err}")))?;
     let state = ServerState::from_config(&config, Some(local_addr.port()))?;
+    let (reminder_shutdown_tx, reminder_shutdown_rx) = tokio::sync::watch::channel(false);
+    let reminder_task = spawn_reminder_ticker(state.clone(), reminder_shutdown_rx);
     let shutdown_state = state.clone();
     let router = build_router(state);
     eprintln!("Workdeck server listening on http://{local_addr}");
@@ -677,6 +749,8 @@ pub async fn serve(config: ServerConfig) -> Result<(), WorkdeckError> {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(|err| WorkdeckError::Internal(format!("server error: {err}")));
+    let _ = reminder_shutdown_tx.send(true);
+    let _ = reminder_task.await;
     shutdown_state.personal.stop_all();
     result
 }
@@ -9152,6 +9226,43 @@ mod tests {
             HeaderValue::from_static("\"000000000000000000000000\""),
         );
         assert!(!if_none_match_matches(&headers, &etag));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proactive_reminder_ticker_dispatches_once_and_shuts_down_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = ServerState::from_config(&ServerConfig::default(), None)?;
+        let mut rx = state.realtime.subscribe();
+
+        let created = state.core.create_personal_reminder(
+            "user-alice",
+            workdeck_core::CreateReminderInput {
+                title: "Send client milestone invoice".into(),
+                notes: "Due right now".into(),
+                due_at: Utc::now() - chrono::Duration::seconds(5),
+                recurrence: workdeck_core::ReminderRecurrence::Once,
+                source_ref: None,
+            },
+            |_| Ok(()),
+        )?;
+
+        let (tx, rx_shutdown) = tokio::sync::watch::channel(false);
+        let handle = spawn_reminder_ticker(state.clone(), rx_shutdown);
+
+        let raw_msg = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await??;
+        let payload: Value = serde_json::from_str(&raw_msg)?;
+        assert_eq!(payload["type"], "assistant_reminder_due");
+        assert_eq!(payload["owner"], "user-alice");
+        assert_eq!(payload["reminder"]["id"], created.id.to_string());
+        assert!(payload["reminder"]["notified_at"].is_string());
+
+        // Second dispatch does NOT fire again for the same due window.
+        assert_eq!(dispatch_due_personal_reminders(&state), 0);
+
+        // Clean shutdown via watch channel completes promptly.
+        let _ = tx.send(true);
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle).await??;
         Ok(())
     }
 }

@@ -914,6 +914,17 @@ a:focus-visible,
   border-color: var(--l0-border);
 }
 
+.btn-omlx {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.btn-omlx:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
 .btn-amber {
   background: var(--l2-bg);
   color: var(--l2-fg);

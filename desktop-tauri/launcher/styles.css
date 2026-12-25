@@ -45,6 +45,12 @@
   --emerald-bg-dark: #0e2c24;
   --emerald-border-light: #74cbb2;
   --emerald-border-dark: #1f6350;
+  --emerald-solid-light: #046c4e;
+  --emerald-solid-dark: #34d399;
+  --emerald-solid-hover-light: #03543f;
+  --emerald-solid-hover-dark: #5eead4;
+  --emerald-solid-text-light: #ffffff;
+  --emerald-solid-text-dark: #052e22;
 
   --amber-fg-light: #8f4d00;
   --amber-fg-dark: #ffc466;
@@ -85,6 +91,9 @@
   --emerald-fg: var(--emerald-fg-light);
   --emerald-bg: var(--emerald-bg-light);
   --emerald-border: var(--emerald-border-light);
+  --emerald-solid: var(--emerald-solid-light);
+  --emerald-solid-hover: var(--emerald-solid-hover-light);
+  --emerald-solid-text: var(--emerald-solid-text-light);
   --amber-fg: var(--amber-fg-light);
   --amber-bg: var(--amber-bg-light);
   --amber-border: var(--amber-border-light);
@@ -113,6 +122,9 @@
     --emerald-fg: var(--emerald-fg-dark);
     --emerald-bg: var(--emerald-bg-dark);
     --emerald-border: var(--emerald-border-dark);
+    --emerald-solid: var(--emerald-solid-dark);
+    --emerald-solid-hover: var(--emerald-solid-hover-dark);
+    --emerald-solid-text: var(--emerald-solid-text-dark);
     --amber-fg: var(--amber-fg-dark);
     --amber-bg: var(--amber-bg-dark);
     --amber-border: var(--amber-border-dark);
@@ -142,6 +154,9 @@
     --emerald-fg: light-dark(var(--emerald-fg-light), var(--emerald-fg-dark));
     --emerald-bg: light-dark(var(--emerald-bg-light), var(--emerald-bg-dark));
     --emerald-border: light-dark(var(--emerald-border-light), var(--emerald-border-dark));
+    --emerald-solid: light-dark(var(--emerald-solid-light), var(--emerald-solid-dark));
+    --emerald-solid-hover: light-dark(var(--emerald-solid-hover-light), var(--emerald-solid-hover-dark));
+    --emerald-solid-text: light-dark(var(--emerald-solid-text-light), var(--emerald-solid-text-dark));
     --amber-fg: light-dark(var(--amber-fg-light), var(--amber-fg-dark));
     --amber-bg: light-dark(var(--amber-bg-light), var(--amber-bg-dark));
     --amber-border: light-dark(var(--amber-border-light), var(--amber-border-dark));
@@ -426,6 +441,12 @@ code {
   gap: 0.65rem;
 }
 
+.active-meta {
+  font-size: 0.78rem;
+  opacity: 0.92;
+  word-break: break-all;
+}
+
 /* Main launch grid */
 .launcher-main {
   display: flex;
@@ -497,6 +518,121 @@ code {
 .card-actions {
   margin-block-start: auto;
   padding-block-start: 0.4rem;
+}
+
+.card-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.storage-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.authority-hint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+}
+
+/* Compact Local oMLX Agent Status card */
+.omlx-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1.15rem 1.4rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.omlx-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.omlx-card-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.omlx-card-title-group h2 {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.omlx-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.75rem 0.95rem;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+@container (max-width: 640px) {
+  .omlx-facts {
+    grid-template-columns: 1fr;
+  }
+}
+
+.omlx-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-inline-size: 0;
+}
+
+.omlx-fact dt {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.omlx-fact dd {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.omlx-models-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.omlx-model-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  background-color: var(--emerald-bg);
+  color: var(--emerald-fg);
+  border: 1px solid var(--emerald-border);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  word-break: break-all;
 }
 
 /* Remote server section */
@@ -750,6 +886,15 @@ code {
 
 .btn-primary:hover:not(:disabled) {
   background-color: var(--accent-hover);
+}
+
+.btn-emerald {
+  background-color: var(--emerald-solid);
+  color: var(--emerald-solid-text);
+}
+
+.btn-emerald:hover:not(:disabled) {
+  background-color: var(--emerald-solid-hover);
 }
 
 .btn-secondary {

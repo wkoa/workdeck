@@ -856,3 +856,372 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
 .pd-goal-record .pd-split > strong {
   flex: 1 1 9rem;
 }
+
+/* =========================================================================
+   Stage 5: Daily Self-Use Personal Assistant (oMLX), Briefing & OPC Hub
+   ========================================================================= */
+.pd-s5-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block-end: var(--pd-gap);
+  padding: 1.35rem;
+  background: var(--bg-surface);
+  border: var(--pd-line);
+  border-radius: 1.1rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.pd-s5-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  border-block-end: var(--pd-line);
+  scroll-snap-type: inline proximity;
+  scrollbar-width: thin;
+}
+
+.pd-s5-tab {
+  flex: none;
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.94rem;
+  font-weight: 620;
+  padding: 0.65rem 0.95rem;
+  cursor: pointer;
+  white-space: nowrap;
+  scroll-snap-align: start;
+  min-block-size: 44px;
+}
+
+.pd-s5-tab:hover {
+  color: var(--text-primary);
+}
+
+.pd-s5-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 0.45rem;
+}
+
+.pd-s5-tab[aria-selected='true'] {
+  color: var(--accent);
+}
+
+.pd-s5-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--accent);
+}
+
+.pd-s5-panel {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.pd-s5-panel-inner {
+  padding-block-start: 0.35rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.pd-s5-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 1.1rem;
+  background: var(--bg-elevated);
+  border: var(--pd-line);
+  border-radius: 0.85rem;
+}
+
+.pd-s5-subcard h3,
+.pd-s5-section-sub {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 660;
+}
+
+.pd-s5-sublabel {
+  font-size: 0.92rem;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.pd-s5-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+  min-inline-size: 0;
+}
+
+.pd-s5-omlx-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 0.75rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: 0.7rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-preset-btn {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 0.3rem 0.72rem;
+  font-size: 0.82rem;
+}
+
+.pd-s5-preset-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.pd-s5-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.pd-s5-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-inline-size: 100%;
+  padding: 0.22rem 0.45rem 0.22rem 0.55rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 0.82rem;
+}
+
+.pd-s5-chip-kind {
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.pd-s5-chip-label {
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+
+.pd-s5-chip-rm {
+  display: inline-grid;
+  place-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.pd-s5-chip-rm:hover {
+  background: var(--l3-bg);
+  color: var(--l3-fg);
+}
+
+.pd-s5-picker-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.55rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-inline-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.45rem;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.pd-s5-run-title {
+  font-size: 1.04rem;
+  line-height: 1.45;
+}
+
+.pd-s5-deliverable {
+  max-block-size: 22rem;
+  overflow-y: auto;
+  overflow-x: auto;
+  max-inline-size: 100%;
+  background: var(--bg-surface);
+  border: var(--pd-line);
+}
+
+.pd-s5-action-list,
+.pd-s5-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-action-card,
+.pd-s5-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding: 0.85rem;
+  background: var(--bg-surface);
+  border: var(--pd-line);
+  border-radius: 0.72rem;
+}
+
+.pd-s5-overdue {
+  border-color: var(--l3-border);
+  border-inline-start: 3px solid var(--l3-fg);
+}
+
+.pd-s5-receipt,
+.pd-s5-hash {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.pd-s5-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.4rem), 1fr));
+  gap: 0.6rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-inline-size: 0;
+  padding: 0.75rem 0.85rem;
+  background: var(--bg-elevated);
+  border: var(--pd-line);
+  border-radius: 0.75rem;
+}
+
+.pd-s5-tone-danger {
+  background: var(--l3-bg);
+  border-color: var(--l3-border);
+  color: var(--l3-fg);
+}
+
+.pd-s5-tone-amber {
+  background: var(--l2-bg);
+  color: var(--l2-fg);
+}
+
+.pd-s5-kpi-label {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.pd-s5-tone-danger .pd-s5-kpi-label,
+.pd-s5-tone-amber .pd-s5-kpi-label {
+  color: inherit;
+  opacity: 0.9;
+}
+
+.pd-s5-kpi-value {
+  font-size: 1.28rem;
+  line-height: 1.25;
+}
+
+.pd-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-s5-currency-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.8rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-currency-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-inline-size: 0;
+  padding: 0.95rem 1.05rem;
+  background: var(--bg-elevated);
+  border: var(--pd-line);
+  border-radius: 0.82rem;
+}
+
+.pd-s5-cur-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+  min-inline-size: 0;
+}
+
+.pd-s5-val-pos {
+  color: var(--l0-fg);
+}
+
+.pd-s5-val-warn {
+  color: var(--l2-fg);
+}
+
+#view-today select.pd-s5-inline-select {
+  inline-size: auto;
+  min-inline-size: 8.5rem;
+  max-inline-size: 100%;
+  padding: 0.34rem 0.55rem;
+  font-size: 0.84rem;
+}
+
+@container desk (max-width: 56rem) {
+  .pd-s5-hub {
+    padding: 1rem;
+  }
+  .pd-s5-two-col,
+  .pd-s5-omlx-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 780px) {
+  .pd-s5-hub {
+    padding: 0.95rem;
+  }
+  .pd-s5-two-col,
+  .pd-s5-omlx-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-s5-cur-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

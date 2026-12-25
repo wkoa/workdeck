@@ -1,5 +1,12 @@
 //! Private project work, separate from organization-wide tasks and search.
 //! Commands are applied to a disposable candidate, saved and only then published.
+mod assistant;
+pub use assistant::{
+    AssistantContextRefs, AssistantRun, AssistantTaskKind, CreateReminderInput,
+    DailyBriefingRecord, DailyBriefingStats, OmlxConfig, ProposedActionKind, ProposedActionStatus,
+    ProposedAssistantAction, Reminder, ReminderRecurrence, ReminderStatus, UpdateReminderInput,
+    MAX_ASSISTANT_RUNS, MAX_BRIEFINGS, MAX_REMINDERS,
+};
 mod dated;
 pub use dated::DatedPreview;
 mod evidence;
@@ -9,6 +16,13 @@ pub use expectations::{Expectation, ExpectationReport, ExpectationStatus, Expect
 mod goals;
 pub use goals::{GoalCommand, GoalRecord, GoalReview, LoadedGoalState, LocalGoalKey};
 mod governed;
+mod opc_crm;
+pub use opc_crm::{
+    validate_currency_code, verify_cashflow_chain, CashflowCategory, CashflowKind,
+    CreateOpcDealInput, CurrencyFinancialTotals, DealStage, OpcCashflowEntry, OpcDeal,
+    OpcFinancialSummary, RecordOpcCashflowInput, UpdateOpcDealInput, MAX_OPC_CASHFLOW,
+    MAX_OPC_DEALS, OPC_CASHFLOW_GENESIS_HASH,
+};
 mod planner;
 pub use governed::{Assessment, Attestation, Contract, FrozenTask};
 mod improvement;
@@ -227,6 +241,24 @@ pub struct Desk {
     /// Last committed detached authority log sequence observed by this desk snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority_anchor_seq: Option<u64>,
+    /// Local loopback oMLX inference configuration (API keys are never stored here).
+    #[serde(default)]
+    pub omlx: OmlxConfig,
+    /// Recent personal assistant runs (capped at 100 most recent).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assistant_runs: Vec<AssistantRun>,
+    /// Personal reminders (capped at 500).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reminders: Vec<Reminder>,
+    /// Generated daily briefings (capped at 60 most recent).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub briefings: Vec<DailyBriefingRecord>,
+    /// One-Person Company (OPC) client deals pipeline (capped at 500).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deals: Vec<OpcDeal>,
+    /// Tamper-evident SHA-256 hash-chained OPC cashflow ledger (capped at 5000).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cashflow: Vec<OpcCashflowEntry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -730,7 +762,9 @@ impl Desk {
             }
         }
         self.validate_goals(owner, &mut ids)?;
-        self.validate_rounds(owner, &mut ids)
+        self.validate_rounds(owner, &mut ids)?;
+        self.validate_assistant()?;
+        self.validate_opc_crm()
     }
 }
 
@@ -912,5 +946,276 @@ impl WorkdeckState {
             },
             save,
         )
+    }
+
+    /// Validates and persists the owner's local loopback [`OmlxConfig`].
+    pub fn update_personal_omlx_config(
+        &self,
+        owner: &str,
+        mut config: OmlxConfig,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<OmlxConfig> {
+        config.validate()?;
+        config.model = config.model.trim().to_owned();
+        if let Some(ref mut path) = config.settings_path {
+            *path = path.trim().to_owned();
+        }
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                desk.omlx = config.clone();
+                Ok(config)
+            },
+            save,
+        )
+    }
+
+    /// Verifies optional goal binding and persists a new [`AssistantRun`] (capped at 100 most recent).
+    pub fn record_personal_assistant_run(
+        &self,
+        owner: &str,
+        run: AssistantRun,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<AssistantRun> {
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                desk.record_assistant_run(owner, run)
+            },
+            save,
+        )
+    }
+
+    /// Records an explicit approve/reject/fail decision for a pending [`ProposedAssistantAction`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_personal_assistant_action(
+        &self,
+        owner: &str,
+        run_id: Uuid,
+        action_id: Uuid,
+        status: ProposedActionStatus,
+        receipt_ref: Option<String>,
+        error: Option<String>,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<ProposedAssistantAction> {
+        self.personal_commit(
+            |state| {
+                state
+                    .owners
+                    .get_mut(owner)
+                    .ok_or_else(absent)?
+                    .decide_assistant_action(run_id, action_id, status, receipt_ref, error)
+            },
+            save,
+        )
+    }
+
+    /// Creates and persists a personal [`Reminder`] for `owner`.
+    pub fn create_personal_reminder(
+        &self,
+        owner: &str,
+        input: CreateReminderInput,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<Reminder> {
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                desk.add_reminder(input)
+            },
+            save,
+        )
+    }
+
+    /// Updates an existing personal [`Reminder`] (edit, snooze, dismiss, or complete/recur).
+    pub fn update_personal_reminder(
+        &self,
+        owner: &str,
+        id: Uuid,
+        update: UpdateReminderInput,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<Reminder> {
+        self.personal_commit(
+            |state| {
+                state
+                    .owners
+                    .get_mut(owner)
+                    .ok_or_else(absent)?
+                    .update_reminder(id, update)
+            },
+            save,
+        )
+    }
+
+    /// Atomically scans all owner desks for unnotified due reminders at `now`,
+    /// marks `notified_at = Some(now)`, persists via `save`, and returns `(owner_id, reminder)` pairs.
+    pub fn claim_due_personal_reminders(
+        &self,
+        now: DateTime<Utc>,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<Vec<(String, Reminder)>> {
+        {
+            let ws = self
+                .workspace
+                .read()
+                .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+            let any_due = ws.personal.owners.values().any(|desk| {
+                desk.reminders
+                    .iter()
+                    .any(|r| r.is_due_at(now) && r.notified_at.is_none())
+            });
+            if !any_due {
+                return Ok(Vec::new());
+            }
+        }
+
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let mut snapshot = ws.to_snapshot();
+        let mut claimed = Vec::new();
+        for (owner, desk) in &mut snapshot.personal.owners {
+            let due = desk.due_reminders_unnotified(now);
+            if due.is_empty() {
+                continue;
+            }
+            let ids: Vec<Uuid> = due.iter().map(|r| r.id).collect();
+            let _ = desk.mark_reminders_notified(&ids, now);
+            for id in ids {
+                if let Some(updated) = desk.reminders.iter().find(|r| r.id == id) {
+                    claimed.push((owner.clone(), updated.clone()));
+                }
+            }
+        }
+        if claimed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ops = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        snapshot.operations = ops.snapshot()?;
+        save(&snapshot)?;
+        ws.personal = snapshot.personal;
+        Ok(claimed)
+    }
+
+    /// Validates and persists a [`DailyBriefingRecord`] (capped at 60 most recent).
+    pub fn record_personal_briefing(
+        &self,
+        owner: &str,
+        briefing: DailyBriefingRecord,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<DailyBriefingRecord> {
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                desk.record_briefing(briefing)
+            },
+            save,
+        )
+    }
+
+    /// Computes combined personal-desk and workspace daily briefing counters at `now`.
+    pub fn personal_briefing_stats(
+        &self,
+        owner: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DailyBriefingStats> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let mut stats = ws
+            .personal
+            .owners
+            .get(owner)
+            .map_or_else(DailyBriefingStats::default, |desk| {
+                desk.briefing_desk_stats(now)
+            });
+        let day_start = now.date_naive().and_hms_opt(0, 0, 0).map(|dt| dt.and_utc());
+        let day_end = day_start.map(|s| s + chrono::Duration::days(1));
+        stats.today_events = ws.list_calendar_events(day_start, day_end, None).len();
+        stats.unread_mails = ws
+            .list_mail(owner, Some(crate::MailFolder::Inbox), false, true, None)
+            .len();
+        stats.open_tasks = ws
+            .list_tasks(None)
+            .into_iter()
+            .filter(|t| t.status != TaskStatus::Done)
+            .count();
+        stats.pending_approvals = ws
+            .list_approvals(Some(crate::ApprovalOverallStatus::Pending))
+            .len();
+        Ok(stats)
+    }
+
+    /// Creates and persists an [`OpcDeal`] on `owner`'s personal desk.
+    pub fn create_personal_opc_deal(
+        &self,
+        owner: &str,
+        input: CreateOpcDealInput,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<OpcDeal> {
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                desk.add_opc_deal(owner, input)
+            },
+            save,
+        )
+    }
+
+    /// Updates an existing [`OpcDeal`] on `owner`'s personal desk.
+    pub fn update_personal_opc_deal(
+        &self,
+        owner: &str,
+        id: Uuid,
+        update: UpdateOpcDealInput,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<OpcDeal> {
+        self.personal_commit(
+            |state| {
+                state
+                    .owners
+                    .get_mut(owner)
+                    .ok_or_else(absent)?
+                    .update_opc_deal(owner, id, update)
+            },
+            save,
+        )
+    }
+
+    /// Appends a SHA-256 hash-chained [`OpcCashflowEntry`] to `owner`'s personal desk,
+    /// automatically updating linked same-currency deal payment totals and `Paid` stage.
+    pub fn record_personal_opc_cashflow(
+        &self,
+        owner: &str,
+        input: RecordOpcCashflowInput,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<OpcCashflowEntry> {
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                desk.record_opc_cashflow(input)
+            },
+            save,
+        )
+    }
+
+    /// Computes a deterministic [`OpcFinancialSummary`] for `owner` at `now`.
+    pub fn personal_opc_summary(
+        &self,
+        owner: &str,
+        now: DateTime<Utc>,
+    ) -> Result<OpcFinancialSummary> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.personal.owners.get(owner).map_or_else(
+            || Desk::default().opc_summary(now),
+            |desk| desk.opc_summary(now),
+        ))
     }
 }

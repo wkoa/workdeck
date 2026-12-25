@@ -156,6 +156,7 @@ const I18N = {
     'docs.tabBlocks': 'Blocks',
     'docs.tabMarkdown': 'Markdown',
     'docs.tabHistory': 'History',
+    'docs.toOmlxBtn': '✨ Send to oMLX',
     'docs.blockType': 'Block Type',
     'docs.blockHeading': 'Heading',
     'docs.blockParagraph': 'Paragraph',
@@ -492,6 +493,7 @@ const I18N = {
     'shortcuts.title': 'Keyboard Shortcuts',
     'shortcuts.subtitle': 'Navigate Workdeck faster with keyboard shortcuts across workspace views and native dialogs.',
     'shortcuts.globalSearch': 'Open Global Bilingual Search',
+    'shortcuts.dailyAssistant': 'Jump to Today & focus oMLX Assistant',
     'shortcuts.openShortcuts': 'Show Keyboard Shortcuts',
     'shortcuts.closeDialog': 'Close active dialog or navigation drawer',
     'shortcuts.sendMessage': 'Send message, thread reply, or Copilot prompt',
@@ -577,6 +579,7 @@ const I18N = {
     'mail.markReadBtn': 'Mark Read',
     'mail.archiveBtn': 'Archive',
     'mail.toTaskBtn': '✅ Convert to Kanban Task',
+    'mail.toOmlxBtn': '✨ Send to oMLX',
     'mail.forwardChannelLabel': 'Target channel',
     'mail.forwardChannelBtn': '💬 Forward to Channel',
     'mail.icsAttachmentTitle': 'Calendar Invitation (.ics)',
@@ -797,6 +800,7 @@ const I18N = {
     'docs.tabBlocks': '块编辑视图',
     'docs.tabMarkdown': 'Markdown 源码',
     'docs.tabHistory': '版本历史',
+    'docs.toOmlxBtn': '✨ 交给 oMLX 助理',
     'docs.blockType': '块类型',
     'docs.blockHeading': '标题',
     'docs.blockParagraph': '正文段落',
@@ -1133,6 +1137,7 @@ const I18N = {
     'shortcuts.title': '键盘快捷键',
     'shortcuts.subtitle': '使用键盘快捷键在工作区模块与原生弹窗间快速导航。',
     'shortcuts.globalSearch': '打开全局双语快速搜索',
+    'shortcuts.dailyAssistant': '跳转到今日自用并聚焦 oMLX 助理',
     'shortcuts.openShortcuts': '打开快捷键说明窗口',
     'shortcuts.closeDialog': '关闭当前弹窗或移动端导航抽屉',
     'shortcuts.sendMessage': '发送消息、线程回复或 Copilot 指令',
@@ -1218,6 +1223,7 @@ const I18N = {
     'mail.markReadBtn': '标为已读',
     'mail.archiveBtn': '归档',
     'mail.toTaskBtn': '✅ 转为看板任务',
+    'mail.toOmlxBtn': '✨ 交给 oMLX 助理',
     'mail.forwardChannelLabel': '目标频道',
     'mail.forwardChannelBtn': '💬 转发到频道',
     'mail.icsAttachmentTitle': '日历邀请附件 (.ics)',
@@ -3678,6 +3684,44 @@ function handleWorkspaceRealtimeEvent(ev) {
     case 'calendar_updated':
       loadCalendarEvents();
       break;
+    case 'assistant_reminder_due': {
+      const me = currentUser();
+      if (ev.owner && me && ev.owner !== me.id && ev.owner !== me.email) {
+        break;
+      }
+      const rem = ev.reminder || {};
+      const remTitle =
+        rem.title || (state.lang === 'zh' ? '个人提醒已到期' : 'Personal reminder due');
+      const dueStr = rem.due_at ? formatTimestamp(rem.due_at) : '';
+      showToast(
+        state.lang === 'zh'
+          ? `⏰ 提醒到期：${remTitle}${dueStr ? ` (${dueStr})` : ''}`
+          : `⏰ Reminder due: ${remTitle}${dueStr ? ` (${dueStr})` : ''}`,
+        'warn',
+      );
+      if ('Notification' in window && window.Notification.permission === 'granted') {
+        try {
+          const n = new window.Notification(
+            state.lang === 'zh' ? `Workdeck 提醒 · ${remTitle}` : `Workdeck Reminder · ${remTitle}`,
+            {
+              body: String(rem.notes || dueStr || remTitle).slice(0, 180),
+              icon: '/icon.svg',
+              tag: `workdeck-reminder-${rem.id || Date.now()}`,
+            },
+          );
+          n.addEventListener('click', () => {
+            window.focus();
+            switchView('today');
+            personalDesk?.openTab?.('briefing');
+            n.close();
+          });
+        } catch {
+          // Ignore platform Notification constructor errors
+        }
+      }
+      personalDesk?.refreshIfActive?.();
+      break;
+    }
     case 'consent_updated': {
       Promise.all([loadConsents(), loadSops(), loadAudit(), loadSummary()]);
       if (ev.action === 'requested') {
@@ -3926,6 +3970,15 @@ function initShortcutsDialog() {
   }
 
   window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!state.auth.authenticated) return;
+      e.preventDefault();
+      if (dialog.open) dialog.close();
+      switchView('today');
+      personalDesk?.focusAssistant?.();
+      return;
+    }
     if (e.key !== '?' || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.isComposing || e.keyCode === 229) return;
     if (isEditableTarget(e.target)) return;
@@ -5394,6 +5447,7 @@ function renderDocsView() {
   const rawEl = byId('doc-raw-markdown');
   const histEl = byId('doc-history-container');
   const addForm = byId('doc-add-block-form');
+  const docOmlxBtn = byId('doc-action-to-omlx-btn');
 
   for (const btn of document.querySelectorAll('[data-doc-tab]')) {
     btn.setAttribute('aria-pressed', btn.dataset.docTab === state.docViewTab ? 'true' : 'false');
@@ -5402,6 +5456,7 @@ function renderDocsView() {
   if (!activeDoc) {
     byId('doc-viewer-title').textContent = t('docs.selectDoc');
     byId('doc-viewer-meta').textContent = 'workgraph://document/...';
+    if (docOmlxBtn) docOmlxBtn.hidden = true;
     blocksEl.hidden = false;
     rawEl.hidden = true;
     histEl.hidden = true;
@@ -5412,6 +5467,7 @@ function renderDocsView() {
 
   byId('doc-viewer-title').textContent = activeDoc.title || docIdFromDoc(activeDoc);
   byId('doc-viewer-meta').textContent = `${docUriFromDoc(activeDoc)} · rev ${activeDoc.revision ?? 1}`;
+  if (docOmlxBtn) docOmlxBtn.hidden = false;
   addForm.hidden = state.docViewTab !== 'blocks';
 
   blocksEl.hidden = state.docViewTab !== 'blocks';
@@ -5471,6 +5527,29 @@ function syncAddBlockExtraControl() {
 function initDocsHandlers() {
   byId('docs-refresh-btn').addEventListener('click', loadDocs);
   byId('backlinks-refresh-btn').addEventListener('click', loadSelectedDocDetails);
+  byId('doc-action-to-omlx-btn')?.addEventListener('click', () => {
+    const activeDoc = state.docs.find((d) => docIdFromDoc(d) === state.selectedDocId);
+    if (!activeDoc) return;
+    const docId = docIdFromDoc(activeDoc);
+    const title = activeDoc.title || docId;
+    const suggestedInstruction =
+      state.lang === 'zh'
+        ? `请结合文档「${title}」提炼关键结论、待核实问题，并起草下一版修订草案。`
+        : `Review document "${title}", extract key points and open questions, and draft an updated revision.`;
+    switchView('today');
+    personalDesk?.prefillContext?.({
+      docId,
+      label: title,
+      suggestedKind: 'draft_doc',
+      suggestedInstruction,
+    });
+    showToast(
+      state.lang === 'zh'
+        ? `✨ 已将文档「${title}」附加到 oMLX 助理`
+        : `✨ Attached document "${title}" to oMLX Assistant.`,
+      'info',
+    );
+  });
 
   for (const btn of document.querySelectorAll('[data-doc-tab]')) {
     btn.addEventListener('click', () => {
@@ -10760,6 +10839,30 @@ function initMailHandlers() {
     }
   });
 
+  byId('mail-action-to-omlx-btn')?.addEventListener('click', () => {
+    const active = getSelectedMail();
+    if (!active) return;
+    const subject = active.subject || '(no subject)';
+    const sender = active.from_name || active.from_address || '';
+    const suggestedInstruction =
+      state.lang === 'zh'
+        ? `请基于这封来自 ${sender} 的邮件「${subject}」梳理核心要点，并起草一封专业、简洁的回复草稿与待确认清单。`
+        : `Summarize the key points of this email from ${sender} ("${subject}") and draft a concise, professional reply with open questions.`;
+    switchView('today');
+    personalDesk?.prefillContext?.({
+      mailId: active.id,
+      label: subject,
+      suggestedKind: 'email_reply',
+      suggestedInstruction,
+    });
+    showToast(
+      state.lang === 'zh'
+        ? `✨ 已将邮件「${subject}」附加到 oMLX 助理`
+        : `✨ Attached email "${subject}" to oMLX Assistant.`,
+      'info',
+    );
+  });
+
   byId('mail-action-to-task-btn').addEventListener('click', async () => {
     const active = getSelectedMail();
     if (!active) return;
@@ -12154,9 +12257,26 @@ async function onAuthenticatedRefresh() {
 }
 
 function bootstrap() {
-  personalDesk = createPersonalDesk({ api: apiRequest, language: () => state.lang,
-    actor: () => state.auth.user?.id, isActive: () => state.activeView === 'today' && state.auth.authenticated,
-    notify: showToast });
+  personalDesk = createPersonalDesk({
+    api: apiRequest,
+    language: () => state.lang,
+    actor: () => state.auth.user?.id,
+    isActive: () => state.activeView === 'today' && state.auth.authenticated,
+    notify: showToast,
+    onNotifyPermissionChange: () => {
+      state.desktopNotificationsEnabled =
+        'Notification' in window && window.Notification.permission === 'granted';
+      if (state.desktopNotificationsEnabled) {
+        window.localStorage.setItem(NOTIFY_STORAGE_KEY, '1');
+      }
+      renderNotifyToggle();
+    },
+    onWorkspaceSideEffect: (actionKind) => {
+      if (actionKind === 'save_doc') loadDocs();
+      else if (actionKind === 'create_mail_draft') loadMail();
+      else if (actionKind === 'create_kanban_task') loadTasks();
+    },
+  });
   initThemeSwitcher();
   initLanguageToggle();
   initDesktopNotifications();

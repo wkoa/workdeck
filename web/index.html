@@ -504,6 +504,7 @@
                     <button type="button" id="mail-action-delete-btn" class="btn btn-danger-outline btn-xs" data-i18n="common.delete">Delete</button>
                   </div>
                   <div class="mail-bridge-bar">
+                    <button type="button" id="mail-action-to-omlx-btn" class="btn btn-omlx btn-xs" data-i18n="mail.toOmlxBtn">&#10024; Send to oMLX</button>
                     <button type="button" id="mail-action-to-task-btn" class="btn btn-emerald btn-xs" data-i18n="mail.toTaskBtn">&#9989; Convert to Kanban Task</button>
                     <div class="inline-select">
                       <label class="visually-hidden" for="mail-forward-channel-select" data-i18n="mail.forwardChannelLabel">Target channel</label>
@@ -616,10 +617,13 @@
                     <h2 id="doc-viewer-title" data-i18n="docs.selectDoc">Select a document</h2>
                     <p id="doc-viewer-meta" class="muted-text mono">workgraph://document/...</p>
                   </div>
-                  <div class="segmented-tabs" role="group" aria-label="Document view mode">
-                    <button type="button" class="seg-btn" data-doc-tab="blocks" aria-pressed="true" data-i18n="docs.tabBlocks">Blocks</button>
-                    <button type="button" class="seg-btn" data-doc-tab="raw" aria-pressed="false" data-i18n="docs.tabMarkdown">Markdown</button>
-                    <button type="button" class="seg-btn" data-doc-tab="history" aria-pressed="false" data-i18n="docs.tabHistory">History</button>
+                  <div class="btn-group">
+                    <button type="button" id="doc-action-to-omlx-btn" class="btn btn-omlx btn-xs" hidden data-i18n="docs.toOmlxBtn">&#10024; Send to oMLX</button>
+                    <div class="segmented-tabs" role="group" aria-label="Document view mode">
+                      <button type="button" class="seg-btn" data-doc-tab="blocks" aria-pressed="true" data-i18n="docs.tabBlocks">Blocks</button>
+                      <button type="button" class="seg-btn" data-doc-tab="raw" aria-pressed="false" data-i18n="docs.tabMarkdown">Markdown</button>
+                      <button type="button" class="seg-btn" data-doc-tab="history" aria-pressed="false" data-i18n="docs.tabHistory">History</button>
+                    </div>
                   </div>
                 </div>
 
@@ -2640,6 +2644,10 @@
         <div class="detail-row shortcut-row">
           <dt><kbd class="kbd-hint">&#8984;K</kbd> / <kbd class="kbd-hint">Ctrl+K</kbd></dt>
           <dd data-i18n="shortcuts.globalSearch">Open Global Bilingual Search</dd>
+        </div>
+        <div class="detail-row shortcut-row">
+          <dt><kbd class="kbd-hint">&#8984;+Shift+N</kbd> / <kbd class="kbd-hint">Ctrl+Shift+N</kbd></dt>
+          <dd data-i18n="shortcuts.dailyAssistant">Jump to Today &amp; focus oMLX Assistant</dd>
         </div>
         <div class="detail-row shortcut-row">
           <dt><kbd class="kbd-hint">?</kbd></dt>

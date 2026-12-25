@@ -50,7 +50,7 @@ pub(super) fn openapi_document() -> Value {
             { "name": "Calendar", "description": "Events, smart room conflict checks, RSVP updates, and RFC 5545 ICS export." },
             { "name": "Panels & Casting", "description": "Conference panel fleet management, Cordon L0-L3 consent, Waybook SOPs, and Weir OTA verification." },
             { "name": "Infrastructure & Ops", "description": "Domain DNS/DKIM management, managed servers, Tallier ledger, BOM/MRP, and LAN Drop." },
-            { "name": "Personal V4", "description": "Principal-local desk, inbox, governed rounds, G0-G5 goal chains, and detached authority verification." },
+            { "name": "Personal V4", "description": "Principal-local desk, inbox, governed rounds, G0-G5 goal chains, detached authority verification, local oMLX Personal Assistant, proactive reminders, daily briefings, and OPC CRM/cashflow." },
             { "name": "Admin & Audit", "description": "Cryptographic Cordon & detached authority audit verification/export, backup/restore, and admin configuration." },
             { "name": "Copilot & MCP", "description": "AI Copilot gateway and Model Context Protocol (MCP) JSON-RPC 2.0 endpoint." }
         ],
@@ -152,6 +152,36 @@ fn openapi_components() -> Value {
                 "properties": {
                     "id": { "type": ["string", "null"], "format": "uuid" },
                     "version": { "type": ["integer", "null"], "minimum": 1 }
+                }
+            },
+            "OmlxConfig": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean" },
+                    "base_url": { "type": "string", "description": "Strictly loopback http://127.0.0.1:<port>, http://localhost:<port>, or http://[::1]:<port>." },
+                    "model": { "type": "string" },
+                    "max_tokens": { "type": "integer", "minimum": 128, "maximum": 4096 },
+                    "temperature_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+                    "settings_path": { "type": ["string", "null"] }
+                }
+            },
+            "AssistantRunRequest": {
+                "type": "object",
+                "required": ["kind", "instruction"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["daily_briefing", "draft_doc", "email_reply", "meeting_followup", "research_memo", "opc_deal_proposal", "custom"] },
+                    "instruction": { "type": "string" },
+                    "context_refs": { "type": "object" },
+                    "goal_key": { "$ref": "#/components/schemas/GoalReviewSelection" }
+                }
+            },
+            "AssistantActionDecisionRequest": {
+                "type": "object",
+                "required": ["run_id", "action_id", "approve"],
+                "properties": {
+                    "run_id": { "type": "string", "format": "uuid" },
+                    "action_id": { "type": "string", "format": "uuid" },
+                    "approve": { "type": "boolean" }
                 }
             }
         }
@@ -835,6 +865,121 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
         paths,
         "/api/personal/batch",
         json!({ "post": op(tag, "Estimate batch material shortages without committing spend", true, "200", "Batch estimate") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/omlx/discover",
+        json!({ "post": op(tag, "Probe local loopback oMLX server (/v1/models) and return discovered models", true, "200", "OmlxDiscoveryResult") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/omlx/config",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Validate and persist owner-local loopback oMLX assistant configuration (never stores API keys)",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/OmlxConfig" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Persisted OmlxConfig" },
+                    "400": { "description": "Invalid non-loopback URL or out-of-range settings" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/assistant/run",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Run the local oMLX Personal Assistant with bounded multi-module context, goal verification, and honest offline fallback",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/AssistantRunRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Persisted AssistantRun with reviewable pending action proposals" },
+                    "409": { "description": "Bound goal unconfirmed, stale, withdrawn, or detached authority rollback detected" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/assistant/action",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Explicitly approve (and execute with audit receipt) or reject a pending Assistant proposed action",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/AssistantActionDecisionRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Updated ProposedAssistantAction with decision status and receipt_ref" },
+                    "404": { "description": "Assistant run or proposed action not found" },
+                    "409": { "description": "Proposed action already decided" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/briefing",
+        json!({ "get": op(tag, "Fetch live daily briefing stats, due/upcoming reminders, today events, unread mails, open tasks, open OPC deals, OPC summary, and recent briefings", true, "200", "Daily briefing overview") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/briefing/generate",
+        json!({ "post": op(tag, "Generate and persist a morning, evening, or ad-hoc daily briefing via local oMLX or deterministic fallback", true, "200", "DailyBriefingRecord") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/reminders",
+        json!({ "post": op(tag, "Create a personal reminder", true, "201", "Created Reminder") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/reminders/{id}",
+        json!({ "patch": op(tag, "Update, snooze, dismiss, or complete (with recurrence advancement) a personal reminder", true, "200", "Updated Reminder") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/opc/deals",
+        json!({ "post": op(tag, "Create an owner-local OPC CRM client deal", true, "201", "Created OpcDeal") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/opc/deals/{id}",
+        json!({ "patch": op(tag, "Update an existing owner-local OPC CRM client deal", true, "200", "Updated OpcDeal") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/opc/cashflow",
+        json!({ "post": op(tag, "Append a tamper-evident SHA-256 hash-chained OPC cashflow entry", true, "201", "Created OpcCashflowEntry") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/opc/summary",
+        json!({ "get": op(tag, "Compute multi-currency OPC financial totals, receivables, hash-chain verification, and oMLX token totals", true, "200", "OpcFinancialSummary") }),
     );
 }
 

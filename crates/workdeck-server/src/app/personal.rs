@@ -4,13 +4,18 @@
 use super::*;
 use async_trait::async_trait;
 use cordon_core::{
-    ActionDescriptor, ActionHandler, ActionRegistry, ConsentAuthority, ExecutionContext, RiskTier,
+    canonical_json_digest, ActionDescriptor, ActionHandler, ActionRegistry, AuditEvent,
+    AuditOutcome, ConsentAuthority, ExecutionContext, RiskTier,
 };
 use cordon_tauri_bridge::{ConsentDecisionRequest, InvokeOutcome, TauriCordonBridge};
 use workdeck_core::personal::{
     Brief, Command, ExecutionMode, GoalCommand, InboxCommand, Language, LocalGoalKey, Mutation,
 };
-use workdeck_core::{AuthorityAnchorManager, AuthorityScopeStatus};
+use workdeck_core::{
+    AssistantContextRefs, AssistantTaskKind, AuthorityAnchorManager, AuthorityScopeStatus,
+    CreateOpcDealInput, CreateReminderInput, OmlxConfig, ProposedActionKind, ProposedActionStatus,
+    RecordOpcCashflowInput, ReminderStatus, UpdateOpcDealInput, UpdateReminderInput,
+};
 use workgraph_schema::authority_log::{AuthorityPayload, GoalDecisionKind, SignedAuthorityHead};
 use workgraph_schema::goal_chain::GoalKey;
 use workgraph_schema::provenance::ScopedReference;
@@ -18,6 +23,7 @@ use workgraph_schema::revocation_graph::Change;
 
 mod executors;
 mod local;
+pub(super) mod omlx_agent;
 const SUGGEST: &str = "personal.inbox.suggest";
 use executors::Workers;
 
@@ -513,6 +519,15 @@ impl ActionHandler for PrivateAction {
         }
         if action == READ {
             let desk = self.core.personal_desk(owner).map_err(failure)?;
+            let now = Utc::now();
+            let opc_summary = self
+                .core
+                .personal_opc_summary(owner, now)
+                .map_err(failure)?;
+            let briefing_stats = self
+                .core
+                .personal_briefing_stats(owner, now)
+                .map_err(failure)?;
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
             let authority_anchor = match &self.authority_anchor {
@@ -522,6 +537,8 @@ impl ActionHandler for PrivateAction {
             return Ok(
                 json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"source_impact_preview":true,"goal_declarations":true,"dated_preview":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
               "authority_anchor":authority_anchor,
+              "opc_summary":opc_summary,
+              "briefing_stats":briefing_stats,
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),
@@ -872,4 +889,777 @@ pub(super) async fn dated_preview(
     Json(value): Json<DatedSelection>,
 ) -> Response {
     invoke(state, headers, DATED, json!(value)).await
+}
+
+// ---------------------------------------------------------------------------
+// Stage 5: Local oMLX Personal Assistant, Daily Briefing, Reminders & OPC CRM
+// ---------------------------------------------------------------------------
+
+fn private_json_status(status: StatusCode, value: Value) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(value),
+    )
+        .into_response()
+}
+
+fn record_stage5_audit(
+    state: &ServerState,
+    principal_id: &str,
+    action: &str,
+    risk_tier: RiskTier,
+    params: &Value,
+    outcome: AuditOutcome,
+) {
+    if let Ok(params_digest) = canonical_json_digest(params) {
+        let _ = state.core.audit_log().record_event(AuditEvent {
+            principal_id: principal_id.to_owned(),
+            agent_id: Some("personal-omlx-assistant".to_owned()),
+            action: action.to_owned(),
+            risk_tier: Some(risk_tier),
+            params_digest,
+            consent_nonce: None,
+            outcome,
+        });
+    }
+}
+
+fn parse_uuid_path(raw: &str, label: &str) -> Result<Uuid, Response> {
+    Uuid::parse_str(raw.trim()).map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("invalid {label} UUID"),
+        )
+    })
+}
+
+fn normalize_doc_markdown(title: &str, markdown: &str) -> String {
+    let clean_title: String = title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    let effective_title = if clean_title.is_empty() {
+        "Personal Assistant Note".to_owned()
+    } else {
+        clean_title
+    };
+
+    let normalized = markdown
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| c != '\0')
+        .collect::<String>();
+
+    let first_nonempty = normalized.lines().find(|l| !l.trim().is_empty());
+    let has_valid_h1 = first_nonempty.is_some_and(|line| {
+        line.strip_prefix("# ")
+            .is_some_and(|rest| !rest.trim().is_empty() && !rest.chars().any(char::is_control))
+    });
+
+    if has_valid_h1 {
+        normalized
+    } else {
+        format!("# {effective_title}\n\n{}", normalized.trim())
+    }
+}
+
+fn parse_kanban_priority(raw: &str) -> TaskPriority {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => TaskPriority::Low,
+        "high" => TaskPriority::High,
+        "urgent" => TaskPriority::Urgent,
+        _ => TaskPriority::Medium,
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OmlxDiscoverRequest {
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    settings_path: Option<String>,
+}
+
+pub(super) async fn omlx_discover(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<OmlxDiscoverRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
+
+    let desk = match state.core.personal_desk(&auth.user.id) {
+        Ok(d) => d,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let base_url = req
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| desk.omlx.base_url.clone());
+
+    let settings_path = req
+        .settings_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| desk.omlx.settings_path.clone());
+
+    // Strict loopback validation before making any network call.
+    let probe_cfg = OmlxConfig {
+        enabled: true,
+        base_url: base_url.clone(),
+        settings_path: settings_path.clone(),
+        ..OmlxConfig::default()
+    };
+    if let Err(err) = probe_cfg.validate() {
+        return map_workdeck_error(err);
+    }
+
+    let mut result = omlx_agent::discover_omlx(&base_url, settings_path.as_deref()).await;
+    if result.reachable
+        && !desk.omlx.model.trim().is_empty()
+        && result.models.iter().any(|m| m == desk.omlx.model.trim())
+    {
+        result.selected_model = Some(desk.omlx.model.trim().to_owned());
+    }
+
+    private_json(json!(result))
+}
+
+pub(super) async fn omlx_config(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(config): Json<OmlxConfig>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state
+        .core
+        .update_personal_omlx_config(&auth.user.id, config, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(updated) => private_json(json!(updated)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AssistantRunRequest {
+    kind: AssistantTaskKind,
+    instruction: String,
+    #[serde(default)]
+    context_refs: AssistantContextRefs,
+    #[serde(default)]
+    goal_key: Option<LocalGoalKey>,
+}
+
+pub(super) async fn assistant_run(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<AssistantRunRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let run = match omlx_agent::run_omlx_assistant(
+        &state.core,
+        state.authority_anchor.as_ref(),
+        &auth.user.id,
+        req.kind,
+        req.instruction,
+        req.context_refs,
+        req.goal_key,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let saved = match state
+        .core
+        .record_personal_assistant_run(&auth.user.id, run, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(r) => r,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    record_stage5_audit(
+        &state,
+        &auth.user.id,
+        "personal.assistant.run",
+        RiskTier::L0ReadOnly,
+        &json!({
+            "run_id": saved.id,
+            "kind": saved.kind,
+            "model": saved.model,
+            "goal_verified": saved.goal_verified,
+            "fallback_deterministic": saved.fallback_deterministic,
+            "proposed_actions_count": saved.proposed_actions.len(),
+        }),
+        AuditOutcome::Allowed,
+    );
+
+    private_json(json!(saved))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AssistantActionDecisionRequest {
+    run_id: Uuid,
+    action_id: Uuid,
+    approve: bool,
+}
+
+pub(super) async fn assistant_action(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<AssistantActionDecisionRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let desk = match state.core.personal_desk(&auth.user.id) {
+        Ok(d) => d,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    let Some(run) = desk.assistant_runs.iter().find(|r| r.id == req.run_id) else {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "assistant run not found",
+        );
+    };
+    let Some(proposed) = run.proposed_actions.iter().find(|a| a.id == req.action_id) else {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "proposed assistant action not found",
+        );
+    };
+    if proposed.status != ProposedActionStatus::Pending {
+        return api_error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "proposed action has already been decided",
+        );
+    }
+
+    let risk_tier = if proposed.risk_tier == "L1" {
+        RiskTier::L1ReversibleDraft
+    } else {
+        RiskTier::L2HumanConsent
+    };
+
+    if !req.approve {
+        let decided = match state.core.decide_personal_assistant_action(
+            &auth.user.id,
+            req.run_id,
+            req.action_id,
+            ProposedActionStatus::Rejected,
+            None,
+            None,
+            |snap| save(state.snapshot_store.as_deref(), snap),
+        ) {
+            Ok(a) => a,
+            Err(err) => return map_workdeck_error(err),
+        };
+        record_stage5_audit(
+            &state,
+            &auth.user.id,
+            "personal.assistant.action.reject",
+            risk_tier,
+            &json!({
+                "run_id": req.run_id,
+                "action_id": req.action_id,
+                "risk_tier": decided.risk_tier,
+            }),
+            AuditOutcome::Denied {
+                reason: "rejected by owner".to_owned(),
+            },
+        );
+        return private_json(json!(decided));
+    }
+
+    let exec_result =
+        execute_approved_assistant_action(&state, &auth, req.run_id, &proposed.action);
+    match exec_result {
+        Ok((receipt_ref, ws_event)) => {
+            let decided = match state.core.decide_personal_assistant_action(
+                &auth.user.id,
+                req.run_id,
+                req.action_id,
+                ProposedActionStatus::Approved,
+                Some(receipt_ref.clone()),
+                None,
+                |snap| save(state.snapshot_store.as_deref(), snap),
+            ) {
+                Ok(a) => a,
+                Err(err) => return map_workdeck_error(err),
+            };
+            if let Some(event_payload) = ws_event {
+                state.realtime.broadcast_event(&event_payload);
+            }
+            record_stage5_audit(
+                &state,
+                &auth.user.id,
+                "personal.assistant.action.approve",
+                risk_tier,
+                &json!({
+                    "run_id": req.run_id,
+                    "action_id": req.action_id,
+                    "risk_tier": decided.risk_tier,
+                    "receipt_ref": receipt_ref,
+                }),
+                AuditOutcome::Allowed,
+            );
+            private_json(json!(decided))
+        }
+        Err(exec_err) => {
+            let err_msg: String = exec_err.to_string().chars().take(1_000).collect();
+            let decided = match state.core.decide_personal_assistant_action(
+                &auth.user.id,
+                req.run_id,
+                req.action_id,
+                ProposedActionStatus::Failed,
+                None,
+                Some(err_msg.clone()),
+                |snap| save(state.snapshot_store.as_deref(), snap),
+            ) {
+                Ok(a) => a,
+                Err(err) => return map_workdeck_error(err),
+            };
+            record_stage5_audit(
+                &state,
+                &auth.user.id,
+                "personal.assistant.action.approve",
+                risk_tier,
+                &json!({
+                    "run_id": req.run_id,
+                    "action_id": req.action_id,
+                    "risk_tier": decided.risk_tier,
+                }),
+                AuditOutcome::Failed { error: err_msg },
+            );
+            private_json(json!(decided))
+        }
+    }
+}
+
+fn execute_approved_assistant_action(
+    state: &ServerState,
+    auth: &AuthenticatedUser,
+    run_id: Uuid,
+    action: &ProposedActionKind,
+) -> Result<(String, Option<Value>), WorkdeckError> {
+    match action {
+        ProposedActionKind::CreateReminder {
+            title,
+            due_at,
+            recurrence,
+        } => {
+            let reminder = state.core.create_personal_reminder(
+                &auth.user.id,
+                CreateReminderInput {
+                    title: title.clone(),
+                    notes: format!("Approved from Personal Assistant run {run_id}"),
+                    due_at: *due_at,
+                    recurrence: *recurrence,
+                    source_ref: Some(format!("assistant_run:{run_id}")),
+                },
+                |snap| save(state.snapshot_store.as_deref(), snap),
+            )?;
+            Ok((format!("reminder:{}", reminder.id), None))
+        }
+        ProposedActionKind::SaveDoc {
+            title,
+            markdown,
+            space_id,
+        } => {
+            let spaces = state.core.list_doc_spaces()?;
+            let _resolved_space_id = if let Some(requested) =
+                space_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                if spaces.iter().any(|s| s.id == requested) {
+                    requested.to_owned()
+                } else if let Some(first) = spaces.first() {
+                    first.id.clone()
+                } else {
+                    state
+                        .core
+                        .create_doc_space(
+                            "Personal Notes".to_owned(),
+                            "Personal notes and memos saved by Personal Assistant".to_owned(),
+                        )?
+                        .id
+                }
+            } else if let Some(first) = spaces.first() {
+                first.id.clone()
+            } else {
+                state
+                    .core
+                    .create_doc_space(
+                        "Personal Notes".to_owned(),
+                        "Personal notes and memos saved by Personal Assistant".to_owned(),
+                    )?
+                    .id
+            };
+
+            let doc_id = format!("doc-assistant-{}", Uuid::new_v4().simple());
+            let doc_markdown = normalize_doc_markdown(title, markdown);
+            let doc = state.core.import_markdown_with_author(
+                &doc_id,
+                &doc_markdown,
+                &auth.user.email,
+                &format!("Saved from Personal Assistant run {run_id}"),
+            )?;
+            let uri = doc.doc_ref.to_uri();
+            let event = json!({
+                "type": "doc_updated",
+                "action": "imported",
+                "doc_id": doc.doc_ref.id,
+                "title": doc.title,
+                "revision": doc.revision,
+            });
+            Ok((uri, Some(event)))
+        }
+        ProposedActionKind::CreateMailDraft {
+            to,
+            subject,
+            body,
+            in_reply_to,
+        } => {
+            // Strictly saves to MailFolder::Drafts; never sends externally.
+            let draft = state.core.save_mail_draft(
+                &auth.user.id,
+                &auth.user.email,
+                &auth.user.display_name,
+                SendMailInput {
+                    to: to.clone(),
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: subject.clone(),
+                    body: body.clone(),
+                    attachments: Vec::new(),
+                    thread_id: in_reply_to.clone(),
+                    draft_id: None,
+                    ics_content: None,
+                },
+            )?;
+            Ok((format!("mail_draft:{}", draft.id), None))
+        }
+        ProposedActionKind::CreateKanbanTask {
+            title,
+            description,
+            priority,
+            due_date,
+        } => {
+            let task = state.core.create_task(CreateTaskInput {
+                title: title.clone(),
+                description: description.clone(),
+                status: TaskStatus::Backlog,
+                priority: parse_kanban_priority(priority),
+                assignee_id: Some(auth.user.id.clone()),
+                creator_id: auth.user.id.clone(),
+                due_date: due_date.clone(),
+                labels: vec!["assistant".to_owned()],
+                linked_entities: Vec::new(),
+            })?;
+            let event = json!({
+                "type": "task_updated",
+                "action": "created",
+                "task_id": task.id,
+                "task": task,
+            });
+            Ok((format!("workgraph://task/{}", task.id), Some(event)))
+        }
+        ProposedActionKind::RecordOpcCashflow {
+            entry_kind,
+            category,
+            amount_minor,
+            currency,
+            deal_id,
+            memo,
+        } => {
+            let entry = state.core.record_personal_opc_cashflow(
+                &auth.user.id,
+                RecordOpcCashflowInput {
+                    kind: *entry_kind,
+                    category: *category,
+                    amount_minor: *amount_minor,
+                    currency: currency.clone(),
+                    deal_id: *deal_id,
+                    memo: memo.clone(),
+                    recorded_at: None,
+                },
+                |snap| save(state.snapshot_store.as_deref(), snap),
+            )?;
+            Ok((
+                format!("opc_cashflow:{}#seq-{}", entry.id, entry.sequence),
+                None,
+            ))
+        }
+    }
+}
+
+pub(super) async fn briefing_get(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
+
+    match omlx_agent::collect_briefing_snapshot(&state.core, &auth.user.id, Utc::now()) {
+        Ok(snapshot) => private_json(json!(snapshot)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BriefingGenerateRequest {
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+pub(super) async fn briefing_generate(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(req): Json<BriefingGenerateRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    let mode = req
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("morning");
+
+    let record = match omlx_agent::generate_daily_briefing(&state.core, &auth.user.id, mode).await {
+        Ok(r) => r,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    match state
+        .core
+        .record_personal_briefing(&auth.user.id, record, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(saved) => private_json(json!(saved)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+pub(super) async fn reminder_create(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateReminderInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state
+        .core
+        .create_personal_reminder(&auth.user.id, input, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(reminder) => private_json_status(StatusCode::CREATED, json!(reminder)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct PatchReminderRequest {
+    #[serde(flatten)]
+    update: UpdateReminderInput,
+    #[serde(default)]
+    snooze_minutes: Option<i64>,
+}
+
+pub(super) async fn reminder_update(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut req): Json<PatchReminderRequest>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+    let reminder_id = match parse_uuid_path(&id, "reminder") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    if let Some(mins) = req.snooze_minutes {
+        if !(1..=43_200).contains(&mins) {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "snooze_minutes must be between 1 and 43200",
+            );
+        }
+        if req.update.snoozed_until.is_none() {
+            req.update.snoozed_until = Some(Utc::now() + chrono::Duration::minutes(mins));
+        }
+        if req.update.status.is_none() {
+            req.update.status = Some(ReminderStatus::Snoozed);
+        }
+    }
+
+    match state
+        .core
+        .update_personal_reminder(&auth.user.id, reminder_id, req.update, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(reminder) => private_json(json!(reminder)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+pub(super) async fn opc_deal_create(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateOpcDealInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state
+        .core
+        .create_personal_opc_deal(&auth.user.id, input, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(deal) => private_json_status(StatusCode::CREATED, json!(deal)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+pub(super) async fn opc_deal_update(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(update): Json<UpdateOpcDealInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+    let deal_id = match parse_uuid_path(&id, "deal") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    match state
+        .core
+        .update_personal_opc_deal(&auth.user.id, deal_id, update, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(deal) => private_json(json!(deal)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+pub(super) async fn opc_cashflow_record(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<RecordOpcCashflowInput>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return resp;
+    }
+
+    match state
+        .core
+        .record_personal_opc_cashflow(&auth.user.id, input, |snap| {
+            save(state.snapshot_store.as_deref(), snap)
+        }) {
+        Ok(entry) => private_json_status(StatusCode::CREATED, json!(entry)),
+        Err(err) => map_workdeck_error(err),
+    }
+}
+
+pub(super) async fn opc_summary(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return resp;
+    }
+
+    match state.core.personal_opc_summary(&auth.user.id, Utc::now()) {
+        Ok(summary) => private_json(json!(summary)),
+        Err(err) => map_workdeck_error(err),
+    }
 }

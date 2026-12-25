@@ -83,7 +83,15 @@ function key() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-export function createPersonalDesk({ api, language, actor, isActive, notify }) {
+export function createPersonalDesk({
+  api,
+  language,
+  actor,
+  isActive,
+  notify,
+  onNotifyPermissionChange,
+  onWorkspaceSideEffect,
+}) {
   const root = id('pd-content');
   const actions = id('pd-actions');
   const context = id('pd-context');
@@ -270,6 +278,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     scratch = query = '';
     scoped = false;
     pendingSave = null;
+    resetStage5State();
     view = selectedProject = selectedTask = null;
     root.replaceChildren();
     actions.replaceChildren();
@@ -293,6 +302,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     const value = await api('/api/personal');
     if (!isActive() || who !== actor() || seq !== loadSeq) return;
     view = value;
+    syncOmlxDraftFromView();
     if (!project()) {
       const projectId = new URLSearchParams(location.search).get('project');
       selectedProject =
@@ -3680,19 +3690,1791 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     );
   }
 
+  // =========================================================================
+  // Stage 5: Daily Personal Assistant (oMLX), Briefings & Reminders, OPC CRM
+  // =========================================================================
+  let s5Tab = 'assistant';
+  let s5OmlxDraft = null;
+  let s5OmlxDraftDirty = false;
+  let s5Discovery = null;
+  let s5TaskKind = 'daily_briefing';
+  let s5Instruction = '';
+  let s5GoalKeyValue = '';
+  let s5AttachedContexts = [];
+  let s5SelectedRunId = null;
+  let s5SelectedBriefingId = null;
+  let s5PendingFocus = null;
+  let s5ReminderDraft = { title: '', notes: '', due_at: '', recurrence: 'once' };
+  let s5DealDraft = {
+    client_name: '',
+    project_title: '',
+    stage: 'lead',
+    quoted_major: '',
+    paid_major: '0',
+    currency: 'CNY',
+    next_followup_at: '',
+    notes: '',
+    linked_goal_key: '',
+  };
+  let s5CashflowDraft = {
+    kind: 'revenue',
+    category: 'client_payment',
+    amount_major: '',
+    currency: 'CNY',
+    deal_id: '',
+    memo: '',
+  };
+
+  function resetStage5State() {
+    s5Tab = 'assistant';
+    s5OmlxDraft = null;
+    s5OmlxDraftDirty = false;
+    s5Discovery = null;
+    s5TaskKind = 'daily_briefing';
+    s5Instruction = '';
+    s5GoalKeyValue = '';
+    s5AttachedContexts = [];
+    s5SelectedRunId = null;
+    s5SelectedBriefingId = null;
+    s5PendingFocus = null;
+    s5ReminderDraft = { title: '', notes: '', due_at: '', recurrence: 'once' };
+    s5DealDraft = {
+      client_name: '',
+      project_title: '',
+      stage: 'lead',
+      quoted_major: '',
+      paid_major: '0',
+      currency: 'CNY',
+      next_followup_at: '',
+      notes: '',
+      linked_goal_key: '',
+    };
+    s5CashflowDraft = {
+      kind: 'revenue',
+      category: 'client_payment',
+      amount_major: '',
+      currency: 'CNY',
+      deal_id: '',
+      memo: '',
+    };
+  }
+
+  function defaultOmlxConfig() {
+    return {
+      enabled: true,
+      base_url: 'http://127.0.0.1:8000',
+      model: '',
+      max_tokens: 1024,
+      temperature_pct: 20,
+      settings_path: '',
+    };
+  }
+
+  function syncOmlxDraftFromView() {
+    if (s5OmlxDraftDirty && s5OmlxDraft) return;
+    const raw = view?.desk?.omlx || defaultOmlxConfig();
+    s5OmlxDraft = {
+      enabled: raw.enabled !== false,
+      base_url: raw.base_url || 'http://127.0.0.1:8000',
+      model: raw.model || '',
+      max_tokens: Number(raw.max_tokens) || 1024,
+      temperature_pct: Number.isFinite(Number(raw.temperature_pct)) ? Number(raw.temperature_pct) : 20,
+      settings_path: raw.settings_path || '',
+    };
+  }
+
+  function formatMinorAmount(minor, currency = 'CNY') {
+    const num = Number(minor) || 0;
+    const sign = num < 0 ? '-' : '';
+    const abs = Math.abs(Math.trunc(num));
+    const major = Math.floor(abs / 100);
+    const cents = String(abs % 100).padStart(2, '0');
+    return `${sign}${currency} ${major.toLocaleString()}.${cents}`;
+  }
+
+  function parseMajorToMinor(raw, allowZero = false) {
+    const cleaned = String(raw ?? '').trim().replace(/,/g, '');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
+    const val = Number(cleaned);
+    if (!Number.isFinite(val)) return null;
+    const minor = Math.round(val * 100);
+    if (!allowZero && minor <= 0) return null;
+    if (allowZero && minor < 0) return null;
+    return minor;
+  }
+
+  function toLocalDatetimeInput(dateOrIso) {
+    const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function localDatetimeToIso(val) {
+    const clean = String(val ?? '').trim();
+    if (!clean) return null;
+    const d = new Date(clean);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toISOString();
+  }
+
+  function defaultNextHourLocal() {
+    const d = new Date(Date.now() + 60 * 60 * 1000);
+    d.setSeconds(0, 0);
+    const rem = d.getMinutes() % 5;
+    if (rem) d.setMinutes(d.getMinutes() + (5 - rem));
+    return toLocalDatetimeInput(d);
+  }
+
+  function confirmedGoalsList() {
+    const latest = latestGoalRecords();
+    const out = [];
+    for (const r of latest.values()) {
+      if (locallyConfirmedAncestor(r, latest)) out.push(r);
+    }
+    return out.sort((a, b) => a.spec.level.localeCompare(b.spec.level));
+  }
+
+  function parseGoalKeyValue(val) {
+    if (!val || !val.includes('::')) return null;
+    const [gid, ver] = val.split('::');
+    const version = Number(ver);
+    if (!gid || !Number.isInteger(version) || version < 1) return null;
+    return { id: gid, version };
+  }
+
+  const s5Currencies = ['CNY', 'USD', 'EUR', 'HKD', 'GBP', 'SGD'];
+  const s5TaskKinds = () => [
+    ['daily_briefing', tr('今日简报', 'Daily Briefing')],
+    ['draft_doc', tr('起草文档', 'Draft Doc')],
+    ['email_reply', tr('回复邮件', 'Reply Mail')],
+    ['meeting_followup', tr('会议纪要', 'Meeting Follow-up')],
+    ['research_memo', tr('调研备忘', 'Research Memo')],
+    ['opc_deal_proposal', tr('OPC 报价方案', 'OPC Proposal')],
+    ['custom', tr('自定义', 'Custom')],
+  ];
+  const s5TaskKindLabel = (kind) => new Map(s5TaskKinds()).get(kind) || String(kind || 'custom');
+  const s5ActionKindLabel = (kind) =>
+    ({
+      create_reminder: tr('创建提醒', 'Create Reminder'),
+      save_doc: tr('保存工作区文档', 'Save Workspace Doc'),
+      create_mail_draft: tr('生成邮件草稿', 'Create Mail Draft'),
+      create_kanban_task: tr('新建看板任务', 'Create Kanban Task'),
+      record_opc_cashflow: tr('记入 OPC 账本', 'Record OPC Cashflow'),
+    })[kind] || String(kind || '');
+  const s5ActionStatusMeta = (st) =>
+    ({
+      pending: [tr('待审批', 'Pending'), 'amber'],
+      approved: [tr('已执行', 'Executed'), 'green'],
+      rejected: [tr('已拒绝', 'Rejected'), ''],
+      failed: [tr('执行失败', 'Failed'), 'danger'],
+    })[st] || [String(st || 'pending'), ''];
+  const s5RecurrenceOptions = () => [
+    ['once', tr('单次', 'Once')],
+    ['daily', tr('每天', 'Daily')],
+    ['weekly', tr('每周', 'Weekly')],
+  ];
+  const s5RecurrenceLabel = (rec) => new Map(s5RecurrenceOptions()).get(rec) || String(rec || 'once');
+  const s5DealStageOptions = () => [
+    ['lead', tr('线索 · Lead', 'Lead')],
+    ['proposal', tr('报价 · Proposal', 'Proposal')],
+    ['active', tr('进行中 · Active', 'Active')],
+    ['delivered', tr('已交付 · Delivered', 'Delivered')],
+    ['paid', tr('已回款 · Paid', 'Paid')],
+    ['lost', tr('已流失 · Lost', 'Lost')],
+  ];
+  const s5DealStageLabel = (st) => new Map(s5DealStageOptions()).get(st) || String(st || 'lead');
+  const s5DealStageTone = (st) =>
+    ({
+      lead: '',
+      proposal: 'amber',
+      active: 'blue',
+      delivered: 'blue',
+      paid: 'green',
+      lost: 'danger',
+    })[st] || '';
+  const s5CashflowCategoryOptions = () => [
+    ['client_payment', tr('客户回款', 'Client Payment')],
+    ['hardware_bom', tr('硬件物料 BOM', 'Hardware BOM')],
+    ['cloud_compute', tr('云算力与托管', 'Cloud Compute')],
+    ['software', tr('软件工具订阅', 'Software')],
+    ['travel', tr('差旅交通', 'Travel')],
+    ['tax', tr('税费与合规', 'Tax')],
+    ['other', tr('其他', 'Other')],
+  ];
+  const s5CashflowCategoryLabel = (cat) => new Map(s5CashflowCategoryOptions()).get(cat) || String(cat || 'other');
+  const s5ContextTypeLabel = (kind) =>
+    ({
+      note: tr('收件箱', 'Note'),
+      mail: tr('邮件', 'Mail'),
+      doc: tr('文档', 'Doc'),
+      deal: tr('OPC商机', 'Deal'),
+      task: tr('任务', 'Task'),
+      event: tr('日程', 'Event'),
+    })[kind] || kind;
+
+  function attachContextItem(kind, itemId, itemLabel) {
+    if (!kind || !itemId) return;
+    if (s5AttachedContexts.some((c) => c.kind === kind && c.id === itemId)) return;
+    s5AttachedContexts.push({ kind, id: String(itemId), label: String(itemLabel || itemId) });
+  }
+
+  function buildContextRefsPayload() {
+    const refs = {
+      note_ids: [],
+      mail_ids: [],
+      doc_ids: [],
+      task_ids: [],
+      event_ids: [],
+      deal_ids: [],
+    };
+    for (const item of s5AttachedContexts) {
+      if (item.kind === 'note') refs.note_ids.push(item.id);
+      else if (item.kind === 'mail') refs.mail_ids.push(item.id);
+      else if (item.kind === 'doc') refs.doc_ids.push(item.id);
+      else if (item.kind === 'task') refs.task_ids.push(item.id);
+      else if (item.kind === 'event') refs.event_ids.push(item.id);
+      else if (item.kind === 'deal') refs.deal_ids.push(item.id);
+    }
+    return refs;
+  }
+
+  function describeProposedAction(act) {
+    const a = act?.action;
+    if (!a || !a.kind) return '';
+    if (a.kind === 'create_reminder') {
+      const due = a.due_at ? new Date(a.due_at).toLocaleString() : '—';
+      return tr(
+        `提醒「${a.title}」· 到期 ${due} (${s5RecurrenceLabel(a.recurrence)})`,
+        `Reminder "${a.title}" · due ${due} (${s5RecurrenceLabel(a.recurrence)})`,
+      );
+    }
+    if (a.kind === 'save_doc') {
+      return tr(
+        `保存文档「${a.title}」(${(a.markdown || '').length} 字)`,
+        `Save doc "${a.title}" (${(a.markdown || '').length} chars)`,
+      );
+    }
+    if (a.kind === 'create_mail_draft') {
+      const to = Array.isArray(a.to) ? a.to.join(', ') : '';
+      return tr(
+        `收件人：${to} · 主题：「${a.subject}」`,
+        `To: ${to} · Subject: "${a.subject}"`,
+      );
+    }
+    if (a.kind === 'create_kanban_task') {
+      return tr(
+        `任务「${a.title}」· 优先级 ${a.priority || 'medium'}${a.due_date ? ' · 截止 ' + a.due_date : ''}`,
+        `Task "${a.title}" · priority ${a.priority || 'medium'}${a.due_date ? ' · due ' + a.due_date : ''}`,
+      );
+    }
+    if (a.kind === 'record_opc_cashflow') {
+      const dir = a.entry_kind === 'expense' ? tr('支出', 'Expense') : tr('收入', 'Revenue');
+      return `${dir} · ${s5CashflowCategoryLabel(a.category)} · ${formatMinorAmount(a.amount_minor, a.currency || 'CNY')}${a.memo ? ' · ' + a.memo : ''}`;
+    }
+    return '';
+  }
+
+  function renderStage5AssistantTab() {
+    syncOmlxDraftFromView();
+    const omlxCfg = view.desk.omlx || defaultOmlxConfig();
+    const draft = s5OmlxDraft || defaultOmlxConfig();
+    const assistantRuns = Array.isArray(view.desk.assistant_runs) ? view.desk.assistant_runs : [];
+    const notes = Array.isArray(view.desk.inbox?.notes) ? view.desk.inbox.notes : [];
+    const deals = Array.isArray(view.desk.deals) ? view.desk.deals : [];
+    const confirmedGoals = confirmedGoalsList();
+
+    // 1. oMLX Connection Bar
+    let connStatusTag;
+    if (s5Discovery) {
+      if (s5Discovery.reachable) {
+        connStatusTag = tag(
+          tr(`oMLX 在线 · ${s5Discovery.latency_ms ?? 0}ms`, `oMLX Online · ${s5Discovery.latency_ms ?? 0}ms`),
+          'green',
+        );
+      } else {
+        connStatusTag = tag(tr('oMLX 离线', 'oMLX Offline'), 'danger');
+      }
+    } else if (omlxCfg.enabled) {
+      connStatusTag = tag(
+        tr('本机回环已启用', 'Loopback Enabled') + (omlxCfg.model ? ' · ' + omlxCfg.model : ''),
+        'blue',
+      );
+    } else {
+      connStatusTag = tag(tr('已停用 · 确定性回退', 'Disabled · Deterministic fallback'));
+    }
+
+    const urlInput = input('pd-omlx-url', '', 256);
+    urlInput.type = 'url';
+    urlInput.value = draft.base_url || '';
+    urlInput.autocomplete = 'off';
+    urlInput.autocorrect = 'off';
+    urlInput.autocapitalize = 'none';
+    urlInput.spellcheck = false;
+    urlInput.placeholder = 'http://127.0.0.1:8000';
+    urlInput.addEventListener('input', () => {
+      draft.base_url = urlInput.value;
+      s5OmlxDraftDirty = true;
+    });
+
+    const modelOptions = [['', tr('自动选择首个模型 (Auto)', 'Auto-select first model')]];
+    const seenModels = new Set(['']);
+    for (const m of s5Discovery?.models || []) {
+      if (m && !seenModels.has(m)) {
+        seenModels.add(m);
+        modelOptions.push([m, m]);
+      }
+    }
+    if (draft.model && !seenModels.has(draft.model)) {
+      seenModels.add(draft.model);
+      modelOptions.push([draft.model, draft.model]);
+    }
+    const modelSelect = choice('pd-omlx-model', modelOptions, draft.model);
+    modelSelect.addEventListener('change', () => {
+      draft.model = modelSelect.value;
+      s5OmlxDraftDirty = true;
+    });
+
+    const [enableRow, enableCheck] = checkbox(
+      'pd-omlx-enabled',
+      tr('启用本机 oMLX 推理', 'Enable local oMLX inference'),
+      draft.enabled,
+    );
+    enableCheck.addEventListener('change', () => {
+      draft.enabled = enableCheck.checked;
+      s5OmlxDraftDirty = true;
+    });
+
+    const maxTokensInput = input('pd-omlx-max-tokens', '', 6);
+    maxTokensInput.type = 'number';
+    maxTokensInput.min = '128';
+    maxTokensInput.max = '4096';
+    maxTokensInput.step = '64';
+    maxTokensInput.value = String(draft.max_tokens);
+    maxTokensInput.addEventListener('input', () => {
+      draft.max_tokens = Number(maxTokensInput.value) || 1024;
+      s5OmlxDraftDirty = true;
+    });
+
+    const tempInput = input('pd-omlx-temp', '', 3);
+    tempInput.type = 'number';
+    tempInput.min = '0';
+    tempInput.max = '100';
+    tempInput.step = '5';
+    tempInput.value = String(draft.temperature_pct);
+    tempInput.addEventListener('input', () => {
+      draft.temperature_pct = Number(tempInput.value);
+      s5OmlxDraftDirty = true;
+    });
+
+    const settingsPathInput = input('pd-omlx-settings-path', draft.settings_path || '', 1024);
+    settingsPathInput.required = false;
+    settingsPathInput.autocomplete = 'off';
+    settingsPathInput.autocorrect = 'off';
+    settingsPathInput.autocapitalize = 'none';
+    settingsPathInput.spellcheck = false;
+    settingsPathInput.placeholder = '/Users/example/.omlx/settings.json';
+    settingsPathInput.addEventListener('input', () => {
+      draft.settings_path = settingsPathInput.value;
+      s5OmlxDraftDirty = true;
+    });
+
+    const discoverBtn = button(
+      tr('探测本机 oMLX', 'Discover oMLX'),
+      async () => {
+        const targetUrl = urlInput.value.trim();
+        const res = await api('/api/personal/omlx/discover', {
+          method: 'POST',
+          body: targetUrl ? { base_url: targetUrl } : {},
+        });
+        s5Discovery = res;
+        if (res?.base_url) draft.base_url = res.base_url;
+        if (res?.reachable && res.selected_model && (!draft.model || !(res.models || []).includes(draft.model))) {
+          draft.model = res.selected_model;
+          s5OmlxDraftDirty = true;
+        }
+        render();
+        notify?.(
+          res?.reachable
+            ? tr(
+                `本机 oMLX 在线 (${res.latency_ms ?? 0}ms)，发现 ${(res.models || []).length} 个模型。`,
+                `Local oMLX reachable (${res.latency_ms ?? 0}ms), ${(res.models || []).length} model(s) found.`,
+              )
+            : tr(
+                `未检测到本机 oMLX：${res?.error || '连接失败'}（离线时自动走确定性回退）`,
+                `Local oMLX offline: ${res?.error || 'unreachable'} (deterministic fallback remains ready).`,
+              ),
+          res?.reachable ? 'ok' : 'warn',
+        );
+      },
+      'secondary',
+    );
+
+    const [omlxForm, omlxSaveBtn] = form(
+      tr('oMLX 本地连接配置', 'oMLX local connection settings'),
+      tr('保存配置', 'Save Config'),
+      async () => {
+        const maxTok = Math.min(4096, Math.max(128, Math.round(Number(maxTokensInput.value) || 1024)));
+        const tempPct = Math.min(100, Math.max(0, Math.round(Number(tempInput.value) || 0)));
+        const settingsPath = settingsPathInput.value.trim();
+        await api('/api/personal/omlx/config', {
+          method: 'POST',
+          body: {
+            enabled: enableCheck.checked,
+            base_url: urlInput.value.trim(),
+            model: modelSelect.value.trim(),
+            max_tokens: maxTok,
+            temperature_pct: tempPct,
+            settings_path: settingsPath || null,
+          },
+        });
+        s5OmlxDraftDirty = false;
+        await load();
+        notify?.(tr('oMLX 连接配置已保存。', 'oMLX configuration saved.'), 'ok');
+      },
+    );
+    omlxForm.action = '/api/personal/omlx/config';
+    omlxSaveBtn.className = 'btn btn-secondary';
+
+    const connBadges = row(connStatusTag);
+    if (s5Discovery?.settings_file_found) {
+      connBadges.append(tag('settings.json', 'blue'));
+    }
+    if (s5Discovery?.reachable && Array.isArray(s5Discovery.models)) {
+      connBadges.append(tag(tr(`${s5Discovery.models.length} 个本地模型`, `${s5Discovery.models.length} local models`)));
+    }
+
+    omlxForm.append(
+      split(el('h3', '', tr('本机 oMLX 连接（仅回环零外传）', 'Local oMLX Connection (Loopback Only)')), connBadges),
+      s5Discovery && !s5Discovery.reachable && s5Discovery.error
+        ? info(tr('探测详情：', 'Discovery note: ') + String(s5Discovery.error))
+        : null,
+      box(
+        'pd-s5-omlx-grid',
+        field(tr('本机 oMLX 地址', 'oMLX Base URL'), urlInput),
+        field(tr('推理模型 (/v1/models)', 'Model (/v1/models)'), modelSelect),
+      ),
+      row(enableRow, discoverBtn, omlxSaveBtn),
+      details(
+        tr('高级推理参数', 'Advanced inference settings'),
+        box(
+          'pd-s5-form-grid',
+          field(tr('最大输出 Tokens (128–4096)', 'Max tokens (128–4096)'), maxTokensInput),
+          field(tr('温度百分比 (0–100)', 'Temperature % (0–100)'), tempInput),
+          field(tr('settings.json 绝对路径（可选，不保存密钥）', 'settings.json absolute path (optional)'), settingsPathInput),
+        ),
+      ),
+    );
+    const connCard = box('pd-s5-subcard', omlxForm);
+
+    // 2. Task Composer
+    const presetBar = box('pd-s5-presets');
+    presetBar.setAttribute('role', 'group');
+    presetBar.setAttribute('aria-label', tr('助理任务预设', 'Assistant task presets'));
+    for (const [k, lbl] of s5TaskKinds()) {
+      const pbtn = el('button', 'btn btn-xs pd-s5-preset-btn', lbl);
+      pbtn.type = 'button';
+      pbtn.setAttribute('aria-pressed', String(s5TaskKind === k));
+      pbtn.addEventListener('click', () => {
+        s5TaskKind = k;
+        render();
+      });
+      presetBar.append(pbtn);
+    }
+
+    const instrInput = input('pd-s5-instruction', s5Instruction, 16000, true);
+    instrInput.rows = 3;
+    instrInput.placeholder = tr(
+      '描述你要本机 oMLX 助理起草、汇总或推进的任务…（⌘/Ctrl + Enter 提交）',
+      'Describe what you want your local oMLX assistant to draft, summarize, or propose… (⌘/Ctrl + Enter to run)',
+    );
+    instrInput.addEventListener('input', () => {
+      s5Instruction = instrInput.value;
+    });
+
+    const goalOptions = [['', tr('不绑定目标声明', 'No goal binding')]];
+    for (const r of confirmedGoals) {
+      const gval = `${r.spec.key.id}::${r.spec.key.revision}`;
+      const snippet = r.spec.purpose.length > 42 ? r.spec.purpose.slice(0, 42) + '…' : r.spec.purpose;
+      goalOptions.push([gval, `${goalLevelName(r.spec.level)} · ${snippet} (v${r.spec.key.revision})`]);
+    }
+    const goalSelect = choice('pd-s5-goal-select', goalOptions, s5GoalKeyValue);
+    goalSelect.addEventListener('change', () => {
+      s5GoalKeyValue = goalSelect.value;
+    });
+
+    // Context chips
+    const chipsBox = box('pd-s5-chips');
+    if (s5AttachedContexts.length === 0) {
+      chipsBox.append(
+        info(
+          tr(
+            '可附加收件箱笔记、OPC 商机，或从「企业邮件 / 文档」一键交给 oMLX 助理。',
+            'Attach inbox notes, OPC deals, or send any Mail/Doc straight to oMLX.',
+          ),
+        ),
+      );
+    } else {
+      for (const item of s5AttachedContexts) {
+        const rmBtn = el('button', 'pd-s5-chip-rm', '×');
+        rmBtn.type = 'button';
+        rmBtn.setAttribute(
+          'aria-label',
+          tr(`移除上下文 ${item.label}`, `Remove context ${item.label}`),
+        );
+        rmBtn.addEventListener('click', () => {
+          s5AttachedContexts = s5AttachedContexts.filter(
+            (c) => !(c.kind === item.kind && c.id === item.id),
+          );
+          render();
+        });
+        chipsBox.append(
+          el(
+            'span',
+            'pd-s5-chip',
+            el('span', 'pd-s5-chip-kind', s5ContextTypeLabel(item.kind)),
+            el('span', 'pd-s5-chip-label', item.label),
+            rmBtn,
+          ),
+        );
+      }
+    }
+
+    const contextPickers = box('pd-s5-picker-row');
+    if (notes.length > 0) {
+      const noteSelect = choice(
+        'pd-s5-pick-note',
+        [
+          ['', tr('选择收件箱笔记…', 'Pick inbox note…')],
+          ...notes.slice(0, 40).map((n) => [n.id, n.text.length > 46 ? n.text.slice(0, 46) + '…' : n.text]),
+        ],
+        '',
+      );
+      noteSelect.setAttribute('aria-label', tr('选择收件箱笔记', 'Select inbox note'));
+      const addNoteBtn = el('button', 'btn btn-secondary btn-sm', tr('+ 附加笔记', '+ Attach Note'));
+      addNoteBtn.type = 'button';
+      addNoteBtn.addEventListener('click', () => {
+        if (!noteSelect.value) return;
+        const found = notes.find((n) => n.id === noteSelect.value);
+        if (found) {
+          attachContextItem('note', found.id, found.text.slice(0, 48));
+          render();
+        }
+      });
+      contextPickers.append(box('pd-s5-inline-pick', noteSelect, addNoteBtn));
+    }
+    if (deals.length > 0) {
+      const dealSelect = choice(
+        'pd-s5-pick-deal',
+        [
+          ['', tr('选择 OPC 商机…', 'Pick OPC deal…')],
+          ...deals.slice(0, 40).map((dl) => [dl.id, `${dl.client_name} · ${dl.project_title}`]),
+        ],
+        '',
+      );
+      dealSelect.setAttribute('aria-label', tr('选择 OPC 商机', 'Select OPC deal'));
+      const addDealBtn = el('button', 'btn btn-secondary btn-sm', tr('+ 附加商机', '+ Attach Deal'));
+      addDealBtn.type = 'button';
+      addDealBtn.addEventListener('click', () => {
+        if (!dealSelect.value) return;
+        const found = deals.find((dl) => dl.id === dealSelect.value);
+        if (found) {
+          attachContextItem('deal', found.id, `${found.client_name} · ${found.project_title}`);
+          render();
+        }
+      });
+      contextPickers.append(box('pd-s5-inline-pick', dealSelect, addDealBtn));
+    }
+
+    const [runForm, runBtn] = form(
+      tr('委派本机 oMLX 助理任务', 'Delegate to local oMLX assistant'),
+      tr('执行 oMLX 助理', 'Run oMLX Assistant'),
+      async () => {
+        const text = instrInput.value.trim();
+        if (!text) return;
+        const goalKey = parseGoalKeyValue(goalSelect.value);
+        const res = await api('/api/personal/assistant/run', {
+          method: 'POST',
+          body: {
+            kind: s5TaskKind,
+            instruction: text,
+            context_refs: buildContextRefsPayload(),
+            goal_key: goalKey || null,
+          },
+        });
+        const newRunId = res?.run?.id || res?.id || null;
+        if (newRunId) s5SelectedRunId = newRunId;
+        s5Instruction = '';
+        await load();
+        notify?.(tr('oMLX 助理已完成起草与提案。', 'oMLX assistant run completed.'), 'ok');
+      },
+    );
+    runForm.action = '/api/personal/assistant/run';
+    instrInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing && e.keyCode !== 229 && !busy) {
+        e.preventDefault();
+        runForm.requestSubmit();
+      }
+    });
+
+    runForm.append(
+      el('h3', '', tr('任务委派与上下文', 'Task Composer & Context')),
+      presetBar,
+      field(tr('助理指令', 'Assistant instruction'), instrInput),
+      field(tr('绑定已确认 G0–G5 目标（可选）', 'Bind confirmed G0–G5 goal (optional)'), goalSelect),
+      box('pd-field', el('span', 'pd-s5-sublabel', tr('已附加参考上下文', 'Attached context')), chipsBox),
+      contextPickers.childElementCount ? contextPickers : null,
+      split(
+        row(
+          runBtn,
+          s5AttachedContexts.length
+            ? button(tr('清空上下文', 'Clear Context'), () => {
+                s5AttachedContexts = [];
+                render();
+              })
+            : null,
+        ),
+        info(tr('所有写操作均先生成待审提案，不自动外发或落库。', 'All side effects are proposed for your explicit approval.')),
+      ),
+    );
+    const composerCard = box('pd-s5-subcard', runForm);
+
+    // 3. Run Output & Action Approval Cards
+    const runsOrdered = [...assistantRuns].reverse();
+    let selectedRun = runsOrdered.find((r) => r.id === s5SelectedRunId) || runsOrdered[0] || null;
+    if (selectedRun) s5SelectedRunId = selectedRun.id;
+
+    const outputCard = box('pd-s5-subcard');
+    if (!selectedRun) {
+      outputCard.append(
+        el('h3', '', tr('助理输出与动作审批', 'Assistant Output & Action Approvals')),
+        info(
+          tr(
+            '尚无运行记录。选择上方预设并提交任务，本机 oMLX 将输出结构化草稿与可逐项审批的执行提案。',
+            'No assistant runs yet. Pick a preset above and run a task to get structured deliverables and reviewable action proposals.',
+          ),
+        ),
+      );
+    } else {
+      const runPicker = choice(
+        'pd-s5-run-select',
+        runsOrdered.map((r) => [
+          r.id,
+          `${new Date(r.created_at).toLocaleTimeString()} · ${s5TaskKindLabel(r.kind)} · ${r.title}`,
+        ]),
+        selectedRun.id,
+      );
+      runPicker.addEventListener('change', () => {
+        s5SelectedRunId = runPicker.value;
+        render();
+      });
+
+      const metaBadges = row(
+        tag(s5TaskKindLabel(selectedRun.kind), 'blue'),
+        tag(selectedRun.model || 'deterministic'),
+        selectedRun.fallback_deterministic
+          ? tag(tr('离线确定性回退', 'Deterministic Offline Fallback'), 'amber')
+          : tag(tr('本机 oMLX 推理', 'Local oMLX'), 'green'),
+        tag(
+          `${selectedRun.prompt_tokens || 0}→${selectedRun.completion_tokens || 0} tok · ${selectedRun.elapsed_ms || 0}ms`,
+          'pd-tabular',
+        ),
+      );
+      if (selectedRun.goal_key) {
+        metaBadges.append(
+          selectedRun.goal_verified
+            ? tag(tr('目标链已校验', 'Goal Verified'), 'green')
+            : tag(tr('目标未校验', 'Goal Unverified'), 'amber'),
+        );
+      }
+
+      const deliverablePre = el('pre', 'pd-pre pd-s5-deliverable', selectedRun.markdown_body || '');
+      const copyBtn = button(tr('复制文稿', 'Copy Draft'), async () => {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(selectedRun.markdown_body || '');
+          notify?.(tr('已复制助理输出。', 'Assistant output copied.'), 'ok');
+        }
+      });
+      const exportBtn = button(tr('导出 Markdown', 'Export Markdown'), () =>
+        download(selectedRun.markdown_body || '', `omlx-${selectedRun.kind}`),
+      );
+
+      outputCard.append(
+        split(
+          el('h3', '', tr('助理输出与动作审批', 'Assistant Output & Action Approvals')),
+          tag(tr(`共 ${runsOrdered.length} 次运行`, `${runsOrdered.length} run(s)`)),
+        ),
+        runsOrdered.length > 1 ? field(tr('切换历史运行', 'Switch past run'), runPicker) : null,
+        el('strong', 'pd-s5-run-title', selectedRun.title),
+        metaBadges,
+        selectedRun.summary ? box('pd-note', el('strong', '', tr('摘要', 'Summary')), el('p', '', selectedRun.summary)) : null,
+        Array.isArray(selectedRun.key_points) && selectedRun.key_points.length
+          ? box(
+              'pd-lines',
+              el('strong', '', tr('核心要点', 'Key Points')),
+              el('ul', 'pd-rules', ...selectedRun.key_points.map((pt) => el('li', '', pt))),
+            )
+          : null,
+        Array.isArray(selectedRun.open_questions) && selectedRun.open_questions.length
+          ? box(
+              'pd-lines',
+              el('strong', '', tr('待确认问题', 'Open Questions')),
+              el('ul', 'pd-rules', ...selectedRun.open_questions.map((q) => el('li', '', q))),
+            )
+          : null,
+        deliverablePre,
+        row(copyBtn, exportBtn),
+      );
+
+      const proposed = Array.isArray(selectedRun.proposed_actions) ? selectedRun.proposed_actions : [];
+      const actionsBox = box(
+        'pd-s5-action-list',
+        el(
+          'h4',
+          'pd-s5-section-sub',
+          tr(`拟议动作（${proposed.length} 项）`, `Proposed Actions (${proposed.length})`),
+        ),
+      );
+      if (proposed.length === 0) {
+        actionsBox.append(info(tr('本次运行未产生需要审批的副作用动作。', 'No side-effect actions proposed in this run.')));
+      } else {
+        for (const act of proposed) {
+          const [stLabel, stTone] = s5ActionStatusMeta(act.status);
+          const tier = act.risk_tier || 'L2';
+          const tierTone = tier === 'L1' ? 'blue' : 'amber';
+          const detailLine = describeProposedAction(act);
+          const cardEl = box(
+            'pd-s5-action-card',
+            split(
+              row(tag(tier, tierTone), tag(s5ActionKindLabel(act.action?.kind), ''), tag(stLabel, stTone)),
+              act.decided_at ? info(new Date(act.decided_at).toLocaleString()) : null,
+            ),
+            el('strong', '', act.summary || s5ActionKindLabel(act.action?.kind)),
+            detailLine ? info(detailLine) : null,
+            act.receipt_ref
+              ? el('span', 'pd-code pd-s5-receipt', tr('执行回执：', 'Receipt: ') + act.receipt_ref)
+              : null,
+            act.error ? el('p', 'pd-error', act.error) : null,
+          );
+          if (act.status === 'pending') {
+            const approveActBtn = button(
+              tr('批准执行', 'Approve'),
+              async () => {
+                await api('/api/personal/assistant/action', {
+                  method: 'POST',
+                  body: { run_id: selectedRun.id, action_id: act.id, approve: true },
+                });
+                await load();
+                onWorkspaceSideEffect?.(act.action?.kind);
+                notify?.(tr('已批准并执行助理提案。', 'Assistant action approved and executed.'), 'ok');
+              },
+              'primary',
+            );
+            approveActBtn.classList.add('btn-sm');
+            const rejectActBtn = button(
+              tr('拒绝', 'Reject'),
+              async () => {
+                await api('/api/personal/assistant/action', {
+                  method: 'POST',
+                  body: { run_id: selectedRun.id, action_id: act.id, approve: false },
+                });
+                await load();
+                notify?.(tr('已拒绝该提案。', 'Proposed action rejected.'), 'info');
+              },
+              'secondary',
+            );
+            rejectActBtn.classList.add('btn-sm');
+            cardEl.append(row(approveActBtn, rejectActBtn));
+          }
+          actionsBox.append(cardEl);
+        }
+      }
+      outputCard.append(actionsBox);
+    }
+
+    return box('pd-s5-panel-inner pd-stack', connCard, box('pd-s5-two-col', composerCard, outputCard));
+  }
+
+  function renderStage5BriefingTab() {
+    const stats = view.briefing_stats || {
+      overdue_reminders: 0,
+      due_today_reminders: 0,
+      today_events: 0,
+      unread_mails: 0,
+      open_tasks: 0,
+      pending_approvals: 0,
+      active_opc_rounds: 0,
+      open_opc_deals: 0,
+      due_followups: 0,
+    };
+    const briefings = Array.isArray(view.desk.briefings) ? view.desk.briefings : [];
+    const reminders = Array.isArray(view.desk.reminders) ? view.desk.reminders : [];
+
+    // 1. Live KPI Strip
+    const kpiItems = [
+      [tr('逾期提醒', 'Overdue'), stats.overdue_reminders || 0, (stats.overdue_reminders || 0) > 0 ? 'danger' : ''],
+      [tr('今日提醒', 'Due Today'), stats.due_today_reminders || 0, (stats.due_today_reminders || 0) > 0 ? 'amber' : ''],
+      [tr('今日日程', 'Events'), stats.today_events || 0, ''],
+      [tr('未读邮件', 'Unread Mail'), stats.unread_mails || 0, ''],
+      [tr('待办任务', 'Open Tasks'), stats.open_tasks || 0, ''],
+      [tr('待审签批', 'Approvals'), stats.pending_approvals || 0, (stats.pending_approvals || 0) > 0 ? 'amber' : ''],
+      [
+        tr('待跟进 OPC', 'OPC Follow-ups'),
+        `${stats.due_followups || 0} / ${stats.open_opc_deals || 0}`,
+        (stats.due_followups || 0) > 0 ? 'amber' : '',
+      ],
+    ];
+    const kpiGrid = box('pd-s5-kpi-grid');
+    for (const [lbl, val, tone] of kpiItems) {
+      kpiGrid.append(
+        box(
+          'pd-s5-kpi-card' + (tone ? ' pd-s5-tone-' + tone : ''),
+          el('span', 'pd-s5-kpi-label', lbl),
+          el('strong', 'pd-s5-kpi-value pd-tabular', String(val)),
+        ),
+      );
+    }
+
+    // 2. Briefing Generator & Viewer
+    const notifSupported = 'Notification' in window;
+    const notifGranted = notifSupported && window.Notification.permission === 'granted';
+    const notifBtn = button(
+      notifGranted ? tr('系统提醒已开启', 'Desktop Alerts On') : tr('开启系统提醒', 'Enable Desktop Alerts'),
+      async () => {
+        if (!notifSupported) {
+          notify?.(tr('当前浏览器不支持桌面系统通知。', 'This browser does not support desktop notifications.'), 'warn');
+          return;
+        }
+        let perm = window.Notification.permission;
+        if (perm === 'default') {
+          try {
+            perm = await window.Notification.requestPermission();
+          } catch {
+            perm = 'denied';
+          }
+        }
+        onNotifyPermissionChange?.();
+        render();
+        notify?.(
+          perm === 'granted'
+            ? tr('已开启到期提醒桌面通知。', 'Desktop reminder notifications enabled.')
+            : tr('系统通知权限被拦截，请在浏览器站点设置中放行。', 'Notification permission was denied in browser settings.'),
+          perm === 'granted' ? 'ok' : 'warn',
+        );
+      },
+      'secondary',
+    );
+    if (notifGranted) notifBtn.setAttribute('aria-pressed', 'true');
+
+    const genMorningBtn = button(
+      tr('生成晨报', 'Morning Briefing'),
+      async () => {
+        const res = await api('/api/personal/briefing/generate', {
+          method: 'POST',
+          body: { mode: 'morning' },
+        });
+        s5SelectedBriefingId = res?.briefing?.id || res?.id || null;
+        await load();
+        notify?.(tr('今日晨报已生成。', 'Morning briefing generated.'), 'ok');
+      },
+      'primary',
+    );
+    const genEveningBtn = button(
+      tr('生成晚间复盘', 'Evening Wrap-up'),
+      async () => {
+        const res = await api('/api/personal/briefing/generate', {
+          method: 'POST',
+          body: { mode: 'evening' },
+        });
+        s5SelectedBriefingId = res?.briefing?.id || res?.id || null;
+        await load();
+        notify?.(tr('晚间复盘简报已生成。', 'Evening wrap-up generated.'), 'ok');
+      },
+      'secondary',
+    );
+
+    const orderedBriefings = [...briefings].reverse();
+    const activeBriefing =
+      orderedBriefings.find((b) => b.id === s5SelectedBriefingId) || orderedBriefings[0] || null;
+    if (activeBriefing) s5SelectedBriefingId = activeBriefing.id;
+
+    const briefingCard = box(
+      'pd-s5-subcard',
+      split(
+        el('h3', '', tr('每日工作简报', 'Daily Executive Briefing')),
+        row(genMorningBtn, genEveningBtn, notifBtn),
+      ),
+    );
+    if (!activeBriefing) {
+      briefingCard.append(
+        info(
+          tr(
+            '点击「生成晨报」或「生成晚间复盘」，综合日程、邮件、任务、提醒与 OPC 商机生成结构化简报。',
+            'Generate a morning briefing or evening wrap-up aggregating events, mail, tasks, reminders, and OPC deals.',
+          ),
+        ),
+      );
+    } else {
+      const modeMap = {
+        morning: tr('晨报', 'Morning'),
+        evening: tr('晚间复盘', 'Evening'),
+        adhoc: tr('即时简报', 'Ad-hoc'),
+      };
+      if (orderedBriefings.length > 1) {
+        const bSelect = choice(
+          'pd-s5-briefing-select',
+          orderedBriefings.map((b) => [
+            b.id,
+            `${b.date_ymd} · ${modeMap[b.mode] || b.mode} · ${new Date(b.created_at).toLocaleTimeString()}`,
+          ]),
+          activeBriefing.id,
+        );
+        bSelect.addEventListener('change', () => {
+          s5SelectedBriefingId = bSelect.value;
+          render();
+        });
+        briefingCard.append(field(tr('历史简报', 'Past briefings'), bSelect));
+      }
+      briefingCard.append(
+        row(
+          tag(activeBriefing.date_ymd, 'blue'),
+          tag(modeMap[activeBriefing.mode] || activeBriefing.mode),
+          tag(
+            activeBriefing.generated_by === 'deterministic'
+              ? tr('离线确定性汇总', 'Deterministic')
+              : activeBriefing.generated_by,
+            activeBriefing.generated_by?.startsWith('omlx:') ? 'green' : '',
+          ),
+          info(new Date(activeBriefing.created_at).toLocaleString()),
+        ),
+        el('pre', 'pd-pre pd-s5-deliverable', activeBriefing.markdown || ''),
+        row(
+          button(tr('导出简报', 'Export Briefing'), () =>
+            download(activeBriefing.markdown || '', `briefing-${activeBriefing.date_ymd}-${activeBriefing.mode}`),
+          ),
+        ),
+      );
+    }
+
+    // 3. Quick Reminder Creator + List
+    if (!s5ReminderDraft.due_at) s5ReminderDraft.due_at = defaultNextHourLocal();
+    const remTitle = input('pd-s5-rem-title', s5ReminderDraft.title, 240);
+    remTitle.placeholder = tr('例如：下午 3 点联系客户确认方案报价', 'e.g., Follow up on client proposal at 3 PM');
+    remTitle.addEventListener('input', () => {
+      s5ReminderDraft.title = remTitle.value;
+    });
+
+    const remDue = input('pd-s5-rem-due', '', 40);
+    remDue.type = 'datetime-local';
+    remDue.value = s5ReminderDraft.due_at;
+    remDue.addEventListener('input', () => {
+      s5ReminderDraft.due_at = remDue.value;
+    });
+
+    const remRec = choice('pd-s5-rem-rec', s5RecurrenceOptions(), s5ReminderDraft.recurrence);
+    remRec.addEventListener('change', () => {
+      s5ReminderDraft.recurrence = remRec.value;
+    });
+
+    const remNotes = input('pd-s5-rem-notes', s5ReminderDraft.notes, 1000);
+    remNotes.required = false;
+    remNotes.placeholder = tr('可选备注…', 'Optional notes…');
+    remNotes.addEventListener('input', () => {
+      s5ReminderDraft.notes = remNotes.value;
+    });
+
+    const [remForm, remSaveBtn] = form(
+      tr('创建个人提醒', 'Create personal reminder'),
+      tr('添加提醒', 'Add Reminder'),
+      async () => {
+        const dueIso = localDatetimeToIso(remDue.value);
+        if (!dueIso) {
+          throw new Error(tr('请选择有效的提醒时间。', 'Please choose a valid due date and time.'));
+        }
+        await api('/api/personal/reminders', {
+          method: 'POST',
+          body: {
+            title: remTitle.value.trim(),
+            notes: remNotes.value.trim(),
+            due_at: dueIso,
+            recurrence: remRec.value,
+          },
+        });
+        s5ReminderDraft = { title: '', notes: '', due_at: defaultNextHourLocal(), recurrence: 'once' };
+        await load();
+        notify?.(tr('个人提醒已创建。', 'Reminder created.'), 'ok');
+      },
+    );
+    remForm.action = '/api/personal/reminders';
+
+    remForm.append(
+      el('h3', '', tr('快捷个人提醒', 'Quick Personal Reminders')),
+      box(
+        'pd-s5-form-grid',
+        field(tr('提醒内容（必填）', 'Reminder title (required)'), remTitle),
+        field(tr('到期时间', 'Due date & time'), remDue),
+        field(tr('重复周期', 'Recurrence'), remRec),
+      ),
+      field(tr('备注（可选）', 'Notes (optional)'), remNotes),
+      row(remSaveBtn),
+    );
+
+    const nowMs = Date.now();
+    const activeReminders = reminders
+      .filter((r) => r.status === 'pending' || r.status === 'snoozed')
+      .sort((a, b) => {
+        const ta = new Date(a.snoozed_until || a.due_at).getTime();
+        const tb = new Date(b.snoozed_until || b.due_at).getTime();
+        return ta - tb;
+      });
+    const closedReminders = reminders.filter((r) => r.status === 'done' || r.status === 'dismissed').reverse();
+
+    const remList = box('pd-s5-list');
+    if (activeReminders.length === 0) {
+      remList.append(info(tr('当前没有待办提醒。', 'No active reminders right now.')));
+    } else {
+      for (const rem of activeReminders) {
+        const effDue = rem.snoozed_until || rem.due_at;
+        const overdue = new Date(effDue).getTime() <= nowMs;
+        const doneBtn = button(
+          tr('完成', 'Done'),
+          async () => {
+            await api(`/api/personal/reminders/${encodeURIComponent(rem.id)}`, {
+              method: 'PATCH',
+              body: { status: 'done' },
+            });
+            await load();
+            notify?.(tr('提醒已标记完成。', 'Reminder marked done.'), 'ok');
+          },
+          'primary',
+        );
+        doneBtn.classList.add('btn-sm');
+        const snoozeBtn = button(
+          tr('推迟 30m', 'Snooze 30m'),
+          async () => {
+            await api(`/api/personal/reminders/${encodeURIComponent(rem.id)}`, {
+              method: 'PATCH',
+              body: { snooze_minutes: 30 },
+            });
+            await load();
+            notify?.(tr('提醒已推迟 30 分钟。', 'Reminder snoozed for 30 minutes.'), 'info');
+          },
+          'secondary',
+        );
+        snoozeBtn.classList.add('btn-sm');
+        const dismissBtn = button(
+          tr('忽略', 'Dismiss'),
+          async () => {
+            await api(`/api/personal/reminders/${encodeURIComponent(rem.id)}`, {
+              method: 'PATCH',
+              body: { status: 'dismissed' },
+            });
+            await load();
+            notify?.(tr('提醒已忽略。', 'Reminder dismissed.'), 'info');
+          },
+          'ghost',
+        );
+        dismissBtn.classList.add('btn-sm');
+
+        remList.append(
+          box(
+            'pd-s5-list-item' + (overdue ? ' pd-s5-overdue' : ''),
+            split(
+              box(
+                'pd-lines',
+                el('strong', '', rem.title),
+                row(
+                  tag(
+                    (overdue ? tr('已逾期 · ', 'Overdue · ') : '') + new Date(effDue).toLocaleString(),
+                    overdue ? 'danger' : 'blue',
+                  ),
+                  tag(s5RecurrenceLabel(rem.recurrence)),
+                  rem.status === 'snoozed' ? tag(tr('已推迟', 'Snoozed'), 'amber') : null,
+                ),
+                rem.notes ? info(rem.notes) : null,
+                rem.source_ref ? el('span', 'pd-code', rem.source_ref) : null,
+              ),
+              row(doneBtn, snoozeBtn, dismissBtn),
+            ),
+          ),
+        );
+      }
+    }
+
+    const remindersCard = box('pd-s5-subcard', remForm, remList);
+    if (closedReminders.length > 0) {
+      remindersCard.append(
+        details(
+          tr(`已完成 / 已忽略提醒 (${closedReminders.length})`, `Done & Dismissed (${closedReminders.length})`),
+          ...closedReminders.slice(0, 20).map((rem) =>
+            split(
+              el('span', '', rem.title),
+              row(
+                tag(rem.status === 'done' ? tr('已完成', 'Done') : tr('已忽略', 'Dismissed'), rem.status === 'done' ? 'green' : ''),
+                info(new Date(rem.updated_at || rem.due_at).toLocaleString()),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return box('pd-s5-panel-inner pd-stack', kpiGrid, box('pd-s5-two-col', briefingCard, remindersCard));
+  }
+
+  function openDealEditModal(deal) {
+    const quotedIn = input('pd-s5-edit-quoted', (deal.quoted_minor / 100).toFixed(2), 20);
+    quotedIn.inputMode = 'decimal';
+    const paidIn = input('pd-s5-edit-paid', (deal.paid_minor / 100).toFixed(2), 20);
+    paidIn.inputMode = 'decimal';
+    const followIn = input('pd-s5-edit-followup', '', 40);
+    followIn.type = 'datetime-local';
+    followIn.required = false;
+    followIn.value = deal.next_followup_at ? toLocalDatetimeInput(deal.next_followup_at) : '';
+    const notesIn = input('pd-s5-edit-notes', deal.notes || '', 8000, true);
+    notesIn.required = false;
+    const stageIn = choice('pd-s5-edit-stage', s5DealStageOptions(), deal.stage);
+
+    const [editForm, saveBtn] = form(
+      tr('更新 OPC 商机', 'Update OPC deal'),
+      tr('保存商机更新', 'Save Deal'),
+      async () => {
+        const quotedMinor = parseMajorToMinor(quotedIn.value, true);
+        const paidMinor = parseMajorToMinor(paidIn.value, true);
+        if (quotedMinor === null || paidMinor === null) {
+          throw new Error(tr('请输入有效的非负金额（最多两位小数）。', 'Enter valid non-negative amounts (max 2 decimals).'));
+        }
+        const followIso = followIn.value.trim() ? localDatetimeToIso(followIn.value) : null;
+        await api(`/api/personal/opc/deals/${encodeURIComponent(deal.id)}`, {
+          method: 'PATCH',
+          body: {
+            stage: stageIn.value,
+            quoted_minor: quotedMinor,
+            paid_minor: paidMinor,
+            next_followup_at: followIso,
+            notes: notesIn.value.trim(),
+          },
+        });
+        dialog.close();
+        await load();
+        notify?.(tr('OPC 商机已更新。', 'OPC deal updated.'), 'ok');
+      },
+    );
+    editForm.append(
+      info(`${deal.client_name} · ${deal.project_title} (${deal.currency})`),
+      box(
+        'pd-s5-form-grid',
+        field(tr('阶段', 'Stage'), stageIn),
+        field(tr(`报价金额 (${deal.currency})`, `Quoted (${deal.currency})`), quotedIn),
+        field(tr(`已收金额 (${deal.currency})`, `Paid (${deal.currency})`), paidIn),
+      ),
+      field(tr('下次跟进时间（留空清除）', 'Next follow-up (blank clears)'), followIn),
+      field(tr('备注', 'Notes'), notesIn),
+      row(saveBtn),
+    );
+    modal(tr('编辑 OPC 商机', 'Edit OPC Deal'), editForm);
+  }
+
+  function renderStage5OpcTab() {
+    const deals = Array.isArray(view.desk.deals) ? view.desk.deals : [];
+    const cashflow = Array.isArray(view.desk.cashflow) ? view.desk.cashflow : [];
+    const summary = view.opc_summary || {
+      totals_by_currency: [],
+      open_deals: 0,
+      overdue_followups: 0,
+      cashflow_entries: cashflow.length,
+      cashflow_chain_valid: true,
+      omlx_runs_total: (view.desk.assistant_runs || []).length,
+      omlx_tokens_total: 0,
+    };
+    const confirmedGoals = confirmedGoalsList();
+
+    // 1. Multi-currency KPI Strip + Chain Verification + oMLX Free Tokens
+    const topBadges = row(
+      summary.cashflow_chain_valid
+        ? tag(
+            tr(
+              `SHA-256 账本链已验真 · ${summary.cashflow_entries || 0} 笔`,
+              `SHA-256 Chain Verified · ${summary.cashflow_entries || 0} entries`,
+            ),
+            'green',
+          )
+        : tag(tr('SHA-256 账本链校验异常', 'Cashflow Chain Verification Failed'), 'danger'),
+      tag(
+        tr(
+          `本机 oMLX 零成本推理 · ${summary.omlx_runs_total || 0} 次 / ${(summary.omlx_tokens_total || 0).toLocaleString()} tokens`,
+          `Local oMLX Free · ${summary.omlx_runs_total || 0} runs / ${(summary.omlx_tokens_total || 0).toLocaleString()} tokens`,
+        ),
+        'blue pd-tabular',
+      ),
+      tag(tr(`进行中商机 ${summary.open_deals || 0}`, `Open Deals ${summary.open_deals || 0}`)),
+      (summary.overdue_followups || 0) > 0
+        ? tag(tr(`逾期跟进 ${summary.overdue_followups}`, `Overdue Follow-ups ${summary.overdue_followups}`), 'danger')
+        : null,
+    );
+
+    const currencyGrid = box('pd-s5-currency-grid');
+    const totals = Array.isArray(summary.totals_by_currency) ? summary.totals_by_currency : [];
+    if (totals.length === 0) {
+      currencyGrid.append(
+        box(
+          'pd-s5-kpi-card',
+          el('span', 'pd-s5-kpi-label', tr('多币种财务总览', 'Multi-Currency Totals')),
+          info(tr('登记商机或记入账本后自动按币种汇总收入、支出、净现金流与应收款。', 'Totals per currency appear automatically as you add deals or cashflow.')),
+        ),
+      );
+    } else {
+      for (const cur of totals) {
+        currencyGrid.append(
+          box(
+            'pd-s5-currency-card',
+            split(el('strong', '', cur.currency), tag(tr('整数分精算', 'Exact minor units'))),
+            box(
+              'pd-s5-cur-metrics',
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('累计收入', 'Revenue')), el('strong', 'pd-tabular pd-s5-val-pos', formatMinorAmount(cur.revenue_minor, cur.currency))),
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('累计支出', 'Expense')), el('strong', 'pd-tabular', formatMinorAmount(cur.expense_minor, cur.currency))),
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('净现金流', 'Net Cashflow')), el('strong', 'pd-tabular', formatMinorAmount(cur.net_minor, cur.currency))),
+              box('pd-lines', el('span', 'pd-s5-kpi-label', tr('应收余额', 'Receivable')), el('strong', 'pd-tabular pd-s5-val-warn', formatMinorAmount(cur.receivable_minor, cur.currency))),
+            ),
+          ),
+        );
+      }
+    }
+
+    // 2. OPC Deals Pipeline
+    const dealClient = input('pd-s5-deal-client', s5DealDraft.client_name, 160);
+    dealClient.placeholder = tr('客户 / 公司名', 'Client name');
+    dealClient.addEventListener('input', () => {
+      s5DealDraft.client_name = dealClient.value;
+    });
+
+    const dealTitle = input('pd-s5-deal-title', s5DealDraft.project_title, 200);
+    dealTitle.placeholder = tr('交付项目标题', 'Project deliverable');
+    dealTitle.addEventListener('input', () => {
+      s5DealDraft.project_title = dealTitle.value;
+    });
+
+    const dealStage = choice('pd-s5-deal-stage', s5DealStageOptions(), s5DealDraft.stage);
+    dealStage.addEventListener('change', () => {
+      s5DealDraft.stage = dealStage.value;
+    });
+
+    const dealCur = choice(
+      'pd-s5-deal-currency',
+      s5Currencies.map((c) => [c, c]),
+      s5DealDraft.currency,
+    );
+    dealCur.addEventListener('change', () => {
+      s5DealDraft.currency = dealCur.value;
+    });
+
+    const dealQuoted = input('pd-s5-deal-quoted', s5DealDraft.quoted_major, 20);
+    dealQuoted.inputMode = 'decimal';
+    dealQuoted.placeholder = '12000.00';
+    dealQuoted.addEventListener('input', () => {
+      s5DealDraft.quoted_major = dealQuoted.value;
+    });
+
+    const dealPaid = input('pd-s5-deal-paid', s5DealDraft.paid_major, 20);
+    dealPaid.inputMode = 'decimal';
+    dealPaid.required = false;
+    dealPaid.placeholder = '0.00';
+    dealPaid.addEventListener('input', () => {
+      s5DealDraft.paid_major = dealPaid.value;
+    });
+
+    const dealFollow = input('pd-s5-deal-followup', '', 40);
+    dealFollow.type = 'datetime-local';
+    dealFollow.required = false;
+    dealFollow.value = s5DealDraft.next_followup_at;
+    dealFollow.addEventListener('input', () => {
+      s5DealDraft.next_followup_at = dealFollow.value;
+    });
+
+    const dealGoal = choice(
+      'pd-s5-deal-goal',
+      [
+        ['', tr('不关联目标', 'No linked goal')],
+        ...confirmedGoals.map((r) => [
+          `${r.spec.key.id}::${r.spec.key.revision}`,
+          `${goalLevelName(r.spec.level)} · ${r.spec.purpose.slice(0, 36)} (v${r.spec.key.revision})`,
+        ]),
+      ],
+      s5DealDraft.linked_goal_key,
+    );
+    dealGoal.addEventListener('change', () => {
+      s5DealDraft.linked_goal_key = dealGoal.value;
+    });
+
+    const dealNotes = input('pd-s5-deal-notes', s5DealDraft.notes, 8000);
+    dealNotes.required = false;
+    dealNotes.placeholder = tr('需求范围、里程碑或备注…', 'Scope, milestones, notes…');
+    dealNotes.addEventListener('input', () => {
+      s5DealDraft.notes = dealNotes.value;
+    });
+
+    const [dealForm, dealSaveBtn] = form(
+      tr('新建 OPC 商机', 'Create OPC deal'),
+      tr('新建商机', 'Add Deal'),
+      async () => {
+        const quotedMinor = parseMajorToMinor(dealQuoted.value, true);
+        const paidMinor = dealPaid.value.trim() ? parseMajorToMinor(dealPaid.value, true) : 0;
+        if (quotedMinor === null || paidMinor === null) {
+          throw new Error(tr('请输入有效的报价/已收金额（最多两位小数）。', 'Enter valid quoted/paid amounts (max 2 decimals).'));
+        }
+        const followIso = dealFollow.value.trim() ? localDatetimeToIso(dealFollow.value) : null;
+        const linkedGoalKey = parseGoalKeyValue(dealGoal.value);
+        await api('/api/personal/opc/deals', {
+          method: 'POST',
+          body: {
+            client_name: dealClient.value.trim(),
+            project_title: dealTitle.value.trim(),
+            stage: dealStage.value,
+            quoted_minor: quotedMinor,
+            paid_minor: paidMinor,
+            currency: dealCur.value,
+            next_followup_at: followIso,
+            notes: dealNotes.value.trim(),
+            linked_goal_key: linkedGoalKey || null,
+          },
+        });
+        s5DealDraft = {
+          client_name: '',
+          project_title: '',
+          stage: 'lead',
+          quoted_major: '',
+          paid_major: '0',
+          currency: dealCur.value,
+          next_followup_at: '',
+          notes: '',
+          linked_goal_key: '',
+        };
+        await load();
+        notify?.(tr('OPC 商机已创建。', 'OPC deal created.'), 'ok');
+      },
+    );
+    dealForm.action = '/api/personal/opc/deals';
+
+    dealForm.append(
+      el('h3', '', tr('OPC 客户商机管线', 'OPC Client Deals Pipeline')),
+      box(
+        'pd-s5-form-grid',
+        field(tr('客户名称', 'Client'), dealClient),
+        field(tr('项目标题', 'Project Title'), dealTitle),
+        field(tr('当前阶段', 'Stage'), dealStage),
+        field(tr('币种', 'Currency'), dealCur),
+        field(tr('报价金额', 'Quoted Amount'), dealQuoted),
+        field(tr('已收金额', 'Paid Amount'), dealPaid),
+      ),
+      box(
+        'pd-s5-form-grid',
+        field(tr('下次跟进（可选）', 'Next Follow-up'), dealFollow),
+        field(tr('关联目标（可选）', 'Linked Goal'), dealGoal),
+      ),
+      field(tr('商机备注（可选）', 'Notes (optional)'), dealNotes),
+      row(dealSaveBtn),
+    );
+
+    const dealList = box('pd-s5-list');
+    if (deals.length === 0) {
+      dealList.append(info(tr('尚无 OPC 客户商机记录。', 'No OPC deals tracked yet.')));
+    } else {
+      const nowMs = Date.now();
+      for (const dl of [...deals].reverse()) {
+        const inlineStage = choice('pd-s5-stage-' + dl.id, s5DealStageOptions(), dl.stage);
+        inlineStage.className = 'pd-s5-inline-select';
+        inlineStage.setAttribute('aria-label', tr(`切换 ${dl.project_title} 阶段`, `Stage for ${dl.project_title}`));
+        inlineStage.addEventListener('change', () =>
+          guard(inlineStage, async () => {
+            await api(`/api/personal/opc/deals/${encodeURIComponent(dl.id)}`, {
+              method: 'PATCH',
+              body: { stage: inlineStage.value },
+            });
+            await load();
+            notify?.(tr('商机阶段已更新。', 'Deal stage updated.'), 'ok');
+          }),
+        );
+
+        const prog = el('progress', 'pd-target');
+        prog.max = Math.max(1, dl.quoted_minor || 1);
+        prog.value = Math.min(dl.quoted_minor || 0, dl.paid_minor || 0);
+        prog.setAttribute('aria-label', tr('回款进度', 'Payment progress'));
+
+        const followupOverdue =
+          dl.next_followup_at &&
+          !['paid', 'lost'].includes(dl.stage) &&
+          new Date(dl.next_followup_at).getTime() <= nowMs;
+        const receivable =
+          ['active', 'delivered'].includes(dl.stage)
+            ? Math.max(0, (dl.quoted_minor || 0) - (dl.paid_minor || 0))
+            : 0;
+
+        const editBtn = button(tr('编辑金额/跟进', 'Edit'), () => openDealEditModal(dl), 'secondary');
+        editBtn.classList.add('btn-sm');
+        const toOmlxBtn = button(
+          tr('起草报价', 'Draft Proposal'),
+          () => {
+            prefillContext({
+              dealId: dl.id,
+              label: `${dl.client_name} · ${dl.project_title}`,
+              suggestedKind: 'opc_deal_proposal',
+              suggestedInstruction: tr(
+                `请为客户「${dl.client_name}」的项目「${dl.project_title}」起草结构化报价方案与交付里程碑清单。`,
+                `Draft a structured OPC proposal and milestone plan for ${dl.client_name} (${dl.project_title}).`,
+              ),
+            });
+          },
+          'ghost',
+        );
+        toOmlxBtn.classList.add('btn-sm');
+
+        dealList.append(
+          box(
+            'pd-s5-list-item',
+            split(
+              box(
+                'pd-lines',
+                el('strong', '', `${dl.client_name} · ${dl.project_title}`),
+                row(
+                  tag(s5DealStageLabel(dl.stage), s5DealStageTone(dl.stage)),
+                  tag(
+                    `${tr('已收', 'Paid')} ${formatMinorAmount(dl.paid_minor, dl.currency)} / ${formatMinorAmount(dl.quoted_minor, dl.currency)}`,
+                    'pd-tabular',
+                  ),
+                  receivable > 0
+                    ? tag(tr('应收 ', 'Receivable ') + formatMinorAmount(receivable, dl.currency), 'amber pd-tabular')
+                    : null,
+                ),
+              ),
+              row(inlineStage, editBtn, toOmlxBtn),
+            ),
+            prog,
+            row(
+              dl.next_followup_at
+                ? tag(
+                    tr('跟进：', 'Follow-up: ') + new Date(dl.next_followup_at).toLocaleString(),
+                    followupOverdue ? 'danger' : '',
+                  )
+                : null,
+              dl.linked_goal_key ? tag(tr('已关联目标', 'Goal Linked'), 'green') : null,
+            ),
+            dl.notes ? info(dl.notes) : null,
+          ),
+        );
+      }
+    }
+    const dealsCard = box('pd-s5-subcard', dealForm, dealList);
+
+    // 3. Hash-Chained Cashflow Ledger
+    const cfKind = choice(
+      'pd-s5-cf-kind',
+      [
+        ['revenue', tr('收入 · Revenue', 'Revenue')],
+        ['expense', tr('支出 · Expense', 'Expense')],
+      ],
+      s5CashflowDraft.kind,
+    );
+    cfKind.addEventListener('change', () => {
+      s5CashflowDraft.kind = cfKind.value;
+    });
+
+    const cfCat = choice('pd-s5-cf-category', s5CashflowCategoryOptions(), s5CashflowDraft.category);
+    cfCat.addEventListener('change', () => {
+      s5CashflowDraft.category = cfCat.value;
+    });
+
+    const cfAmount = input('pd-s5-cf-amount', s5CashflowDraft.amount_major, 20);
+    cfAmount.inputMode = 'decimal';
+    cfAmount.placeholder = '5000.00';
+    cfAmount.addEventListener('input', () => {
+      s5CashflowDraft.amount_major = cfAmount.value;
+    });
+
+    const cfCur = choice(
+      'pd-s5-cf-currency',
+      s5Currencies.map((c) => [c, c]),
+      s5CashflowDraft.currency,
+    );
+    cfCur.addEventListener('change', () => {
+      s5CashflowDraft.currency = cfCur.value;
+    });
+
+    const cfDeal = choice(
+      'pd-s5-cf-deal',
+      [
+        ['', tr('不关联商机', 'No linked deal')],
+        ...deals.map((dl) => [dl.id, `${dl.client_name} · ${dl.project_title} (${dl.currency})`]),
+      ],
+      s5CashflowDraft.deal_id,
+    );
+    cfDeal.addEventListener('change', () => {
+      s5CashflowDraft.deal_id = cfDeal.value;
+    });
+
+    const cfMemo = input('pd-s5-cf-memo', s5CashflowDraft.memo, 1000);
+    cfMemo.required = false;
+    cfMemo.placeholder = tr('收付款凭证号或说明…', 'Invoice ref or memo…');
+    cfMemo.addEventListener('input', () => {
+      s5CashflowDraft.memo = cfMemo.value;
+    });
+
+    const [cfForm, cfSaveBtn] = form(
+      tr('记入 SHA-256 防篡改收支账本', 'Record SHA-256 hash-chained cashflow entry'),
+      tr('记入防篡改账本', 'Record Cashflow'),
+      async () => {
+        const minor = parseMajorToMinor(cfAmount.value, false);
+        if (minor === null) {
+          throw new Error(tr('请输入大于 0 的有效金额（最多两位小数）。', 'Enter a positive amount (max 2 decimals).'));
+        }
+        await api('/api/personal/opc/cashflow', {
+          method: 'POST',
+          body: {
+            kind: cfKind.value,
+            category: cfCat.value,
+            amount_minor: minor,
+            currency: cfCur.value,
+            deal_id: cfDeal.value || null,
+            memo: cfMemo.value.trim(),
+          },
+        });
+        s5CashflowDraft = {
+          kind: cfKind.value,
+          category: cfCat.value,
+          amount_major: '',
+          currency: cfCur.value,
+          deal_id: '',
+          memo: '',
+        };
+        await load();
+        notify?.(tr('已追加 SHA-256 防篡改账本记录。', 'Hash-chained cashflow entry recorded.'), 'ok');
+      },
+    );
+    cfForm.action = '/api/personal/opc/cashflow';
+
+    cfForm.append(
+      el('h3', '', tr('SHA-256 防篡改收支账本', 'SHA-256 Hash-Chained Cashflow Ledger')),
+      box(
+        'pd-s5-form-grid',
+        field(tr('收支方向', 'Kind'), cfKind),
+        field(tr('会计科目', 'Category'), cfCat),
+        field(tr('金额（主单位）', 'Amount (major units)'), cfAmount),
+        field(tr('币种', 'Currency'), cfCur),
+      ),
+      box(
+        'pd-s5-form-grid',
+        field(tr('关联商机（可选）', 'Linked Deal'), cfDeal),
+        field(tr('摘要备注', 'Memo'), cfMemo),
+      ),
+      row(cfSaveBtn),
+    );
+
+    const dealById = new Map(deals.map((dl) => [dl.id, dl]));
+    const cfList = box('pd-s5-list');
+    if (cashflow.length === 0) {
+      cfList.append(info(tr('暂无收支账本记录。', 'No cashflow entries yet.')));
+    } else {
+      for (const entry of [...cashflow].reverse().slice(0, 30)) {
+        const linked = entry.deal_id ? dealById.get(entry.deal_id) : null;
+        const hashPill = el(
+          'span',
+          'pd-code pd-s5-hash',
+          `#${entry.sequence} · ${(entry.entry_hash || '').slice(0, 12)}…`,
+        );
+        hashPill.title = `prev: ${entry.prev_hash || ''}\nhash: ${entry.entry_hash || ''}`;
+        cfList.append(
+          box(
+            'pd-s5-list-item',
+            split(
+              row(
+                tag(entry.kind === 'revenue' ? tr('收入', 'Revenue') : tr('支出', 'Expense'), entry.kind === 'revenue' ? 'green' : 'amber'),
+                tag(s5CashflowCategoryLabel(entry.category)),
+                el('strong', 'pd-tabular', formatMinorAmount(entry.amount_minor, entry.currency)),
+              ),
+              hashPill,
+            ),
+            row(
+              linked ? tag(`${linked.client_name} · ${linked.project_title}`, 'blue') : null,
+              entry.memo ? el('span', '', entry.memo) : null,
+              info(new Date(entry.recorded_at).toLocaleString()),
+            ),
+          ),
+        );
+      }
+    }
+    const cashflowCard = box('pd-s5-subcard', cfForm, cfList);
+
+    return box(
+      'pd-s5-panel-inner pd-stack',
+      topBadges,
+      currencyGrid,
+      box('pd-s5-two-col', dealsCard, cashflowCard),
+    );
+  }
+
+  function dailyAssistantHub() {
+    const tabs = [
+      ['assistant', tr('oMLX 助理委派', 'oMLX Agent Desk')],
+      ['briefing', tr('今日简报与提醒', 'Today Briefing & Reminders')],
+      ['opc', tr('OPC 客户与账本', 'OPC Deals & Cashflow')],
+    ];
+
+    const tablist = box('pd-s5-tablist');
+    tablist.setAttribute('role', 'tablist');
+    tablist.setAttribute('aria-label', tr('日常自用助理与 OPC 标签页', 'Daily Assistant & OPC workspace tabs'));
+
+    const activateTab = (tabKey, focusTab = false) => {
+      s5Tab = tabKey;
+      render();
+      const targetTab = id('pd-s5-tab-' + tabKey);
+      if (targetTab) {
+        targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        if (focusTab) targetTab.focus();
+      }
+    };
+
+    for (const [tKey, tLabel] of tabs) {
+      const selected = s5Tab === tKey;
+      const btn = el('button', 'pd-s5-tab', tLabel);
+      btn.type = 'button';
+      btn.id = 'pd-s5-tab-' + tKey;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+      btn.addEventListener('click', () => activateTab(tKey, false));
+      btn.addEventListener('keydown', (e) => {
+        const idx = tabs.findIndex(([k]) => k === tKey);
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          activateTab(tabs[(idx + 1) % tabs.length][0], true);
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          activateTab(tabs[(idx - 1 + tabs.length) % tabs.length][0], true);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          activateTab(tabs[0][0], true);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          activateTab(tabs[tabs.length - 1][0], true);
+        }
+      });
+      tablist.append(btn);
+    }
+
+    const activePanel = box(
+      'pd-s5-panel',
+      s5Tab === 'assistant'
+        ? renderStage5AssistantTab()
+        : s5Tab === 'briefing'
+          ? renderStage5BriefingTab()
+          : renderStage5OpcTab(),
+    );
+    activePanel.id = 'pd-s5-panel-' + s5Tab;
+    activePanel.setAttribute('role', 'tabpanel');
+    activePanel.setAttribute('aria-labelledby', 'pd-s5-tab-' + s5Tab);
+
+    const pendingActionsCount = (view.desk.assistant_runs || []).reduce(
+      (n, r) => n + (r.proposed_actions || []).filter((a) => a.status === 'pending').length,
+      0,
+    );
+    const overdueCount = view.briefing_stats?.overdue_reminders || 0;
+
+    const hub = el(
+      'section',
+      'pd-s5-hub',
+      split(
+        box(
+          'pd-lines',
+          (() => {
+            const h = heading(tr('日常自用 · oMLX 助理与 OPC', 'Daily oMLX Assistant & OPC'));
+            h.id = 'pd-s5-heading';
+            return h;
+          })(),
+          info(
+            tr(
+              '本机零成本推理、每日简报提醒、SHA-256 防篡改 OPC 账本与显式人工审批闭环。',
+              'Local loopback oMLX inference, daily briefings & reminders, SHA-256 OPC ledger, and explicit approval.',
+            ),
+          ),
+        ),
+        row(
+          pendingActionsCount > 0
+            ? tag(tr(`待审提案 ${pendingActionsCount}`, `Pending Actions ${pendingActionsCount}`), 'amber')
+            : null,
+          overdueCount > 0 ? tag(tr(`逾期提醒 ${overdueCount}`, `Overdue ${overdueCount}`), 'danger') : null,
+          tag(
+            s5Discovery?.reachable
+              ? tr('oMLX 在线', 'oMLX Online')
+              : view.desk.omlx?.enabled !== false
+                ? tr('oMLX 就绪', 'oMLX Ready')
+                : tr('确定性模式', 'Deterministic'),
+            s5Discovery?.reachable ? 'green' : 'blue',
+          ),
+        ),
+      ),
+      tablist,
+      activePanel,
+    );
+    hub.id = 'pd-stage5-hub';
+    hub.setAttribute('aria-labelledby', 'pd-s5-heading');
+    return hub;
+  }
+
+  function prefillContext(ctx = {}) {
+    s5Tab = 'assistant';
+    if (ctx.mailId) attachContextItem('mail', ctx.mailId, ctx.label || ctx.mailId);
+    if (ctx.docId) attachContextItem('doc', ctx.docId, ctx.label || ctx.docId);
+    if (ctx.noteId) attachContextItem('note', ctx.noteId, ctx.label || ctx.noteId);
+    if (ctx.dealId) attachContextItem('deal', ctx.dealId, ctx.label || ctx.dealId);
+    if (ctx.taskId) attachContextItem('task', ctx.taskId, ctx.label || ctx.taskId);
+    if (ctx.eventId) attachContextItem('event', ctx.eventId, ctx.label || ctx.eventId);
+    if (ctx.suggestedKind) s5TaskKind = ctx.suggestedKind;
+    if (ctx.suggestedInstruction) s5Instruction = ctx.suggestedInstruction;
+    s5PendingFocus = 'pd-s5-instruction';
+    if (view && isActive()) {
+      render();
+    }
+  }
+
+  function focusAssistant() {
+    s5Tab = 'assistant';
+    s5PendingFocus = 'pd-s5-instruction';
+    if (view && isActive()) {
+      render();
+    }
+  }
+
+  function openTab(tabKey) {
+    if (['assistant', 'briefing', 'opc'].includes(tabKey)) {
+      s5Tab = tabKey;
+      if (view && isActive()) render();
+    }
+  }
+
+  function refreshIfActive() {
+    if (isActive() && !busy && !dialog.open) {
+      load().catch(() => {});
+    }
+  }
+
   function render() {
     if (!view || !isActive()) return;
     const d = view.desk,
       p = project(),
       t = activeTask(),
       run = t && last(t.runs);
-    const count = d.projects.reduce(
-      (n, p) =>
-        n +
-        p.tasks.filter((t) => t.status === 'in_review').length +
-        p.proposals.filter((x) => x.state === 'pending').length,
-      0,
-    );
+    const count =
+      d.projects.reduce(
+        (n, p) =>
+          n +
+          p.tasks.filter((t) => t.status === 'in_review').length +
+          p.proposals.filter((x) => x.state === 'pending').length,
+        0,
+      ) +
+      (view.briefing_stats?.overdue_reminders || 0) +
+      (d.assistant_runs || []).reduce(
+        (n, r) => n + (r.proposed_actions || []).filter((a) => a.status === 'pending').length,
+        0,
+      );
     id('nav-badge-today').hidden = !count;
     id('nav-badge-today').textContent = String(count);
     document.body.classList.toggle('pd-personal', d.preferred);
@@ -3840,8 +5622,29 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     else root.replaceChildren(columns);
     const own = d.projects.find((item) => item.id === d.inbox.opc);
     if (own && own.id === p?.id) root.prepend(operationsBoard(own));
+    root.prepend(dailyAssistantHub());
     syncBusyUI();
+    if (s5PendingFocus) {
+      const targetId = s5PendingFocus;
+      s5PendingFocus = null;
+      requestAnimationFrame(() => {
+        const targetEl = id(targetId) || id('inbox-text');
+        if (targetEl) {
+          targetEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          targetEl.focus();
+        }
+      });
+    }
   }
 
-  return { open, pause, reset, translate: render };
+  return {
+    open,
+    pause,
+    reset,
+    translate: render,
+    prefillContext,
+    focusAssistant,
+    openTab,
+    refreshIfActive,
+  };
 }
