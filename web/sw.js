@@ -2,7 +2,7 @@
 // Workdeck 1.0.0 PWA Service Worker — caches ONLY static app shell assets.
 // Never caches /api/*, /ws/*, or non-GET requests.
 
-const CACHE_NAME = 'workdeck-shell-v1.0.2';
+const CACHE_NAME = 'workdeck-shell-v1.0.3';
 
 const SHELL_ASSETS = [
   '/',
@@ -10,6 +10,7 @@ const SHELL_ASSETS = [
   '/personal.css',
   '/app.js',
   '/personal.js',
+  '/agent_thread.js',
   '/settings.js',
   '/manifest.webmanifest',
   '/icon.svg',

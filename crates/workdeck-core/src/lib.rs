@@ -136,15 +136,19 @@ pub use panel::{
     SimulatedAndroidPanel, SimulatedScreenSnapshot, SimulatedTouchPoint, MINIMAL_VALID_JPEG,
 };
 pub use personal::{
-    validate_currency_code, validate_openai_compatible_url, verify_cashflow_chain,
-    AssistantContextRefs, AssistantRun, AssistantTaskKind, CashflowCategory, CashflowKind,
-    CreateOpcDealInput, CreateReminderInput, CurrencyFinancialTotals, DailyBriefingRecord,
-    DailyBriefingStats, DealStage, ModelProviderMode, OmlxConfig, OmlxConfigUpdate,
-    OmlxConfigUpdateInput, OpcCashflowEntry, OpcDeal, OpcFinancialSummary, PersonalPreferences,
-    ProposedActionKind, ProposedActionStatus, ProposedAssistantAction, PublicOmlxConfigView,
-    RecordOpcCashflowInput, Reminder, ReminderRecurrence, ReminderStatus, UpdateOpcDealInput,
-    UpdateReminderInput, MAX_ASSISTANT_RUNS, MAX_BRIEFINGS, MAX_OPC_CASHFLOW, MAX_OPC_DEALS,
-    MAX_REMINDERS, OPC_CASHFLOW_GENESIS_HASH,
+    compute_agent_event_hash, provider_origin_key, same_provider_origin, validate_currency_code,
+    validate_openai_compatible_url, verify_cashflow_chain, AgentEventKind, AgentThread,
+    AgentThreadEvent, AgentThreadStatus, AgentThreadSummary, AgentTurnBudget, AssistantContextRefs,
+    AssistantRun, AssistantTaskKind, CashflowCategory, CashflowKind, CreateOpcDealInput,
+    CreateReminderInput, CurrencyFinancialTotals, DailyBriefingRecord, DailyBriefingStats,
+    DealStage, L0AgentToolKind, L0ToolExecutionResult, ModelProviderMode, OmlxConfig,
+    OmlxConfigUpdate, OmlxConfigUpdateInput, OpcCashflowEntry, OpcDeal, OpcFinancialSummary,
+    PersonalPreferences, ProposedActionKind, ProposedActionStatus, ProposedAssistantAction,
+    PublicOmlxConfigView, RecordOpcCashflowInput, Reminder, ReminderRecurrence, ReminderStatus,
+    ThreadReceiptBundle, ThreadReplayReport, ThreadToolIoRecord, UpdateOpcDealInput,
+    UpdateReminderInput, AGENT_THREAD_GENESIS_HASH, MAX_AGENT_THREADS, MAX_AGENT_THREAD_EVENTS,
+    MAX_ASSISTANT_RUNS, MAX_BRIEFINGS, MAX_OPC_CASHFLOW, MAX_OPC_DEALS, MAX_REMINDERS,
+    OPC_CASHFLOW_GENESIS_HASH, THREAD_RECEIPT_SCHEMA_VERSION,
 };
 pub use snapshot::{PersistedWorkspaceSnapshot, SNAPSHOT_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION};
 pub use sops::{
@@ -5279,22 +5283,22 @@ mod tests {
 
         // Non-admin Member (`user-bob`) MUST be forbidden from updating org defaults.
         let update = OrgDefaultsUpdate {
-            default_language: "en".into(),
-            default_currency: "USD".into(),
-            default_landing_view: "messenger".into(),
-            allow_personal_model_override: false,
-            default_model: OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::OpenAiCompatible,
-                enabled: true,
-                provider_name: "Example Cloud".into(),
-                base_url: "https://api.example.com/v1".into(),
-                model: "qwen3-max".into(),
+            default_language: Some("en".into()),
+            default_currency: Some("USD".into()),
+            default_landing_view: Some("messenger".into()),
+            allow_personal_model_override: Some(false),
+            default_model: Some(OmlxConfigUpdate {
+                provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+                enabled: Some(true),
+                provider_name: Some("Example Cloud".into()),
+                base_url: Some("https://api.example.com/v1".into()),
+                model: Some("qwen3-max".into()),
                 max_tokens: None,
                 temperature_pct: None,
                 settings_path: None,
                 api_key: Some("sk-test-company-secret-4242".into()),
                 clear_api_key: false,
-            },
+            }),
         };
         assert!(matches!(
             state.update_org_defaults("user-bob", update.clone()),
@@ -5325,29 +5329,32 @@ mod tests {
         assert_eq!(last_entry.principal_id, "alice@example.com");
         assert!(state.audit_log().verify_chain()?);
 
-        // Preserving api_key when updating without passing a new key.
+        // Preserving api_key when updating without passing a new key on the SAME origin.
         let preserve = OrgDefaultsUpdate {
-            default_language: "zh".into(),
-            default_currency: "CNY".into(),
-            default_landing_view: "today".into(),
-            allow_personal_model_override: false,
-            default_model: OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::OpenAiCompatible,
-                enabled: true,
-                provider_name: "Example Cloud".into(),
-                base_url: "https://api.example.com/v1".into(),
-                model: "qwen3-plus".into(),
+            default_language: Some("zh".into()),
+            default_currency: Some("CNY".into()),
+            default_landing_view: Some("today".into()),
+            allow_personal_model_override: Some(false),
+            default_model: Some(OmlxConfigUpdate {
+                provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+                enabled: Some(true),
+                provider_name: Some("Example Cloud".into()),
+                base_url: Some("https://api.example.com/v1".into()),
+                model: Some("qwen3-plus".into()),
                 api_key: None,
                 clear_api_key: false,
                 ..OmlxConfigUpdate::default()
-            },
+            }),
         };
         let preserved = state.update_org_defaults("user-alice", preserve)?;
         assert!(preserved.default_model.api_key_configured);
         assert_eq!(preserved.default_model.model, "qwen3-plus");
 
-        // Snapshot roundtrip preserves org_defaults including internal api_key.
+        // Snapshot roundtrip preserves org_defaults including internal api_key,
+        // while `redacted_for_backup()` strips all plaintext secrets!
         let snap = state.export_snapshot()?;
+        let redacted_backup_json = serde_json::to_string(&snap.redacted_for_backup())?;
+        assert!(!redacted_backup_json.contains("sk-test-company-secret-4242"));
         let snap_json = serde_json::to_string(&snap)?;
         let decoded: PersistedWorkspaceSnapshot = serde_json::from_str(&snap_json)?;
         let restored = WorkdeckState::new(WorkdeckConfig::default())?;
@@ -5384,13 +5391,13 @@ mod tests {
             "user-bob",
             false,
             OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::OpenAiCompatible,
-                enabled: true,
-                provider_name: "DeepSeek".into(),
-                base_url: "https://api.example.com/v1".into(),
-                model: "deepseek-chat".into(),
-                max_tokens: Some(4096),
-                temperature_pct: Some(70),
+                provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+                enabled: Some(true),
+                provider_name: Some("DeepSeek".into()),
+                base_url: Some("https://api.example.com/v1".into()),
+                model: Some("deepseek-chat".into()),
+                max_tokens: Some(Some(4096)),
+                temperature_pct: Some(Some(70)),
                 api_key: Some("sk-test-bob-personal-key-0001".into()),
                 ..OmlxConfigUpdate::default()
             },
@@ -5399,12 +5406,14 @@ mod tests {
         assert!(bob_public.api_key_configured);
         assert!(!bob_public.follow_provider_defaults);
 
-        // Defense-in-depth: `personal_desk` MUST NOT leak Bob's api_key,
+        // Defense-in-depth: `personal_desk` and `redacted_for_backup` MUST NOT leak Bob's api_key,
         // while `personal_omlx_config_secret` and `personal_omlx_config_public` work accurately!
         let bob_desk = state.personal_desk("user-bob")?;
         assert!(bob_desk.omlx.api_key.is_none());
         let desk_json = serde_json::to_string(&bob_desk)?;
         assert!(!desk_json.contains("sk-test-bob-personal-key-0001"));
+        let backup_json = serde_json::to_string(&state.export_snapshot()?.redacted_for_backup())?;
+        assert!(!backup_json.contains("sk-test-bob-personal-key-0001"));
         assert!(
             state
                 .personal_omlx_config_public("user-bob")?
@@ -5438,16 +5447,16 @@ mod tests {
         let _ = state.update_org_defaults(
             "user-alice",
             OrgDefaultsUpdate {
-                allow_personal_model_override: true,
-                default_model: OmlxConfigUpdate {
-                    provider_mode: ModelProviderMode::OpenAiCompatible,
-                    enabled: true,
-                    provider_name: "Corp Gateway".into(),
-                    base_url: "https://corp-ai.example.org/v1".into(),
-                    model: "corp-qwen3".into(),
+                allow_personal_model_override: Some(true),
+                default_model: Some(OmlxConfigUpdate {
+                    provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+                    enabled: Some(true),
+                    provider_name: Some("Corp Gateway".into()),
+                    base_url: Some("https://corp-ai.example.org/v1".into()),
+                    model: Some("corp-qwen3".into()),
                     api_key: Some("sk-test-corp-secret-7777".into()),
                     ..OmlxConfigUpdate::default()
-                },
+                }),
                 ..OrgDefaultsUpdate::default()
             },
         )?;
@@ -5465,9 +5474,9 @@ mod tests {
             "user-bob",
             false,
             OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::CompanyDefault,
-                enabled: true,
-                base_url: String::new(),
+                provider_mode: Some(ModelProviderMode::CompanyDefault),
+                enabled: Some(true),
+                base_url: Some(String::new()),
                 ..OmlxConfigUpdate::default()
             },
             noop_save,
@@ -5487,9 +5496,9 @@ mod tests {
             "user-bob",
             false,
             OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::LocalOmlx,
-                enabled: false,
-                base_url: "http://127.0.0.1:8000".into(),
+                provider_mode: Some(ModelProviderMode::LocalOmlx),
+                enabled: Some(false),
+                base_url: Some("http://127.0.0.1:8000".into()),
                 ..OmlxConfigUpdate::default()
             },
             noop_save,
@@ -5505,62 +5514,81 @@ mod tests {
         let _ = state.update_org_defaults(
             "user-alice",
             OrgDefaultsUpdate {
-                allow_personal_model_override: false,
-                default_model: OmlxConfigUpdate {
-                    provider_mode: ModelProviderMode::OpenAiCompatible,
-                    enabled: true,
-                    provider_name: "Corp Gateway".into(),
-                    base_url: "https://corp-ai.example.org/v1".into(),
-                    model: "corp-qwen3".into(),
+                allow_personal_model_override: Some(false),
+                default_model: Some(OmlxConfigUpdate {
+                    provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+                    enabled: Some(true),
+                    provider_name: Some("Corp Gateway".into()),
+                    base_url: Some("https://corp-ai.example.org/v1".into()),
+                    model: Some("corp-qwen3".into()),
                     api_key: None,
                     clear_api_key: false,
                     ..OmlxConfigUpdate::default()
-                },
+                }),
                 ..OrgDefaultsUpdate::default()
             },
         )?;
 
-        // Non-admin Bob is forbidden from saving LocalOmlx or OpenAiCompatible overrides!
+        // Non-admin Bob is forbidden from saving LocalOmlx or OpenAiCompatible overrides
+        // via BOTH v2 AND legacy `update_personal_omlx_config`!
         assert!(matches!(
             state.update_personal_omlx_config_v2(
                 "user-bob",
                 false,
                 OmlxConfigUpdate {
-                    provider_mode: ModelProviderMode::LocalOmlx,
-                    enabled: true,
-                    base_url: "http://127.0.0.1:8000".into(),
+                    provider_mode: Some(ModelProviderMode::LocalOmlx),
+                    enabled: Some(true),
+                    base_url: Some("http://127.0.0.1:8000".into()),
                     ..OmlxConfigUpdate::default()
                 },
                 noop_save,
             ),
             Err(WorkdeckError::Forbidden(_))
         ));
-
-        // Non-admin Bob CAN still save CompanyDefault mode.
-        assert!(state
-            .update_personal_omlx_config_v2(
+        assert!(matches!(
+            state.update_personal_omlx_config(
                 "user-bob",
-                false,
-                OmlxConfigUpdate {
-                    provider_mode: ModelProviderMode::CompanyDefault,
-                    enabled: true,
-                    base_url: String::new(),
-                    ..OmlxConfigUpdate::default()
+                OmlxConfig {
+                    provider_mode: ModelProviderMode::LocalOmlx,
+                    ..OmlxConfig::default()
                 },
                 noop_save,
-            )
-            .is_ok());
+            ),
+            Err(WorkdeckError::Forbidden(_))
+        ));
+
+        // Non-admin Bob CAN still save CompanyDefault mode & preferences atomically.
+        let (atomic_prefs, atomic_model) = state.update_personal_settings_atomic(
+            "user-bob",
+            false,
+            Some(PersonalPreferences {
+                onboarding_completed: true,
+                ..PersonalPreferences::default()
+            }),
+            Some(OmlxConfigUpdate {
+                provider_mode: Some(ModelProviderMode::CompanyDefault),
+                enabled: Some(true),
+                base_url: Some(String::new()),
+                ..OmlxConfigUpdate::default()
+            }),
+            noop_save,
+        )?;
+        assert!(atomic_prefs.onboarding_completed);
+        assert_eq!(
+            atomic_model.provider_mode,
+            ModelProviderMode::CompanyDefault
+        );
 
         // Admin Alice CAN still save her own personal override even when policy is locked!
         let alice_view = state.update_personal_omlx_config_v2(
             "user-alice",
             true,
             OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::LocalOmlx,
-                enabled: true,
-                provider_name: "oMLX".into(),
-                base_url: "http://127.0.0.1:8000".into(),
-                model: "qwen3-8b".into(),
+                provider_mode: Some(ModelProviderMode::LocalOmlx),
+                enabled: Some(true),
+                provider_name: Some("oMLX".into()),
+                base_url: Some("http://127.0.0.1:8000".into()),
+                model: Some("qwen3-8b".into()),
                 ..OmlxConfigUpdate::default()
             },
             noop_save,
@@ -5582,17 +5610,17 @@ mod tests {
         let _ = state.update_org_defaults(
             "user-alice",
             OrgDefaultsUpdate {
-                allow_personal_model_override: false,
-                default_model: OmlxConfigUpdate {
-                    provider_mode: ModelProviderMode::OpenAiCompatible,
-                    enabled: false,
-                    provider_name: "Corp Gateway".into(),
-                    base_url: "https://corp-ai.example.org/v1".into(),
-                    model: "corp-qwen3".into(),
+                allow_personal_model_override: Some(false),
+                default_model: Some(OmlxConfigUpdate {
+                    provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+                    enabled: Some(false),
+                    provider_name: Some("Corp Gateway".into()),
+                    base_url: Some("https://corp-ai.example.org/v1".into()),
+                    model: Some("corp-qwen3".into()),
                     api_key: None,
                     clear_api_key: false,
                     ..OmlxConfigUpdate::default()
-                },
+                }),
                 ..OrgDefaultsUpdate::default()
             },
         )?;

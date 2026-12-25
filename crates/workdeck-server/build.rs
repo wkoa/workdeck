@@ -17,6 +17,10 @@ const WEB_FILES: &[(&str, &str)] = &[
         "settings.js",
         "export function createSettingsCenter() { return { open() {}, reset() {}, translate() {}, checkFirstRun() {}, refresh() {} }; }\n",
     ),
+    (
+        "agent_thread.js",
+        "export function createAgentThreadWorkbench() { return { render() {}, syncSettings() {}, translate() {} }; }\n",
+    ),
     ("styles.css", "body{font-family:system-ui,sans-serif;margin:2rem}\n"),
     ("app.js", "// Workdeck minimal fallback console.\n"),
     ("sw.js", "// Workdeck minimal service worker fallback.\n"),

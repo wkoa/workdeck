@@ -18,6 +18,11 @@ This document provides a concise, operator- and integrator-oriented reference fo
   - HTML responses include per-request 128-bit CSP nonces; responses set `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`.
   - WebSocket endpoints enforce CSWSH `Origin` allowlisting (`--allowed-origin`).
   - Personal & OPC V4 endpoints always return `Cache-Control: private, no-store` and never project into MCP or organization-wide channels.
+- **Outbound SSRF & Secret Hygiene Hardening**:
+  - Remote model discovery and outbound provider requests validate resolved IPs against loopback/private/link-local/unspecified blocks and **pin the verified IP at connect time** to neutralize DNS rebinding attacks.
+  - Stored provider API keys are **origin-bound** to `(provider_mode, scheme, host, port)` and are automatically cleared whenever the provider mode or endpoint origin changes without supplying a replacement key.
+  - Settings patch endpoints apply **non-destructive partial updates** so omitted fields and same-origin stored secrets remain intact.
+  - Portable workspace backup exports (`GET /api/admin/backup`) automatically strip plaintext integration and provider secrets via `redacted_for_backup()`.
 
 ---
 
@@ -207,10 +212,37 @@ All `/api/personal*` and `/api/settings*` endpoints are **principal-local** (nev
 | Method & Path | Auth / Risk | Purpose |
 | --- | --- | --- |
 | `GET /api/settings` | Session (`L0`) | Fetches unified personal UI preferences (`onboarding_completed`, `default_currency`, `default_language`, `landing_view`, `desktop_notifications`, `briefing_hour_local`), secret-redacted personal model config (`PublicOmlxConfigView`), resolved `effective_model`, `org_defaults`, `is_admin`, `can_override_model`, `demo`, and `authority_anchor` status (including `path` for Admin/Owner). |
-| `POST /api/settings/personal` | Session `office:write` (`L1`) | Atomically pre-validates and updates personal `preferences` and/or personal assistant `model` (`OmlxConfigUpdate`: local loopback `oMLX`, OpenAI-compatible multi-provider endpoint + API key, or `company_default` inheritance; `temperature`/`max_tokens` default to following `oMLX` server defaults unless explicitly overridden). Returns `403 Forbidden` if non-admin personal model override is disabled by org policy; responses never echo raw API keys. |
-| `POST /api/settings/org-defaults` | Admin / Owner (`L1`) | Updates organization-wide UI defaults, `allow_personal_model_override` policy, and shared company default AI model (`default_model`; rejects recursive `provider_mode: "company_default"`). Returns redacted `org_defaults` (`PublicOrgDefaultsView`) and resolved `effective_model`. |
-| `POST /api/personal/omlx/discover` | Session `office:read` (`L0`) | Probes `/models` or `/v1/models` for `scope: "personal" | "company_default" | "org_defaults"` (Admin/Owner required for `org_defaults`) across local loopback `oMLX`, OpenAI-compatible providers (with optional inline or same-origin stored API key), or saved company defaults, enforcing strict loopback/SSRF validation. Returns `OmlxDiscoveryResult`. |
-| `POST /api/personal/omlx/config` | Session `office:write` (`L1`) | Validates and persists owner-local assistant model configuration (`OmlxConfigUpdate`: `provider_mode`, `base_url`, `model`, `settings_path`, API key update/clear, and optional inference parameter overrides that otherwise follow `oMLX` defaults). Enforces org override policy (`403`) and returns secret-free `PublicOmlxConfigView`. |
+| `POST /api/settings/personal` | Session `office:write` (`L1`) | Atomically pre-validates and applies **non-destructive partial updates** to personal `preferences` and/or personal assistant `model` (`OmlxConfigUpdate`: local loopback `oMLX`, OpenAI-compatible multi-provider endpoint + API key, or `company_default` inheritance; `temperature`/`max_tokens` default to following `oMLX` server defaults unless explicitly overridden). Stored `api_key` values are **origin-bound** to `(provider_mode, scheme, host, port)` and cleared automatically if provider mode or origin changes without an explicit new key. Returns `403 Forbidden` if non-admin personal model override is disabled by org policy; responses never echo raw API keys. |
+| `POST /api/settings/org-defaults` | Admin / Owner (`L1`) | Applies **non-destructive partial updates** to organization-wide UI defaults, `allow_personal_model_override` policy, and shared company default AI model (`default_model`; rejects recursive `provider_mode: "company_default"` and clears stored company `api_key` automatically on provider/origin change). Returns redacted `org_defaults` (`PublicOrgDefaultsView`) and resolved `effective_model`. |
+| `POST /api/personal/omlx/discover` | Session `office:read` (`L0`) | Probes `/models` or `/v1/models` for `scope: "personal" | "company_default" | "org_defaults"` (Admin/Owner required for `org_defaults`) across local loopback `oMLX`, OpenAI-compatible providers (with optional inline or same-origin stored API key), or saved company defaults, enforcing strict loopback/SSRF validation with **connect-time DNS IP pinning**. Returns `OmlxDiscoveryResult`. |
+| `POST /api/personal/omlx/config` | Session `office:write` (`L1`) | Validates and applies a **non-destructive partial update** to owner-local assistant model configuration (`OmlxConfigUpdate`: `provider_mode`, `base_url`, `model`, `settings_path`, origin-bound API key preservation/update/clear, and optional inference parameter overrides that otherwise follow `oMLX` defaults). Enforces org override policy (`403`) and returns secret-free `PublicOmlxConfigView`. |
+
+### Multi-Turn Streaming Agent Thread Runtime (SSE, `Cordon L0ReadOnly` Tools & Hash-Chained Receipts)
+
+The owner-local Agent Thread runtime provides stateful multi-turn execution with server-sent streaming (`text/event-stream`), hard turn/tool-call ceilings (`max_turns` in `1..=100`, default `24`; `max_tool_calls` in `1..=120`, default `24`), iterative `Cordon L0ReadOnly` workspace inspection, inline `L1/L2` consent suspension (`awaiting_consent`), optional `G0–G5` goal + `--authority-dir` anti-rollback checks, and tamper-evident SHA-256 hash-chained evidence receipts (`ThreadReceiptBundle`). Unmeasured local power/hardware or unbilled external costs always remain `unknown`, and engineering run receipts never constitute Track B human/commercial sign-off.
+
+| Method & Path | Auth / Risk | Purpose |
+| --- | --- | --- |
+| `GET /api/personal/agent/threads` | Session (`L0`) | Lists the signed-in owner's retained agent threads (up to 60 per owner) as `AgentThreadSummary` items (`id`, `title`, `goal_key`, `status`, `budget`, `event_count`, `event_head`, `chain_valid`, `pending_consent_count`, timestamps). |
+| `POST /api/personal/agent/threads` | Session (`L1`, `201`) | Creates a new owner-local `AgentThread` (`ath-<uuid>`) with a title (`1..=200` printable chars), optional `G0–G5` `goal_key` binding (`LocalGoalKey`), and optional `budget` ceilings (`max_turns`, `max_tool_calls`), initialized at `"genesis"` `event_head`. |
+| `GET /api/personal/agent/threads/{id}` | Session (`L0`) | Loads the full owner-local `AgentThread`, including its append-only SHA-256 hash-chained `events` log (up to 400 events), `chain_valid` verification status, budget usage, and pending `L1/L2` consent challenges. |
+| `POST /api/personal/agent/threads/{id}/turns` | Session (`L1` / SSE) | Executes a multi-turn assistant turn and streams **`text/event-stream`** SSE events (`Cache-Control: private, no-store`) with deterministic offline fallback when no inference server is reachable. Verifies any bound `G0–G5` goal against `--authority-dir` (fail-closed on withdrawal or rollback), enforces hard turn/tool budgets, iteratively runs `L0ReadOnly` tools, and suspends into `awaiting_consent` when an `L1/L2` action is proposed. SSE event types: `turn_start`, `goal_check`, `tool_call`, `tool_result`, `delta`, `consent_required`, `turn_end`, `error`. |
+| `POST /api/personal/agent/threads/{id}/actions/{action_id}/decision` | Session (`L1` / `L2`) | Approves or rejects a suspended inline `L1/L2` `ConsentChallenge` bound to `action_id`. Before executing an approved mutation, re-verifies any bound `G0–G5` goal and detached `--authority-dir` anti-rollback anchor (fail-closed if withdrawn or rolled back), records the decision and audited `receipt_ref` in the thread's SHA-256 chain, and resumes thread state. |
+| `GET /api/personal/agent/threads/{id}/receipt` | Session (`L0`) | Exports a self-contained **`ThreadReceiptBundle`** (`schema_version: 1`) containing the full SHA-256 hash-chained `events`, `event_head`, `chain_valid`, paired `tool_io_manifest` (`args_digest` + `result_digest`), detached `--authority-dir` status/head, and V4.0 Charter honesty notices (`cost_honesty_notice`, `ledger_honesty_notice`, `human_signoff_status`). |
+| `POST /api/personal/agent/threads/{id}/replay` | Session (`L0`) | Runs a deterministic, zero-side-effect read-only verification replay (**`ThreadReplayReport`**) recomputing every SHA-256 link from `"genesis"` to `event_head`, validating goal bindings, and summarizing `verified_events`, `first_invalid_seq`, `l0_tool_calls`, `l1_l2_challenges`, `approved_actions`, and `rejected_actions` without invoking any external model or mutating state. |
+
+#### Built-in `Cordon L0ReadOnly` Agent Tools
+
+During `POST /api/personal/agent/threads/{id}/turns`, the runtime exposes only these **6 owner-scoped `Cordon L0ReadOnly` tools** (bounded to max 20 secret-free records per call; canonical dot names and `__` OpenAI-function aliases are both accepted; `L3Forbidden` actions are never exposed and any mutating intent emits a suspended `L1/L2` `consent_required` event):
+
+| Tool Name (`OpenAI Alias`) | Risk Tier | Scope & Purpose |
+| --- | :---: | --- |
+| `personal.search_notes` (`personal__search_notes`) | `L0ReadOnly` | Searches the signed-in owner's private inbox notes and learned categories. |
+| `personal.list_tasks` (`personal__list_tasks`) | `L0ReadOnly` | Inspects the signed-in owner's private personal tasks and active OPC rounds. |
+| `personal.opc_overview` (`personal__opc_overview`) | `L0ReadOnly` | Inspects owner-local OPC CRM deals and self-recorded internal cashflow summary (explicitly marked as internal self-recorded ledger, not authoritative external revenue). |
+| `personal.list_reminders` (`personal__list_reminders`) | `L0ReadOnly` | Inspects pending/due personal reminders and recent daily briefings. |
+| `workspace.search_mail` (`workspace__search_mail`) | `L0ReadOnly` | Searches enterprise mailbox messages belonging to the signed-in owner. |
+| `workspace.search_docs` (`workspace__search_docs`) | `L0ReadOnly` | Searches collaborative workspace wiki documents visible to the signed-in user. |
 
 ### Stage 5 Personal Assistant, Proactive Reminders, Briefings & OPC CRM / Self-Recorded Ledger
 
@@ -251,7 +283,7 @@ All `/api/personal*` and `/api/settings*` endpoints are **principal-local** (nev
 
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
-| `GET /api/admin/backup` *(alias: `GET /api/admin/export`)* | Admin / Owner | Exports a SHA-256 verified portable workspace backup JSON (excludes `model-bindings/`, raw file blobs, and `--authority-dir`). |
+| `GET /api/admin/backup` *(alias: `GET /api/admin/export`)* | Admin / Owner | Exports a SHA-256 verified portable workspace backup JSON with automatic **secret redaction** via `redacted_for_backup()` (stripping `omlx.api_key`, `org_defaults.default_model.api_key`, `llm_config.api_key`, `llm_binding`, `oidc_config.client_secret`, incoming/outgoing webhook signing secrets, and infrastructure tokens/passwords) while excluding `model-bindings/`, raw file blobs, and `--authority-dir`. |
 | `POST /api/admin/restore` | Admin / Owner | Restores a verified workspace backup JSON via atomic hot-swap. *(Never overwrite `--authority-dir` when restoring an older `--data-dir` backup.)* |
 | `POST /api/admin/compact` | Admin / Owner | Compacts the crash-safe WAL journal into a fresh atomic snapshot. |
 | `GET /api/admin/storage` | Admin / Owner | Returns embedded storage, WAL, and blob store diagnostics (`StorageStats`). |

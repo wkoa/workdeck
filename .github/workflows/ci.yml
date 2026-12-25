@@ -39,6 +39,7 @@ jobs:
           node --check web/app.js
           node --check web/personal.js
           node --check web/settings.js
+          node --check web/agent_thread.js
           node --check desktop-tauri/launcher/app.js
           [ ! -f web/sw.js ] || node --check web/sw.js
 

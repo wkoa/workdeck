@@ -18,7 +18,7 @@ flowchart LR
         S2["S2 个人台与受控RSI (100% · 工程已交付)"]
         S3["S3 随手记与OPC回合 (100% · 工程已交付)"]
         S4["S4 治理与防回滚锚点 (100% · 工程已交付)"]
-        S5["S5 个人助理与设置台 (100% · 工程就绪)"]
+        S5["S5 流式Agent与设置台 (100% · 工程就绪)"]
         S1 --> S2 --> S3 --> S4 --> S5
     end
     subgraph TrackB["Track B · V4.0 217 节点真实签收账本 (0 / 217)"]
@@ -48,7 +48,7 @@ flowchart LR
 | **S2 · 个人台与受控RSI** | 工程已交付 | `100%` | • 私有「今天」与「我的看板」（与团队搜索/MCP 严格隔离，Cache-Control: private, no-store）<br>• 独立留样对照回放、退回修改、L2 确认启用与历史版本回滚<br>• Tallier 硬件 BOM / 备料与成本试算 | —（工程阶段已交付） |
 | **S3 · 随手记与OPC回合** | 工程已交付 | `100%` | • 私有随手记、分类复盘学习与 L2 Forget 遗忘清除<br>• 本机 oMLX 动态 /v1/models 探测、多模型切换与 settings.json 内存擦除读取<br>• OPC 经营回合规划、结转、复盘与 Cmd/Ctrl+Shift+N 全局快捷直达 | —（工程阶段已交付） |
 | **S4 · 治理与防回滚锚点** | 工程已交付 | `100%` | • 物理隔离 --authority-dir（Ed25519 签名头 + SHA-256 哈希链），实测拦截快照回滚<br>• G0 价值 → G5 行动 6 级目标链声明、单调收敛校验与撤回级联阻断（不自动签发执行权）<br>• 独立期望清单冻结、显式 RFC 3339 时间观察、可比回合与来源撤回影响预览 | —（工程阶段已交付） |
-| **S5 · 个人助理与设置台** | 工程就绪 | `100%` | • 独立 #settings 前端设置中心（web/settings.js）与首次启动引导向导（First-Launch Onboarding Wizard）<br>• 本地 oMLX 默认跟随服务推理参数（支持按需覆写）+ 多厂商 OpenAI 兼容 API Key 与公司默认配置（Company Defaults）<br>• 精简 #today 顶栏与桌面启动器 ⚙ 设置入口，自动挂载物理隔离 authority-anchor<br>• 通用本地 oMLX 助理执行台（7 类任务 + 5 类 L1/L2 审批动作 + 离线回退）、30s 主动提醒/晨晚报与 OPC CRM<br>• 全面对齐 V4.0 宪章诚实口径：本地免费推理 ≠ 零总成本（未计量项为 unknown）；内部 SHA-256 自记账本 ≠ 外部实收（C04/C12） | • 工程能力已齐备；所有真实人工与商业签收严格转入 Track B 217 节点账本独立核算（当前 0 / 217，阻塞于 G40-H1 / G40-H2） |
+| **S5 · 流式Agent与设置台** | 工程就绪 | `100%` | • 多轮流式 Agent 线程运行时（SSE 实时流式输出 turn_start..turn_end、6 个 owner 级 Cordon L0ReadOnly 工具、内联 L1/L2 审批挂起与 --authority-dir 防回滚重验、SHA-256 哈希链 ThreadReceiptBundle 回执包及零副作用确定性只读回放）<br>• 独立 #settings 前端设置中心（web/settings.js）、流式线程界面（web/agent_thread.js）与首次启动引导向导（First-Launch Onboarding Wizard）<br>• 本地 oMLX 默认跟随服务推理参数（按需覆写）+ 多厂商 OpenAI 兼容 API Key 与公司默认配置（Company Defaults），精简 #today 顶栏并自动挂载物理隔离 authority-anchor<br>• 跨模型审计驱动的 P1 安全加固：连接时 DNS IP 钉扎（防 DNS 重绑定 SSRF）、同源绑定 API Key 自动清除、非破坏性局部设置补丁更新、以及便携备份导出密钥脱敏（redacted_for_backup）<br>• 全面对齐 V4.0 宪章诚实口径：本地/未计费推理 ≠ 零总成本（未计量项为 unknown）；内部 SHA-256 自记账本 ≠ 外部实收（C04/C12）；线程运行回执 ≠ Track B 人工签收 | • 工程能力已齐备；所有真实人工与商业签收严格转入 Track B 217 节点账本独立核算（当前 0 / 217，阻塞于 G40-H1 / G40-H2） |
 
 ---
 
@@ -70,8 +70,8 @@ flowchart LR
 
 - [x] **`G40-01..G40-07` · V4.0 三问治理与口径对齐** — G0–G5 目标链、冻结期望与未知成本诚实口径
 - [x] **`--authority-dir` · 独立防回滚权威锚点** — Ed25519 + SHA-256 物理隔离日志与快照拦截
-- [x] **`#settings` · 独立设置与多厂商配置** — 首次启动引导 / 多厂商 API Key / 公司默认配置
-- [x] **`oMLX Runtime` · 本地助理运行时就绪** — 默认跟随 oMLX 参数 / 精简 #today / 7 任务 5 动作
+- [x] **`Agent Thread` · 多轮流式 Agent 与回执** — SSE + 6 L0 工具 / L1-L2 挂起 / SHA-256 回执回放
+- [x] **`#settings & P1` · 设置中心与 P1 安全加固** — DNS 钉扎 / 同源清密钥 / 局部补丁 / 备份脱敏
 
 ### 3. 当前阻塞真实门控（Current Blocking Real-World Gates · Pending Owner Sign-Off）
 

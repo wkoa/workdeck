@@ -86,19 +86,19 @@
       {
         "id": "s5",
         "code": "S5",
-        "short": "个人助理与设置台",
-        "short_en": "Assistant & Settings",
-        "highlight": "#settings · 多厂商 · oMLX 运行时",
-        "title": "Stage 5 · 本地 oMLX 个人助理、独立设置中心与宪章口径对齐",
+        "short": "流式Agent与设置台",
+        "short_en": "Agent & Settings",
+        "highlight": "SSE 线程 · 6 L0 工具 · P1 加固",
+        "title": "Stage 5 · 多轮流式 Agent 线程运行时、独立设置中心与 P1 安全加固",
         "pct": 100,
         "status": "current",
         "badge": "工程就绪",
         "done": [
-          "独立 #settings 前端设置中心（web/settings.js）与首次启动引导向导（First-Launch Onboarding Wizard）",
-          "本地 oMLX 默认跟随服务推理参数（支持按需覆写）+ 多厂商 OpenAI 兼容 API Key 与公司默认配置（Company Defaults）",
-          "精简 #today 顶栏与桌面启动器 ⚙ 设置入口，自动挂载物理隔离 authority-anchor",
-          "通用本地 oMLX 助理执行台（7 类任务 + 5 类 L1/L2 审批动作 + 离线回退）、30s 主动提醒/晨晚报与 OPC CRM",
-          "全面对齐 V4.0 宪章诚实口径：本地免费推理 ≠ 零总成本（未计量项为 unknown）；内部 SHA-256 自记账本 ≠ 外部实收（C04/C12）"
+          "多轮流式 Agent 线程运行时（SSE 实时流式输出 turn_start..turn_end、6 个 owner 级 Cordon L0ReadOnly 工具、内联 L1/L2 审批挂起与 --authority-dir 防回滚重验、SHA-256 哈希链 ThreadReceiptBundle 回执包及零副作用确定性只读回放）",
+          "独立 #settings 前端设置中心（web/settings.js）、流式线程界面（web/agent_thread.js）与首次启动引导向导（First-Launch Onboarding Wizard）",
+          "本地 oMLX 默认跟随服务推理参数（按需覆写）+ 多厂商 OpenAI 兼容 API Key 与公司默认配置（Company Defaults），精简 #today 顶栏并自动挂载物理隔离 authority-anchor",
+          "跨模型审计驱动的 P1 安全加固：连接时 DNS IP 钉扎（防 DNS 重绑定 SSRF）、同源绑定 API Key 自动清除、非破坏性局部设置补丁更新、以及便携备份导出密钥脱敏（redacted_for_backup）",
+          "全面对齐 V4.0 宪章诚实口径：本地/未计费推理 ≠ 零总成本（未计量项为 unknown）；内部 SHA-256 自记账本 ≠ 外部实收（C04/C12）；线程运行回执 ≠ Track B 人工签收"
         ],
         "remaining": [
           "工程能力已齐备；所有真实人工与商业签收严格转入 Track B 217 节点账本独立核算（当前 0 / 217，阻塞于 G40-H1 / G40-H2）"
@@ -161,14 +161,14 @@
         "summary": "Ed25519 + SHA-256 物理隔离日志与快照拦截"
       },
       {
-        "code": "#settings",
-        "title": "独立设置与多厂商配置",
-        "summary": "首次启动引导 / 多厂商 API Key / 公司默认配置"
+        "code": "Agent Thread",
+        "title": "多轮流式 Agent 与回执",
+        "summary": "SSE + 6 L0 工具 / L1-L2 挂起 / SHA-256 回执回放"
       },
       {
-        "code": "oMLX Runtime",
-        "title": "本地助理运行时就绪",
-        "summary": "默认跟随 oMLX 参数 / 精简 #today / 7 任务 5 动作"
+        "code": "#settings & P1",
+        "title": "设置中心与 P1 安全加固",
+        "summary": "DNS 钉扎 / 同源清密钥 / 局部补丁 / 备份脱敏"
       }
     ],
     "blocking_real_gates": [

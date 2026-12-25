@@ -215,6 +215,31 @@ fn openapi_components() -> Value {
                     "action_id": { "type": "string", "format": "uuid" },
                     "approve": { "type": "boolean" }
                 }
+            },
+            "CreateAgentThreadRequest": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": ["string", "null"] },
+                    "goal_key": { "$ref": "#/components/schemas/GoalReviewSelection" },
+                    "max_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
+                    "max_tool_calls": { "type": ["integer", "null"], "minimum": 1, "maximum": 120 }
+                }
+            },
+            "AgentThreadTurnRequest": {
+                "type": "object",
+                "required": ["message"],
+                "properties": {
+                    "message": { "type": "string" },
+                    "max_tool_steps": { "type": ["integer", "null"], "minimum": 0, "maximum": 6 }
+                }
+            },
+            "ThreadActionDecisionRequest": {
+                "type": "object",
+                "required": ["decision"],
+                "properties": {
+                    "decision": { "type": "string", "enum": ["approve", "reject"] },
+                    "note": { "type": ["string", "null"] }
+                }
             }
         }
     })
@@ -1066,6 +1091,101 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
         paths,
         "/api/personal/opc/summary",
         json!({ "get": op(tag, "Compute multi-currency OPC financial totals, receivables, hash-chain verification, and oMLX token totals", true, "200", "OpcFinancialSummary") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/agent/threads",
+        json!({
+            "get": op(tag, "List owner-local Agent Threads and the six Cordon L0ReadOnly workspace tools", true, "200", "Agent thread summaries and L0 tool catalog"),
+            "post": {
+                "tags": [tag],
+                "summary": "Create a multi-turn SHA-256 hash-chained Agent Thread with optional detached-authority G0-G5 goal binding",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/CreateAgentThreadRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": { "description": "Created AgentThread" },
+                    "400": { "description": "Invalid title or turn/tool budget" },
+                    "409": { "description": "Bound goal unconfirmed, withdrawn, stale, or detached authority rollback detected" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/agent/threads/{id}",
+        json!({ "get": op(tag, "Inspect an owner-local Agent Thread, its SHA-256 chain validity, and pending L1/L2 consent actions", true, "200", "AgentThread detail") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/agent/threads/{id}/turns",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Execute one multi-turn streaming Agent Thread turn with live SSE token deltas, iterative L0ReadOnly tools, and inline L1/L2 consent challenges",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/AgentThreadTurnRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Server-Sent Events stream (turn_start, goal_check, tool_call, tool_result, delta, consent_required, turn_end)",
+                        "content": {
+                            "text/event-stream": {
+                                "schema": { "type": "string" }
+                            }
+                        }
+                    },
+                    "404": { "description": "Agent thread not found" },
+                    "409": { "description": "Thread halted/completed or turn budget exceeded" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/agent/threads/{id}/actions/{action_id}/decision",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Approve (after fail-closed detached authority re-verification) or reject a pending thread L1/L2 proposed action",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/ThreadActionDecisionRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Decided ProposedAssistantAction and updated AgentThread" },
+                    "404": { "description": "Thread or proposed action not found" },
+                    "409": { "description": "Already decided or blocked fail-closed by detached authority / goal verification" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/agent/threads/{id}/receipt",
+        json!({ "get": op(tag, "Export tamper-evident SHA-256 ThreadReceiptBundle including live detached authority anchor status", true, "200", "ThreadReceiptBundle") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/agent/threads/{id}/replay",
+        json!({ "post": op(tag, "Run read-only deterministic SHA-256 chain and invariant verification on an Agent Thread", true, "200", "ThreadReplayReport") }),
     );
 }
 

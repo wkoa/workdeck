@@ -1322,6 +1322,18 @@ impl InfraManager {
         Self::default()
     }
 
+    /// Strips server-side credentials (`agent_hook_secret`, DNS `api_token`, `smtp_password`)
+    /// so exported workspace backup bundles never contain plaintext infrastructure secrets.
+    pub fn redact_secrets(&mut self) {
+        for srv in &mut self.servers {
+            srv.agent_hook_secret = None;
+        }
+        for dom in &mut self.domains {
+            dom.api_token = None;
+        }
+        self.mail_config.smtp_password = None;
+    }
+
     /// Seeds clean RFC 5737 / RFC 2606 demo infrastructure:
     /// - `Primary Workdeck + Caddy Node` at `198.51.100.10:443`
     /// - `Mox Enterprise Mail Server` at `mail.example.com:587`

@@ -289,7 +289,7 @@ export function createSettingsCenter({
     if (mode === 'company_default') {
       return {
         provider_mode: 'company_default',
-        enabled: true,
+        enabled: Boolean(draft.enabled),
         provider_name: '',
         base_url: '',
         model: '',
@@ -1281,11 +1281,41 @@ export function createSettingsCenter({
 
     let modeBody;
     if (locked || mode === 'company_default') {
-      modeBody = renderCompanyDefaultSummaryCard({
+      const companySummary = renderCompanyDefaultSummaryCard({
         orgModel: settingsData?.org_defaults?.default_model || settingsData?.effective_model || {},
         probeState: companyProbe,
         onRerender: render,
       });
+      if (!locked) {
+        const cdEnabledId = 'settings-pm-company-enabled';
+        modeBody = el(
+          'div',
+          { className: 'stack-md' },
+          el(
+            'div',
+            { className: 'checkbox-field' },
+            el('input', {
+              id: cdEnabledId,
+              name: 'enabled',
+              type: 'checkbox',
+              checked: Boolean(personalModelDraft.enabled),
+              onChange: (e) => {
+                personalModelDraft.enabled = e.target.checked;
+              },
+            }),
+            el('label', {
+              htmlFor: cdEnabledId,
+              text: tr(
+                '启用公司默认 AI 模型推理（取消勾选则仅使用本机离线确定性回退）',
+                'Enable company default AI inference (uncheck to use offline deterministic fallback only)',
+              ),
+            }),
+          ),
+          companySummary,
+        );
+      } else {
+        modeBody = companySummary;
+      }
     } else if (mode === 'local_omlx') {
       const enabledId = 'settings-pm-enabled';
       const urlId = 'settings-pm-url';
@@ -2539,11 +2569,36 @@ export function createSettingsCenter({
     } else {
       let detailPanel;
       if (mode === 'company_default') {
-        detailPanel = renderCompanyDefaultSummaryCard({
-          orgModel: settingsData?.org_defaults?.default_model || {},
-          probeState: onboardingDraft.companyProbe,
-          onRerender: renderOnboardingDialog,
-        });
+        const obCdEnabledId = 'ob-model-company-enabled';
+        detailPanel = el(
+          'div',
+          { className: 'stack-sm' },
+          el(
+            'div',
+            { className: 'checkbox-field' },
+            el('input', {
+              id: obCdEnabledId,
+              name: 'ob_company_enabled',
+              type: 'checkbox',
+              checked: Boolean(model.enabled),
+              onChange: (e) => {
+                model.enabled = e.target.checked;
+              },
+            }),
+            el('label', {
+              htmlFor: obCdEnabledId,
+              text: tr(
+                '启用公司默认 AI 模型推理（取消勾选则使用离线回退）',
+                'Enable company default AI inference (uncheck for offline fallback)',
+              ),
+            }),
+          ),
+          renderCompanyDefaultSummaryCard({
+            orgModel: settingsData?.org_defaults?.default_model || {},
+            probeState: onboardingDraft.companyProbe,
+            onRerender: renderOnboardingDialog,
+          }),
+        );
       } else if (mode === 'local_omlx') {
         detailPanel = el(
           'div',

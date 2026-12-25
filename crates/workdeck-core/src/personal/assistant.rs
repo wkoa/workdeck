@@ -329,37 +329,108 @@ impl From<OmlxConfig> for PublicOmlxConfigView {
     }
 }
 
-/// Update payload for [`OmlxConfig`] supporting safe server-side `api_key` preservation,
-/// replacement, or explicit removal via `clear_api_key`.
+fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Extracts a normalized `(provider_mode, scheme, host, port)` origin tuple used to bind
+/// preserved server-side credentials strictly to their original provider endpoint.
+pub fn provider_origin_key(
+    mode: ModelProviderMode,
+    raw_url: &str,
+) -> Option<(ModelProviderMode, String, String, u16)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Some((mode, String::new(), String::new(), 0));
+    }
+    let parsed = parse_http_url(trimmed).ok()?;
+    let default_port = if parsed.scheme == "https" { 443 } else { 80 };
+    let port = extract_explicit_port(trimmed).unwrap_or(default_port);
+    Some((mode, parsed.scheme, parsed.host, port))
+}
+
+fn extract_explicit_port(raw_url: &str) -> Option<u16> {
+    let (_, rest) = raw_url.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (_, tail) = after_bracket.split_once(']')?;
+        tail.strip_prefix(':')?.parse::<u16>().ok()
+    } else {
+        let (_, port_str) = authority.split_once(':')?;
+        port_str.parse::<u16>().ok()
+    }
+}
+
+/// Returns `true` iff two provider configurations share the exact same provider mode and
+/// normalized `(scheme, host, port)` origin.
+pub fn same_provider_origin(
+    prev_mode: ModelProviderMode,
+    prev_url: &str,
+    next_mode: ModelProviderMode,
+    next_url: &str,
+) -> bool {
+    match (
+        provider_origin_key(prev_mode, prev_url),
+        provider_origin_key(next_mode, next_url),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Patch update payload for [`OmlxConfig`] supporting non-destructive partial updates,
+/// origin-bound `api_key` preservation (clearing automatically on provider/origin change),
+/// explicit parameter clearing via JSON `null`, and explicit key removal via `clear_api_key`.
 ///
 /// Implements a custom [`fmt::Debug`] that always redacts `api_key`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OmlxConfigUpdate {
-    /// Target model provider mode.
-    #[serde(default)]
-    pub provider_mode: ModelProviderMode,
-    /// Whether assistant model inference is enabled.
-    #[serde(default = "default_omlx_enabled")]
-    pub enabled: bool,
-    /// Optional provider display name (e.g., `"oMLX"`, `"OpenAI"`, `"DeepSeek"`).
-    #[serde(default)]
-    pub provider_name: String,
-    /// Configured API base URL.
-    #[serde(default = "default_omlx_base_url")]
-    pub base_url: String,
-    /// Preferred model identifier.
-    #[serde(default)]
-    pub model: String,
-    /// Optional completion token override (`None` = follow provider defaults).
+    /// Optional target model provider mode (`None` preserves existing mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
-    /// Optional temperature override in integer percent `0..=200` (`None` = follow provider defaults).
+    pub provider_mode: Option<ModelProviderMode>,
+    /// Optional enabled flag (`None` preserves existing enabled state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature_pct: Option<u8>,
-    /// Optional absolute filesystem path to local oMLX `settings.json`.
+    pub enabled: Option<bool>,
+    /// Optional provider display name (`None` preserves existing display name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settings_path: Option<String>,
-    /// Optional new Bearer API key; when `None` (or blank) and `!clear_api_key`, preserves existing key.
+    pub provider_name: Option<String>,
+    /// Optional configured API base URL (`None` preserves existing URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Optional preferred model identifier (`None` preserves existing model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Tri-state completion token override: field absent = preserve existing;
+    /// `null` (`Some(None)`) = follow provider defaults; `Some(Some(n))` = override.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_tokens: Option<Option<u32>>,
+    /// Tri-state temperature percent override: field absent = preserve existing;
+    /// `null` (`Some(None)`) = follow provider defaults; `Some(Some(p))` = override.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub temperature_pct: Option<Option<u8>>,
+    /// Tri-state local oMLX `settings.json` path: absent = preserve; `null` = clear; `Some(p)` = set.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub settings_path: Option<Option<String>>,
+    /// Optional new Bearer API key; when `None` (or blank) and `!clear_api_key`, preserves
+    /// `existing.api_key` ONLY when the provider mode and `(scheme, host, port)` origin remain unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     /// When `true`, explicitly removes any previously stored server-side `api_key`.
@@ -369,24 +440,6 @@ pub struct OmlxConfigUpdate {
 
 /// Type alias for [`OmlxConfigUpdate`] for caller ergonomics.
 pub type OmlxConfigUpdateInput = OmlxConfigUpdate;
-
-impl Default for OmlxConfigUpdate {
-    fn default() -> Self {
-        let base = OmlxConfig::default();
-        Self {
-            provider_mode: base.provider_mode,
-            enabled: base.enabled,
-            provider_name: base.provider_name,
-            base_url: base.base_url,
-            model: base.model,
-            max_tokens: base.max_tokens,
-            temperature_pct: base.temperature_pct,
-            settings_path: base.settings_path,
-            api_key: None,
-            clear_api_key: false,
-        }
-    }
-}
 
 impl fmt::Debug for OmlxConfigUpdate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -406,12 +459,42 @@ impl fmt::Debug for OmlxConfigUpdate {
 }
 
 impl OmlxConfigUpdate {
-    /// Applies this update onto `existing`, preserving `existing.api_key` when
-    /// `self.api_key` is `None` (or blank) and `!self.clear_api_key`, clearing it when
-    /// `self.clear_api_key` is `true`, or replacing it when `self.api_key` is `Some(non_empty)`.
-    ///
-    /// Validates and normalizes the resulting [`OmlxConfig`] before returning it.
+    /// Applies this patch onto `existing`, preserving omitted fields, binding any preserved
+    /// `existing.api_key` strictly to the unchanged `(provider_mode, scheme, host, port)` origin
+    /// (clearing automatically if origin or provider mode changes without an explicit new key),
+    /// and validating the resulting [`OmlxConfig`].
     pub fn apply_onto(&self, existing: &OmlxConfig) -> Result<OmlxConfig> {
+        let next_mode = self.provider_mode.unwrap_or(existing.provider_mode);
+        let next_enabled = self.enabled.unwrap_or(existing.enabled);
+        let next_provider_name = self
+            .provider_name
+            .clone()
+            .unwrap_or_else(|| existing.provider_name.clone());
+        let next_base_url = self
+            .base_url
+            .clone()
+            .unwrap_or_else(|| existing.base_url.clone());
+        let next_model = self.model.clone().unwrap_or_else(|| existing.model.clone());
+        let next_max_tokens = match self.max_tokens {
+            Some(v) => v,
+            None => existing.max_tokens,
+        };
+        let next_temperature_pct = match self.temperature_pct {
+            Some(v) => v,
+            None => existing.temperature_pct,
+        };
+        let next_settings_path = match &self.settings_path {
+            Some(v) => v.clone(),
+            None => existing.settings_path.clone(),
+        };
+
+        let origin_unchanged = same_provider_origin(
+            existing.provider_mode,
+            &existing.base_url,
+            next_mode,
+            &next_base_url,
+        );
+
         let next_api_key = if self.clear_api_key {
             None
         } else if let Some(ref raw_key) = self.api_key {
@@ -422,23 +505,29 @@ impl OmlxConfigUpdate {
             }
             let trimmed = raw_key.trim();
             if trimmed.is_empty() {
-                existing.api_key.clone()
+                if origin_unchanged {
+                    existing.api_key.clone()
+                } else {
+                    None
+                }
             } else {
                 Some(trimmed.to_owned())
             }
-        } else {
+        } else if origin_unchanged {
             existing.api_key.clone()
+        } else {
+            None
         };
 
         let mut next = OmlxConfig {
-            provider_mode: self.provider_mode,
-            enabled: self.enabled,
-            provider_name: self.provider_name.clone(),
-            base_url: self.base_url.clone(),
-            model: self.model.clone(),
-            max_tokens: self.max_tokens,
-            temperature_pct: self.temperature_pct,
-            settings_path: self.settings_path.clone(),
+            provider_mode: next_mode,
+            enabled: next_enabled,
+            provider_name: next_provider_name,
+            base_url: next_base_url,
+            model: next_model,
+            max_tokens: next_max_tokens,
+            temperature_pct: next_temperature_pct,
+            settings_path: next_settings_path,
             api_key: next_api_key,
         };
         next.validate()?;
@@ -924,6 +1013,12 @@ pub struct ProposedAssistantAction {
     pub decided_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Optional owning [`super::AgentThread`] identifier when proposed inside a conversation thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Optional tool-call identifier linking this proposal to a thread event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
 }
 
 /// Persisted output and reviewable action proposals from a Personal Assistant run.
@@ -1772,12 +1867,18 @@ mod tests {
         assert!(!view_json.contains("sk-test-ephemeral-secret-9999"));
         assert!(!view_json.contains("\"api_key\""));
 
-        // OmlxConfigUpdate preserves, replaces, or clears api_key safely.
+        // OmlxConfigUpdate preserves key on same origin, clears key on origin/mode change,
+        // and treats `{}` as a non-destructive patch.
+        let noop_patch: OmlxConfigUpdate = serde_json::from_str("{}")?;
+        let unchanged = noop_patch.apply_onto(&secret_cfg)?;
+        assert_eq!(unchanged, secret_cfg);
+
         let preserve_update = OmlxConfigUpdate {
-            provider_mode: ModelProviderMode::OpenAiCompatible,
-            provider_name: "OpenRouter".into(),
-            base_url: "https://api.example.com/v1".into(),
-            model: "qwen/qwen3-72b".into(),
+            provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+            provider_name: Some("OpenRouter".into()),
+            base_url: Some("https://api.example.com/v1".into()),
+            model: Some("qwen/qwen3-72b".into()),
+            max_tokens: Some(Some(1024)),
             api_key: None,
             clear_api_key: false,
             ..OmlxConfigUpdate::default()
@@ -1788,6 +1889,35 @@ mod tests {
             Some("sk-test-ephemeral-secret-9999")
         );
         assert_eq!(preserved.model, "qwen/qwen3-72b");
+        assert_eq!(preserved.max_tokens, Some(1024));
+
+        // Explicit JSON `null` clears max_tokens back to follow provider defaults.
+        let clear_max: OmlxConfigUpdate = serde_json::from_str(r#"{"max_tokens": null}"#)?;
+        let reset_defaults = clear_max.apply_onto(&preserved)?;
+        assert_eq!(reset_defaults.max_tokens, None);
+        assert!(reset_defaults.follow_provider_defaults());
+        assert_eq!(
+            reset_defaults.api_key.as_deref(),
+            Some("sk-test-ephemeral-secret-9999")
+        );
+
+        // Changing base_url origin MUST automatically clear stored api_key to prevent exfiltration!
+        let origin_changed = OmlxConfigUpdate {
+            base_url: Some("https://other.example.org/v1".into()),
+            ..OmlxConfigUpdate::default()
+        };
+        let exfil_blocked = origin_changed.apply_onto(&preserved)?;
+        assert!(exfil_blocked.api_key.is_none());
+        assert!(!exfil_blocked.api_key_configured());
+
+        // Switching provider_mode without explicit key MUST also clear stored api_key.
+        let mode_changed = OmlxConfigUpdate {
+            provider_mode: Some(ModelProviderMode::LocalOmlx),
+            base_url: Some("http://127.0.0.1:8000".into()),
+            ..OmlxConfigUpdate::default()
+        };
+        let mode_cleared = mode_changed.apply_onto(&preserved)?;
+        assert!(mode_cleared.api_key.is_none());
 
         let replace_update = OmlxConfigUpdate {
             api_key: Some("sk-test-ephemeral-secret-new".into()),

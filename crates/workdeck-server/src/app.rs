@@ -99,6 +99,8 @@ const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web
 const EMBEDDED_APP_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/app.js"));
 const EMBEDDED_SW_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/sw.js"));
 const EMBEDDED_SETTINGS_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/settings.js"));
+const EMBEDDED_AGENT_THREAD_JS: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/web/agent_thread.js"));
 const EMBEDDED_MANIFEST_WEBMANIFEST: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/web/manifest.webmanifest"));
 const EMBEDDED_ICON_SVG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/icon.svg"));
@@ -353,6 +355,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/personal.js", get(serve_personal_js))
         .route("/personal.css", get(serve_personal_css))
         .route("/settings.js", get(serve_settings_js))
+        .route("/agent_thread.js", get(serve_agent_thread_js))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/icon.svg", get(serve_icon_svg))
         .route("/favicon.ico", get(serve_favicon))
@@ -606,6 +609,32 @@ pub fn build_router(state: ServerState) -> Router {
             post(personal::opc_cashflow_record),
         )
         .route("/api/personal/opc/summary", get(personal::opc_summary))
+        // V4.0 Multi-Turn Streaming Agent Thread Runtime
+        .route(
+            "/api/personal/agent/threads",
+            get(personal::agent_runtime::agent_threads_list)
+                .post(personal::agent_runtime::agent_threads_create),
+        )
+        .route(
+            "/api/personal/agent/threads/{id}",
+            get(personal::agent_runtime::agent_thread_get),
+        )
+        .route(
+            "/api/personal/agent/threads/{id}/turns",
+            post(personal::agent_runtime::agent_thread_turn),
+        )
+        .route(
+            "/api/personal/agent/threads/{id}/actions/{action_id}/decision",
+            post(personal::agent_runtime::agent_thread_action_decision),
+        )
+        .route(
+            "/api/personal/agent/threads/{id}/receipt",
+            get(personal::agent_runtime::agent_thread_receipt),
+        )
+        .route(
+            "/api/personal/agent/threads/{id}/replay",
+            post(personal::agent_runtime::agent_thread_replay),
+        )
         // Conference Panel Operations, Provisioning Bundle, Cordon L0-L3, Waybook SOPs, Weir OTA
         .route("/api/panels", get(api_list_panels))
         .route(
@@ -1024,6 +1053,17 @@ async fn serve_settings_js(State(state): State<ServerState>, headers: HeaderMap)
         "settings.js",
         "application/javascript; charset=utf-8",
         EMBEDDED_SETTINGS_JS,
+    )
+    .await
+}
+
+async fn serve_agent_thread_js(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &state,
+        &headers,
+        "agent_thread.js",
+        "application/javascript; charset=utf-8",
+        EMBEDDED_AGENT_THREAD_JS,
     )
     .await
 }
@@ -3222,18 +3262,14 @@ async fn api_admin_export(State(state): State<ServerState>, headers: HeaderMap) 
         return resp;
     }
 
-    if let Some(ref store) = state.snapshot_store {
+    if state.snapshot_store.is_some() {
         if let Err(err) = state.persist_snapshot() {
             return map_workdeck_error(err);
-        }
-        match store.export_verified_bundle() {
-            Ok(bundle) => return Json(bundle).into_response(),
-            Err(err) => return map_storage_error(err),
         }
     }
 
     let snap = match state.core.export_snapshot() {
-        Ok(s) => s,
+        Ok(s) => s.redacted_for_backup(),
         Err(err) => return map_workdeck_error(err),
     };
     let snapshot_json = match serde_json::to_string_pretty(&snap) {
@@ -3252,7 +3288,7 @@ async fn api_admin_export(State(state): State<ServerState>, headers: HeaderMap) 
         sha256_hex,
         snapshot_json,
     };
-    Json(bundle).into_response()
+    ([(header::CACHE_CONTROL, "private, no-store")], Json(bundle)).into_response()
 }
 
 fn empty_storage_stats() -> StorageStats {
@@ -3299,8 +3335,9 @@ async fn api_admin_restore(
 
     // Portable restores never grant use of an old provider credential,
     // even when imported on the original host. Explicit rebinding is required.
-    let needs_model_rebind =
-        snapshot.llm_binding.take().is_some() || snapshot.llm_config.api_key.is_some();
+    let needs_model_rebind = snapshot.llm_binding.take().is_some()
+        || snapshot.llm_config.api_key.is_some()
+        || snapshot.llm_config.enabled;
     snapshot.llm_config.api_key = None;
     if needs_model_rebind {
         snapshot.llm_config.enabled = false;

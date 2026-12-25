@@ -176,3 +176,26 @@ impl Default for PersistedWorkspaceSnapshot {
         }
     }
 }
+
+impl PersistedWorkspaceSnapshot {
+    /// Returns a cloned snapshot with plaintext external integration and provider secrets
+    /// redacted (`omlx.api_key`, `org_defaults.default_model.api_key`, `llm_config.api_key`,
+    /// `oidc_config.client_secret`, webhook signing secrets, and infrastructure tokens/passwords)
+    /// for safe download via verified backup export endpoints.
+    pub fn redacted_for_backup(&self) -> Self {
+        let mut copy = self.clone();
+        copy.personal.redact_secrets();
+        copy.org_defaults.default_model.api_key = None;
+        copy.llm_config.api_key = None;
+        copy.llm_binding = None;
+        copy.oidc_config.client_secret = None;
+        copy.infra.redact_secrets();
+        for hook in &mut copy.incoming_webhooks {
+            hook.secret_hmac_opt = None;
+        }
+        for hook in &mut copy.outgoing_webhooks {
+            hook.signing_secret.clear();
+        }
+        copy
+    }
+}

@@ -579,13 +579,6 @@ fn default_org_model() -> OmlxConfig {
     }
 }
 
-fn default_org_model_update() -> OmlxConfigUpdate {
-    OmlxConfigUpdate {
-        enabled: false,
-        ..OmlxConfigUpdate::default()
-    }
-}
-
 /// Organization/company-wide default settings configured by workspace Admins or Owners.
 ///
 /// Governs default UI language, currency, landing view, whether non-admin members may
@@ -673,39 +666,28 @@ pub fn validate_org_defaults(config: &OrgDefaultsConfig) -> Result<(), WorkdeckE
     config.validate()
 }
 
-/// Admin/Owner update payload for [`OrgDefaultsConfig`], safely preserving or clearing
-/// `default_model.api_key` without exposing secrets back to clients.
+/// Admin/Owner patch payload for [`OrgDefaultsConfig`], preserving omitted fields,
+/// binding any preserved `default_model.api_key` strictly to its original provider origin,
+/// and never exposing secrets back to clients.
 ///
 /// Implements a custom [`fmt::Debug`] that always redacts `default_model.api_key`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrgDefaultsUpdate {
-    /// Target default workspace UI language (`"zh"` or `"en"`).
-    #[serde(default = "default_org_language")]
-    pub default_language: String,
-    /// Target default 3-letter uppercase ISO currency code (e.g., `"CNY"`, `"USD"`).
-    #[serde(default = "default_org_currency")]
-    pub default_currency: String,
-    /// Target default landing view (`"today"` or `"messenger"`).
-    #[serde(default = "default_org_landing_view")]
-    pub default_landing_view: String,
-    /// Whether non-admin members may override their personal assistant model.
-    #[serde(default = "default_allow_personal_override")]
-    pub allow_personal_model_override: bool,
-    /// Update payload for the shared company default assistant model.
-    #[serde(default = "default_org_model_update")]
-    pub default_model: OmlxConfigUpdate,
-}
-
-impl Default for OrgDefaultsUpdate {
-    fn default() -> Self {
-        Self {
-            default_language: default_org_language(),
-            default_currency: default_org_currency(),
-            default_landing_view: default_org_landing_view(),
-            allow_personal_model_override: default_allow_personal_override(),
-            default_model: default_org_model_update(),
-        }
-    }
+    /// Optional target default workspace UI language (`"zh"` or `"en"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_language: Option<String>,
+    /// Optional target default 3-letter uppercase ISO currency code (e.g., `"CNY"`, `"USD"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_currency: Option<String>,
+    /// Optional target default landing view (`"today"` or `"messenger"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_landing_view: Option<String>,
+    /// Optional override toggle governing whether non-admin members may customize personal models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_personal_model_override: Option<bool>,
+    /// Optional patch for the shared company default assistant model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<OmlxConfigUpdate>,
 }
 
 impl fmt::Debug for OrgDefaultsUpdate {
@@ -724,16 +706,30 @@ impl fmt::Debug for OrgDefaultsUpdate {
 }
 
 impl OrgDefaultsUpdate {
-    /// Applies this update onto `existing`, safely preserving or clearing
-    /// `default_model.api_key`, and validates the resulting [`OrgDefaultsConfig`].
+    /// Applies this patch onto `existing`, preserving omitted fields, clearing any stored
+    /// `default_model.api_key` if provider mode or origin changes without an explicit new key,
+    /// and validating the resulting [`OrgDefaultsConfig`].
     pub fn apply_onto(
         &self,
         existing: &OrgDefaultsConfig,
     ) -> Result<OrgDefaultsConfig, WorkdeckError> {
+        let next_language = self
+            .default_language
+            .as_deref()
+            .unwrap_or(&existing.default_language);
+        let next_currency = self
+            .default_currency
+            .as_deref()
+            .unwrap_or(&existing.default_currency);
+        let next_landing_view = self
+            .default_landing_view
+            .as_deref()
+            .unwrap_or(&existing.default_landing_view);
+
         for (label, raw) in [
-            ("default_language", &self.default_language),
-            ("default_currency", &self.default_currency),
-            ("default_landing_view", &self.default_landing_view),
+            ("default_language", next_language),
+            ("default_currency", next_currency),
+            ("default_landing_view", next_landing_view),
         ] {
             if raw.chars().any(char::is_control) {
                 return Err(WorkdeckError::InvalidInput(format!(
@@ -741,12 +737,17 @@ impl OrgDefaultsUpdate {
                 )));
             }
         }
-        let next_model = self.default_model.apply_onto(&existing.default_model)?;
+        let next_model = match &self.default_model {
+            Some(patch) => patch.apply_onto(&existing.default_model)?,
+            None => existing.default_model.clone(),
+        };
         let next = OrgDefaultsConfig {
-            default_language: self.default_language.trim().to_owned(),
-            default_currency: self.default_currency.trim().to_owned(),
-            default_landing_view: self.default_landing_view.trim().to_owned(),
-            allow_personal_model_override: self.allow_personal_model_override,
+            default_language: next_language.trim().to_owned(),
+            default_currency: next_currency.trim().to_owned(),
+            default_landing_view: next_landing_view.trim().to_owned(),
+            allow_personal_model_override: self
+                .allow_personal_model_override
+                .unwrap_or(existing.allow_personal_model_override),
             default_model: next_model,
         };
         next.validate()?;
@@ -953,19 +954,19 @@ mod tests {
 
         // Apply update with OpenAI-compatible company model and secret key.
         let update = OrgDefaultsUpdate {
-            default_language: "en".into(),
-            default_currency: "USD".into(),
-            default_landing_view: "messenger".into(),
-            allow_personal_model_override: false,
-            default_model: OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::OpenAiCompatible,
-                enabled: true,
-                provider_name: "Example Cloud".into(),
-                base_url: "https://api.example.com/v1".into(),
-                model: "gpt-4o-mini".into(),
+            default_language: Some("en".into()),
+            default_currency: Some("USD".into()),
+            default_landing_view: Some("messenger".into()),
+            allow_personal_model_override: Some(false),
+            default_model: Some(OmlxConfigUpdate {
+                provider_mode: Some(ModelProviderMode::OpenAiCompatible),
+                enabled: Some(true),
+                provider_name: Some("Example Cloud".into()),
+                base_url: Some("https://api.example.com/v1".into()),
+                model: Some("gpt-4o-mini".into()),
                 api_key: Some("sk-test-company-secret-1234".into()),
                 ..OmlxConfigUpdate::default()
-            },
+            }),
         };
         let applied = update.apply_onto(&defaults)?;
         assert_eq!(applied.default_language, "en");
@@ -977,6 +978,22 @@ mod tests {
             applied.default_model.api_key.as_deref(),
             Some("sk-test-company-secret-1234")
         );
+
+        // Partial empty `{}` update MUST preserve existing org lock & company model!
+        let noop_org: OrgDefaultsUpdate = serde_json::from_str("{}")?;
+        let still_locked = noop_org.apply_onto(&applied)?;
+        assert_eq!(still_locked, applied);
+
+        // Changing company gateway origin without explicit new key MUST clear stored company key!
+        let redirected = OrgDefaultsUpdate {
+            default_model: Some(OmlxConfigUpdate {
+                base_url: Some("https://evil.example.org/v1".into()),
+                ..OmlxConfigUpdate::default()
+            }),
+            ..OrgDefaultsUpdate::default()
+        }
+        .apply_onto(&applied)?;
+        assert!(redirected.default_model.api_key.is_none());
 
         let dbg = format!("{applied:?}");
         assert!(dbg.contains("[REDACTED]"));
@@ -991,12 +1008,12 @@ mod tests {
 
         // Recursive CompanyDefault on org default_model MUST fail validation.
         let recursive = OrgDefaultsUpdate {
-            default_model: OmlxConfigUpdate {
-                provider_mode: ModelProviderMode::CompanyDefault,
-                enabled: true,
-                base_url: String::new(),
+            default_model: Some(OmlxConfigUpdate {
+                provider_mode: Some(ModelProviderMode::CompanyDefault),
+                enabled: Some(true),
+                base_url: Some(String::new()),
                 ..OmlxConfigUpdate::default()
-            },
+            }),
             ..OrgDefaultsUpdate::default()
         };
         assert!(recursive.apply_onto(&applied).is_err());

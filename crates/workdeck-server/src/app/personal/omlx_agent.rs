@@ -126,9 +126,9 @@ pub struct BriefingSnapshotView {
 }
 
 #[derive(Debug)]
-struct ResolvedOmlxKey {
-    api_key: Option<Zeroizing<String>>,
-    settings_file_found: bool,
+pub(super) struct ResolvedOmlxKey {
+    pub(super) api_key: Option<Zeroizing<String>>,
+    pub(super) settings_file_found: bool,
 }
 
 #[derive(Deserialize)]
@@ -261,7 +261,7 @@ fn resolve_omlx_key(settings_path: Option<&str>) -> ResolvedOmlxKey {
 /// - `OpenAiCompatible`: uses ONLY explicit `config_api_key` (never leaks local oMLX keys
 ///   to external HTTPS providers).
 /// - `CompanyDefault`: must be resolved before calling this helper.
-fn resolve_provider_key(
+pub(super) fn resolve_provider_key(
     mode: ModelProviderMode,
     config_api_key: Option<&str>,
     settings_path: Option<&str>,
@@ -286,7 +286,7 @@ fn resolve_provider_key(
     }
 }
 
-fn provider_error_label(mode: ModelProviderMode) -> &'static str {
+pub(super) fn provider_error_label(mode: ModelProviderMode) -> &'static str {
     match mode {
         ModelProviderMode::LocalOmlx => "local oMLX",
         ModelProviderMode::OpenAiCompatible => "OpenAI-compatible provider",
@@ -299,7 +299,7 @@ fn provider_error_label(mode: ModelProviderMode) -> &'static str {
 /// `/v1` (e.g. `https://api.openai.com/v1` or
 /// `https://dashscope.aliyuncs.com/compatible-mode/v1`), joins `{base}/{suffix}`;
 /// otherwise joins `{base}/v1/{suffix}`.
-fn provider_v1_endpoint(normalized_base_url: &str, suffix: &str) -> String {
+pub(super) fn provider_v1_endpoint(normalized_base_url: &str, suffix: &str) -> String {
     let base = normalized_base_url.trim().trim_end_matches('/');
     let clean_suffix = suffix.trim_start_matches('/');
     if base.ends_with("/v1") {
@@ -494,7 +494,7 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-fn sanitize_plain_text(raw: &str, max_chars: usize, fallback: &str) -> String {
+pub(super) fn sanitize_plain_text(raw: &str, max_chars: usize, fallback: &str) -> String {
     let mut out = String::new();
     let mut prev_space = true;
     let mut count = 0usize;
@@ -1044,7 +1044,7 @@ fn extract_json_object(raw: &str) -> Option<serde_json::Map<String, Value>> {
     None
 }
 
-fn default_action_summary(action: &ProposedActionKind) -> String {
+pub(super) fn default_action_summary(action: &ProposedActionKind) -> String {
     match action {
         ProposedActionKind::CreateReminder { title, .. } => format!("Create reminder: {title}"),
         ProposedActionKind::SaveDoc { title, .. } => format!("Save document: {title}"),
@@ -1118,6 +1118,8 @@ fn parse_proposed_actions(raw_list: Option<&Value>) -> Vec<ProposedAssistantActi
             receipt_ref: None,
             decided_at: None,
             error: None,
+            thread_id: None,
+            call_id: None,
         });
     }
     actions
@@ -1298,6 +1300,8 @@ fn build_offline_fallback_deliverable(
         receipt_ref: None,
         decided_at: None,
         error: None,
+        thread_id: None,
+        call_id: None,
     };
 
     ParsedAssistantDeliverable {

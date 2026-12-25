@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // The server owns workflow state. Never cache a user's materials in browser storage.
+import { createAgentThreadWorkbench, normalizeProviderMode } from './agent_thread.js';
+
 const id = (name) => document.getElementById(name);
 
 function appendNodes(parent, ...nodes) {
@@ -291,6 +293,7 @@ export function createPersonalDesk({
     scoped = false;
     pendingSave = null;
     resetStage5State();
+    agentWorkbench?.reset();
     view = selectedProject = selectedTask = null;
     root.replaceChildren();
     actions.replaceChildren();
@@ -305,6 +308,7 @@ export function createPersonalDesk({
   function pause() {
     pendingInference?.abort();
     clearTimeout(timer);
+    agentWorkbench?.pause();
     if (dialog.open) dialog.close();
   }
   async function load() {
@@ -3713,6 +3717,7 @@ export function createPersonalDesk({
   let s5SelectedRunId = null;
   let s5SelectedBriefingId = null;
   let s5PendingFocus = null;
+  let s5LegacyToolsOpen = false;
   let s5CurrencyTouched = false;
   let s5ReminderDraft = { title: '', notes: '', due_at: '', recurrence: 'once' };
   let s5DealDraft = {
@@ -3744,6 +3749,7 @@ export function createPersonalDesk({
     s5SelectedRunId = null;
     s5SelectedBriefingId = null;
     s5PendingFocus = null;
+    s5LegacyToolsOpen = false;
     s5CurrencyTouched = false;
     s5ReminderDraft = { title: '', notes: '', due_at: '', recurrence: 'once' };
     s5DealDraft = {
@@ -3767,11 +3773,24 @@ export function createPersonalDesk({
     };
   }
 
-  function normalizeProviderMode(mode) {
-    if (mode === 'openai_compatible' || mode === 'open_ai_compatible') return 'open_ai_compatible';
-    if (mode === 'company_default') return 'company_default';
-    return 'local_omlx';
-  }
+  const agentWorkbench = createAgentThreadWorkbench({
+    api,
+    getLang: () => language(),
+    onOpenSettings: (tab) => openSettings?.(tab || 'model'),
+    onWorkspaceMutated: (kind) => {
+      load().catch(() => {});
+      onWorkspaceSideEffect?.(kind);
+    },
+    getGoals: () =>
+      confirmedGoalsList().map((r) => ({
+        id: r.spec.key.id,
+        version: r.spec.key.revision,
+        level: r.spec.level,
+        levelLabel: goalLevelName(r.spec.level),
+        purpose: r.spec.purpose,
+      })),
+    notify,
+  });
 
   function effectiveModelInfo() {
     const eff = view?.effective_model || view?.desk?.omlx || {};
@@ -4412,7 +4431,32 @@ export function createPersonalDesk({
       appendNodes(outputCard, actionsBox);
     }
 
-    return box('pd-s5-panel-inner pd-stack', modelStatusBar, box('pd-s5-two-col', composerCard, outputCard));
+    // Ensure streaming agent workbench is initialized and goal options stay in sync.
+    agentWorkbench.ensureLoaded();
+    agentWorkbench.syncGoals();
+
+    const pendingOneShotCount = runsOrdered.reduce(
+      (sum, r) => sum + (r.proposed_actions || []).filter((a) => a.status === 'pending').length,
+      0,
+    );
+    const legacySummaryText = tr(
+      `单次任务模板与历史运行（${runsOrdered.length} 次运行${pendingOneShotCount ? ` · ${pendingOneShotCount} 项待审` : ''}）`,
+      `One-Shot Task Templates & Recent Runs (${runsOrdered.length} run(s)${pendingOneShotCount ? ` · ${pendingOneShotCount} pending` : ''})`,
+    );
+    const legacyDetails = details(legacySummaryText, box('pd-s5-two-col', composerCard, outputCard));
+    legacyDetails.classList.add('pd-ag-legacy-details');
+    legacyDetails.open =
+      s5LegacyToolsOpen || s5AttachedContexts.length > 0 || pendingOneShotCount > 0;
+    legacyDetails.addEventListener('toggle', () => {
+      s5LegacyToolsOpen = legacyDetails.open;
+    });
+
+    return box(
+      'pd-s5-panel-inner pd-stack',
+      modelStatusBar,
+      agentWorkbench.el,
+      legacyDetails,
+    );
   }
 
   function renderStage5BriefingTab() {
@@ -5379,6 +5423,7 @@ export function createPersonalDesk({
 
   function prefillContext(ctx = {}) {
     s5Tab = 'assistant';
+    s5LegacyToolsOpen = true;
     if (ctx.mailId) attachContextItem('mail', ctx.mailId, ctx.label || ctx.mailId);
     if (ctx.docId) attachContextItem('doc', ctx.docId, ctx.label || ctx.docId);
     if (ctx.noteId) attachContextItem('note', ctx.noteId, ctx.label || ctx.noteId);
@@ -5563,6 +5608,8 @@ export function createPersonalDesk({
             ),
         ),
       );
+    const activeFocusInWorkbench =
+      agentWorkbench.el.contains(document.activeElement) ? document.activeElement : null;
     const columns = box('pd-columns', left, right);
     const waiting = p?.proposals.find((x) => x.state === 'pending');
     if (waiting)
@@ -5582,6 +5629,13 @@ export function createPersonalDesk({
     if (own && own.id === p?.id) root.prepend(operationsBoard(own));
     root.prepend(dailyAssistantHub());
     syncBusyUI();
+    if (
+      activeFocusInWorkbench &&
+      agentWorkbench.el.contains(activeFocusInWorkbench) &&
+      document.activeElement !== activeFocusInWorkbench
+    ) {
+      activeFocusInWorkbench.focus({ preventScroll: true });
+    }
     if (s5PendingFocus) {
       const targetId = s5PendingFocus;
       s5PendingFocus = null;
@@ -5599,7 +5653,10 @@ export function createPersonalDesk({
     open,
     pause,
     reset,
-    translate: render,
+    translate: () => {
+      agentWorkbench.translate();
+      render();
+    },
     prefillContext,
     focusAssistant,
     openTab,

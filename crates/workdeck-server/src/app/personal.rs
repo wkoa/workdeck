@@ -24,16 +24,20 @@ use workgraph_schema::goal_chain::GoalKey;
 use workgraph_schema::provenance::ScopedReference;
 use workgraph_schema::revocation_graph::Change;
 
+pub(super) mod agent_runtime;
 mod executors;
 mod local;
 pub(super) mod omlx_agent;
 const SUGGEST: &str = "personal.inbox.suggest";
 use executors::Workers;
 
+type ThreadLockMap = std::collections::HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
 #[derive(Debug, Clone)]
 pub(super) struct PersonalService {
     bridge: Arc<TauriCordonBridge>,
     workers: Workers,
+    thread_locks: Arc<std::sync::Mutex<ThreadLockMap>>,
 }
 
 const OBSERVATIONS: &str = "personal.rsi.workflows";
@@ -292,7 +296,26 @@ impl PersonalService {
         Ok(Self {
             bridge: Arc::new(TauriCordonBridge::try_new(Arc::new(registry), authority)?),
             workers,
+            thread_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         })
+    }
+
+    /// Returns a per-`(owner, thread_id)` async mutex used to serialize streaming turns
+    /// and inline `L1/L2` consent decisions against concurrent races and double-execution.
+    pub(super) fn thread_lock(&self, owner: &str, thread_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let key = (owner.to_owned(), thread_id.to_owned());
+        match self.thread_locks.lock() {
+            Ok(mut guard) => {
+                if guard.len() > 512 {
+                    guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+                }
+                guard
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                    .clone()
+            }
+            Err(_) => Arc::new(tokio::sync::Mutex::new(())),
+        }
     }
 
     pub fn stop_all(&self) {
@@ -522,7 +545,10 @@ impl ActionHandler for PrivateAction {
         }
         if action == READ {
             let desk = self.core.personal_desk(owner).map_err(failure)?;
-            let is_admin = ctx.principal.scopes.contains("office:admin");
+            let is_admin = match self.core.get_user(owner).map_err(failure)? {
+                Some(u) => u.active && u.role.is_admin_or_owner(),
+                None => ctx.principal.scopes.contains("office:admin"),
+            };
             let org_defaults = self.core.org_defaults_public().map_err(failure)?;
             let effective_model = self
                 .core
@@ -1173,6 +1199,38 @@ pub(super) async fn omlx_discover(
             private_json(json!(result))
         }
         "personal" => {
+            let org_defaults = match state.core.org_defaults_public() {
+                Ok(d) => d,
+                Err(err) => return map_workdeck_error(err),
+            };
+            let can_override_model =
+                auth.is_admin_or_owner() || org_defaults.allow_personal_model_override;
+            let requested_base_url = req
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            if !can_override_model {
+                if requested_base_url.is_some()
+                    || req
+                        .provider_mode
+                        .is_some_and(|m| m != ModelProviderMode::CompanyDefault)
+                    || inline_api_key.is_some()
+                    || req
+                        .settings_path
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                {
+                    return api_error(
+                        StatusCode::FORBIDDEN,
+                        "personal_model_override_disabled",
+                        "organization policy disables personal model overrides; probe scope 'company_default' instead",
+                    );
+                }
+                return probe_saved_company_default(&state).await;
+            }
+
             let saved = match state.core.personal_omlx_config_secret(&auth.user.id) {
                 Ok(c) => c,
                 Err(err) => return map_workdeck_error(err),
@@ -1182,11 +1240,7 @@ pub(super) async fn omlx_discover(
                 return probe_saved_company_default(&state).await;
             }
 
-            let base_url = req
-                .base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let base_url = requested_base_url
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| saved.base_url.clone());
 
@@ -1406,39 +1460,24 @@ pub(super) async fn settings_personal_update(
         return resp;
     }
 
-    // Pre-validate preferences before committing model changes so invalid input never half-applies.
     let next_prefs = if let Some(patch) = &req.preferences {
         let desk = match state.core.personal_desk(&auth.user.id) {
             Ok(d) => d,
             Err(err) => return map_workdeck_error(err),
         };
-        let merged = patch.apply_onto(&desk.preferences);
-        if let Err(err) = merged.validate() {
-            return map_workdeck_error(err);
-        }
-        Some(merged)
+        Some(patch.apply_onto(&desk.preferences))
     } else {
         None
     };
 
-    if let Some(model_update) = req.model {
-        if let Err(err) = state.core.update_personal_omlx_config_v2(
+    if next_prefs.is_some() || req.model.is_some() {
+        if let Err(err) = state.core.update_personal_settings_atomic(
             &auth.user.id,
             auth.is_admin_or_owner(),
-            model_update,
+            next_prefs,
+            req.model,
             |snap| save(state.snapshot_store.as_deref(), snap),
         ) {
-            return map_workdeck_error(err);
-        }
-    }
-
-    if let Some(prefs) = next_prefs {
-        if let Err(err) = state
-            .core
-            .update_personal_preferences(&auth.user.id, prefs, |snap| {
-                save(state.snapshot_store.as_deref(), snap)
-            })
-        {
             return map_workdeck_error(err);
         }
     }

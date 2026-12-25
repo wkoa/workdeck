@@ -28,8 +28,9 @@ pub use infra_ops::{
 pub use mcp::build_mcp_server;
 pub use outbound::{
     call_openai_compatible_chat, deliver_single_outgoing_webhook, dispatch_outgoing_webhooks,
-    send_http_request, LlmChatOutcome, OutboundResponse, DEFAULT_OUTBOUND_TIMEOUT,
-    MAX_OUTBOUND_RESPONSE_BYTES,
+    resolve_and_pin_socket_addr, send_http_request, send_http_request_stream, LlmChatOutcome,
+    OutboundResponse, OutboundStreamResponse, DEFAULT_OUTBOUND_TIMEOUT,
+    MAX_OUTBOUND_RESPONSE_BYTES, MAX_OUTBOUND_STREAM_BYTES,
 };
 pub use realtime::{
     MeetingClientSignal, MeetingParticipant, MeetingSignalingHub, OnlineUserPresence,

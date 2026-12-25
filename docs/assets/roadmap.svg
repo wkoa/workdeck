@@ -111,10 +111,10 @@
   <text x="966" y="173" font-size="14" font-weight="700" class="mono" fill="var(--primary)">S5</text>
   <rect x="1076" y="158" width="78" height="22" rx="11" fill="var(--primary-bg)" stroke="var(--primary)" stroke-opacity="0.35"/>
   <text x="1115" y="173" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--primary)">工程就绪</text>
-  <text x="966" y="200" font-size="13.5" font-weight="700" fill="var(--fg)">个人助理与设置台</text>
-  <text x="966" y="218" font-size="11" fill="var(--muted)">Assistant &amp; Settings</text>
+  <text x="966" y="200" font-size="13.5" font-weight="700" fill="var(--fg)">流式Agent与设置台</text>
+  <text x="966" y="218" font-size="11" fill="var(--muted)">Agent &amp; Settings</text>
   <text x="1154" y="218" text-anchor="end" font-size="11.5" font-weight="700" class="mono" fill="var(--primary)">100%</text>
-  <text x="966" y="238" font-size="10.5" fill="var(--muted)">#settings · 多厂商 · oMLX 运行时</text>
+  <text x="966" y="238" font-size="10.5" fill="var(--muted)">SSE 线程 · 6 L0 工具 · P1 加固</text>
   <rect x="966" y="252" width="188" height="8" rx="4" fill="var(--track)"/>
   <rect x="966" y="252" width="188" height="8" rx="4" fill="var(--primary)"/>
   <rect x="962" y="286" width="196" height="22" rx="11" fill="var(--primary)"/>
@@ -161,15 +161,15 @@
   <rect x="44" y="652" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
   <circle cx="60" cy="672" r="7" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
   <path d="M 56.5 672 L 59.2 674.8 L 63.8 669.4" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="74" y="676" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">#settings</text>
-  <text x="378" y="676" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">独立设置与多厂商配置</text>
-  <text x="54" y="697" font-size="11" fill="var(--muted)">首次启动引导 / 多厂商 API Key / 公司默认配置</text>
+  <text x="74" y="676" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">Agent Thread</text>
+  <text x="378" y="676" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">多轮流式 Agent 与回执</text>
+  <text x="54" y="697" font-size="11" fill="var(--muted)">SSE + 6 L0 工具 / L1-L2 挂起 / SHA-256 回执回放</text>
   <rect x="44" y="718" width="344" height="58" rx="8" fill="var(--bg)" stroke="var(--border)" stroke-width="1"/>
   <circle cx="60" cy="738" r="7" fill="var(--ok-bg)" stroke="var(--ok)" stroke-width="1.2"/>
   <path d="M 56.5 738 L 59.2 740.8 L 63.8 735.4" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="74" y="742" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">oMLX Runtime</text>
-  <text x="378" y="742" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">本地助理运行时就绪</text>
-  <text x="54" y="763" font-size="11" fill="var(--muted)">默认跟随 oMLX 参数 / 精简 #today / 7 任务 5 动作</text>
+  <text x="74" y="742" font-size="11.5" font-weight="700" class="mono" fill="var(--ok)">#settings &amp; P1</text>
+  <text x="378" y="742" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--fg)">设置中心与 P1 安全加固</text>
+  <text x="54" y="763" font-size="11" fill="var(--muted)">DNS 钉扎 / 同源清密钥 / 局部补丁 / 备份脱敏</text>
   <rect x="416" y="476" width="368" height="312" rx="12" fill="var(--warn-bg)" stroke="var(--warn)" stroke-width="2"/>
   <text x="430" y="502" font-size="13" font-weight="700" fill="var(--warn)">当前阻塞真实门控</text>
   <rect x="682" y="487" width="88" height="22" rx="11" fill="var(--bg)" stroke="var(--warn)" stroke-opacity="0.7"/>

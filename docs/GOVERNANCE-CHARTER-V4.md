@@ -128,6 +128,19 @@ Workdeck × Trestle V4.0 治理内核围绕**三个第一性原理问题**建立
   5. **绝不绕过人类 `L2` 显式确认自动上线**。
 - 生产级受约束 RSI 的正式启用由门控 **`G40-R1 / W166`** 锁定，必须先完成真实试点门控 `G40-H1` 与 `G40-H2`。
 
+### 3.6 多轮流式 Agent 线程运行时与纵深安全防线（Agent Thread Runtime & P1 Security Hardening）
+
+面向日常个人与 OPC 执行的多轮流式 Agent 线程运行时（`/api/personal/agent/threads*`、`web/agent_thread.js`）将三问治理直接下沉为运行时硬约束：
+
+- **目标锚定与防回滚重验（第一问）**：线程可选绑定已确认的 `G0–G5` 目标键；每轮流式执行及每次挂起 `L1/L2` 动作放行前（`POST /api/personal/agent/threads/{id}/actions/{action_id}/decision`），服务端都会重新校验目标状态与 `--authority-dir` 物理隔离防回滚锚点，若目标已撤回或检测到快照回滚则 fail-closed 中止。
+- **可观测流式迭代、内联审批挂起与确定性回放（第二问）**：单轮执行通过 `text/event-stream`（SSE）实时输出 `turn_start`、`goal_check`、`tool_call`、`tool_result`、`delta`、`consent_required`、`turn_end`、`error` 事件；仅开放 6 个 owner 级 `Cordon L0ReadOnly` 只读工具（`personal.search_notes`、`personal.list_tasks`、`personal.opc_overview`、`personal.list_reminders`、`workspace.search_mail`、`workspace.search_docs`），任何 `L1/L2` 变更意图均挂起为内联审批卡片（`awaiting_consent`）等待明确决策；所有事件按 SHA-256 哈希链持久化，可导出自包含 `ThreadReceiptBundle` 回执包并支持零副作用确定性只读回放（`POST /api/personal/agent/threads/{id}/replay`）。
+- **硬预算上限与诚实边界（第三问）**：线程强制受 `max_turns`（`1..=100`）与 `max_tool_calls`（`1..=120`）硬上限约束；本地/未计费推理总成本始终标记为 `unknown`，内部自记账本与外部实收严格区分，且线程运行回执明确声明绝不折算为 Track B 217 节点人工/商业签收。
+- **跨模型审计驱动的 P1 纵深安全加固**：
+  1. **连接时 DNS IP 钉扎（Connect-Time DNS IP Pinning）**：远端模型探测与外部 Provider 请求在校验解析 IP 非回环/私网/链路本地地址后，于连接建立阶段直接钉扎已验证 IP，阻断 DNS 重绑定 SSRF；
+  2. **同源绑定 API Key 自动清除（Origin-Bound Key Clearing）**：服务端持久化 API Key 严格绑定于 `(provider_mode, scheme, host, port)`，切换模式或端点源且未显式提供新密钥时自动清除旧密钥，防止凭证被劫持外泄；
+  3. **非破坏性局部设置补丁（Non-Destructive Partial Settings Patches）**：个人与组织设置更新保留未提交字段及同源已存密钥，避免误清空无关配置；
+  4. **便携备份导出密钥脱敏（Backup Export Secret Redaction）**：`GET /api/admin/backup` 通过 `redacted_for_backup()` 自动清除 `omlx.api_key`、`org_defaults.default_model.api_key`、`llm_config.api_key`、`oidc_config.client_secret`、Webhook 签名密钥及基础设施令牌/口令。
+
 ---
 
 ## 四、217 节点真实签收核算账本（217-Node Sign-Off Accounting Ledger）
@@ -164,7 +177,7 @@ Workdeck × Trestle V4.0 治理内核围绕**三个第一性原理问题**建立
 | `G40-04` | 错了谁发现 | 逐产物 `L2` 签收（`round/verify`）、显式 RFC 3339 `as_of` 时间观察与来源撤回影响预览 | 需在真实复核流程中验证审阅负担与清晰度 |
 | `G40-05` | 代价谁承担 | 可比回合观察、`0 ≠ unset` 人工分钟分离、本地推理总成本 `unknown` 与自记账本边界标注 | 需由产品负责人确认真实核算中无误导性指标 |
 | `G40-06` | 代价谁承担 | 离线留样改进预览守卫，硬拒绝篡改目标主体、权限、预算或验收标准的候选规则 | 仅覆盖只读预览；生产 RSI 仍受 `G40-R1` 锁定 |
-| `G40-07` | 工程易用性 | 独立 `#settings` 设置中心、首次启动引导、默认跟随 `oMLX` 推理参数、多厂商 API Key 与公司默认配置、精简 `#today` 顶栏 | 需在真实每日自用中检验日常启动与切换流畅度 |
+| `G40-07` | 工程易用性与纵深安全 | 多轮流式 Agent 线程运行时（SSE 实时流式、6 个 `L0ReadOnly` 工具、内联 `L1/L2` 审批挂起与 `--authority-dir` 重验、SHA-256 `ThreadReceiptBundle` 回执包与确定性只读回放）、独立 `#settings` 设置中心与首次启动引导、多厂商/公司默认模型配置，以及 P1 安全加固（连接时 DNS 钉扎、同源密钥自动清理、非破坏性局部补丁、备份导出密钥脱敏） | 需在真实每日自用中检验日常启动、多轮交互与安全运维流畅度 |
 
 #### B. 当前阻塞真实门控（Pending Owner Sign-Off）
 

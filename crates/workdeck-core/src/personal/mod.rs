@@ -1,13 +1,20 @@
 //! Private project work, separate from organization-wide tasks and search.
 //! Commands are applied to a disposable candidate, saved and only then published.
+mod agent_thread;
+pub use agent_thread::{
+    compute_agent_event_hash, AgentEventKind, AgentThread, AgentThreadEvent, AgentThreadStatus,
+    AgentThreadSummary, AgentTurnBudget, L0AgentToolKind, L0ToolExecutionResult,
+    ThreadReceiptBundle, ThreadReplayReport, ThreadToolIoRecord, AGENT_THREAD_GENESIS_HASH,
+    MAX_AGENT_THREADS, MAX_AGENT_THREAD_EVENTS, THREAD_RECEIPT_SCHEMA_VERSION,
+};
 mod assistant;
 pub use assistant::{
-    validate_openai_compatible_url, AssistantContextRefs, AssistantRun, AssistantTaskKind,
-    CreateReminderInput, DailyBriefingRecord, DailyBriefingStats, ModelProviderMode, OmlxConfig,
-    OmlxConfigUpdate, OmlxConfigUpdateInput, PersonalPreferences, ProposedActionKind,
-    ProposedActionStatus, ProposedAssistantAction, PublicOmlxConfigView, Reminder,
-    ReminderRecurrence, ReminderStatus, UpdateReminderInput, MAX_ASSISTANT_RUNS, MAX_BRIEFINGS,
-    MAX_REMINDERS,
+    provider_origin_key, same_provider_origin, validate_openai_compatible_url,
+    AssistantContextRefs, AssistantRun, AssistantTaskKind, CreateReminderInput,
+    DailyBriefingRecord, DailyBriefingStats, ModelProviderMode, OmlxConfig, OmlxConfigUpdate,
+    OmlxConfigUpdateInput, PersonalPreferences, ProposedActionKind, ProposedActionStatus,
+    ProposedAssistantAction, PublicOmlxConfigView, Reminder, ReminderRecurrence, ReminderStatus,
+    UpdateReminderInput, MAX_ASSISTANT_RUNS, MAX_BRIEFINGS, MAX_REMINDERS,
 };
 mod dated;
 pub use dated::DatedPreview;
@@ -265,6 +272,9 @@ pub struct Desk {
     /// Tamper-evident SHA-256 hash-chained OPC cashflow ledger (capped at 5000).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cashflow: Vec<OpcCashflowEntry>,
+    /// Multi-turn V4.0-governed conversational Agent Threads (capped at 60).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_threads: Vec<AgentThread>,
 }
 
 impl Desk {
@@ -784,11 +794,18 @@ impl Desk {
         self.validate_goals(owner, &mut ids)?;
         self.validate_rounds(owner, &mut ids)?;
         self.validate_assistant()?;
-        self.validate_opc_crm()
+        self.validate_opc_crm()?;
+        self.validate_agent_threads(owner)
     }
 }
 
 impl PersonalState {
+    pub(crate) fn redact_secrets(&mut self) {
+        for desk in self.owners.values_mut() {
+            desk.omlx.api_key = None;
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         for (user, desk) in &self.owners {
             desk.validate(user)?;
@@ -1009,14 +1026,32 @@ impl WorkdeckState {
         )
     }
 
-    /// Validates and persists the owner's [`OmlxConfig`] (legacy API retained for
-    /// backward compatibility; returns an API-safe redacted copy without `api_key`).
+    /// Validates, enforces organization `allow_personal_model_override` policy, and persists
+    /// the owner's [`OmlxConfig`] (legacy API retained for backward compatibility; returns an
+    /// API-safe redacted copy without `api_key`).
     pub fn update_personal_omlx_config(
         &self,
         owner: &str,
         mut config: OmlxConfig,
         save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
     ) -> Result<OmlxConfig> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let is_admin = ws
+            .get_user(owner)
+            .is_some_and(|u| u.active && u.role.is_admin_or_owner());
+        if !is_admin
+            && !ws.org_defaults().allow_personal_model_override
+            && config.provider_mode != ModelProviderMode::CompanyDefault
+        {
+            return Err(WorkdeckError::Forbidden(
+                "organization policy disables personal model overrides; use company_default mode"
+                    .into(),
+            ));
+        }
+
         config.validate()?;
         config.provider_name = config.provider_name.trim().to_owned();
         config.model = config.model.trim().to_owned();
@@ -1024,21 +1059,28 @@ impl WorkdeckState {
             *path = path.trim().to_owned();
         }
         let redacted = config.redacted();
-        self.personal_commit(
-            |state| {
-                let desk = state.owners.entry(owner.to_owned()).or_default();
-                desk.omlx = config;
-                Ok(redacted)
-            },
-            save,
-        )
+        let mut snapshot = ws.to_snapshot();
+        let desk = snapshot
+            .personal
+            .owners
+            .entry(owner.to_owned())
+            .or_default();
+        desk.omlx = config;
+        let ops = self
+            .ops
+            .read()
+            .map_err(|_| WorkdeckError::Internal("ops lock poisoned".into()))?;
+        snapshot.operations = ops.snapshot()?;
+        save(&snapshot)?;
+        ws.personal = snapshot.personal;
+        Ok(redacted)
     }
 
     /// Validates, enforces organization `allow_personal_model_override` policy, and atomically
     /// persists `owner`'s [`OmlxConfigUpdate`], returning a secret-free [`PublicOmlxConfigView`].
     ///
-    /// When `!is_admin` and `org_defaults.allow_personal_model_override == false`, any attempt
-    /// to select a mode other than [`ModelProviderMode::CompanyDefault`] fails with
+    /// When `!is_admin` and `org_defaults.allow_personal_model_override == false`, any resulting
+    /// configuration with a mode other than [`ModelProviderMode::CompanyDefault`] fails with
     /// [`WorkdeckError::Forbidden`].
     pub fn update_personal_omlx_config_v2(
         &self,
@@ -1047,29 +1089,56 @@ impl WorkdeckState {
         update: OmlxConfigUpdate,
         save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
     ) -> Result<PublicOmlxConfigView> {
+        let (_, public) =
+            self.update_personal_settings_atomic(owner, is_admin, None, Some(update), save)?;
+        Ok(public)
+    }
+
+    /// Atomically validates and persists `owner`'s optional [`PersonalPreferences`] and optional
+    /// [`OmlxConfigUpdate`] in a single snapshot commit, enforcing organization model override
+    /// policy before publishing.
+    pub fn update_personal_settings_atomic(
+        &self,
+        owner: &str,
+        is_admin: bool,
+        preferences: Option<PersonalPreferences>,
+        model_update: Option<OmlxConfigUpdate>,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<(PersonalPreferences, PublicOmlxConfigView)> {
+        if let Some(ref prefs) = preferences {
+            prefs.validate()?;
+        }
+
         let mut ws = self
             .workspace
             .write()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
-        if !is_admin
-            && !ws.org_defaults().allow_personal_model_override
-            && update.provider_mode != ModelProviderMode::CompanyDefault
-        {
-            return Err(WorkdeckError::Forbidden(
-                "organization policy disables personal model overrides; use company_default mode"
-                    .into(),
-            ));
-        }
-
+        let allow_override = ws.org_defaults().allow_personal_model_override;
         let mut snapshot = ws.to_snapshot();
         let desk = snapshot
             .personal
             .owners
             .entry(owner.to_owned())
             .or_default();
-        let next = update.apply_onto(&desk.omlx)?;
-        let public = next.to_public_view();
-        desk.omlx = next;
+
+        if let Some(update) = model_update {
+            let next_mode = update.provider_mode.unwrap_or(desk.omlx.provider_mode);
+            if !is_admin && !allow_override && next_mode != ModelProviderMode::CompanyDefault {
+                return Err(WorkdeckError::Forbidden(
+                    "organization policy disables personal model overrides; use company_default mode"
+                        .into(),
+                ));
+            }
+            desk.omlx = update.apply_onto(&desk.omlx)?;
+        }
+
+        if let Some(prefs) = preferences {
+            desk.preferences = prefs;
+        }
+
+        let out_prefs = desk.preferences.clone();
+        let out_model = desk.omlx.to_public_view();
+
         let ops = self
             .ops
             .read()
@@ -1077,7 +1146,7 @@ impl WorkdeckState {
         snapshot.operations = ops.snapshot()?;
         save(&snapshot)?;
         ws.personal = snapshot.personal;
-        Ok(public)
+        Ok((out_prefs, out_model))
     }
 
     /// Validates and atomically persists `owner`'s [`PersonalPreferences`].

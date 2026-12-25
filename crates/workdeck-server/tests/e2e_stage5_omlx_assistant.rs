@@ -1578,7 +1578,7 @@ async fn e2e_settings_default_follow_params_openai_compatible_and_preferences() 
     assert_eq!(discover_pre_json["models"][0], "qwen3-capture");
     assert_eq!(discover_pre_json["settings_file_found"], false);
 
-    // Save OpenAiCompatible config with API key (default params omitted).
+    // Save OpenAiCompatible config with API key and reset overrides back to provider defaults.
     let save_openai = http_req(
         server.addr,
         "POST",
@@ -1591,6 +1591,8 @@ async fn e2e_settings_default_follow_params_openai_compatible_and_preferences() 
                 "provider_name": "Example Cloud",
                 "base_url": openai_base,
                 "model": "qwen3-capture",
+                "max_tokens": null,
+                "temperature_pct": null,
                 "api_key": personal_secret
             }
         })),
