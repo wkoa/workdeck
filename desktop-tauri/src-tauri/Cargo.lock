@@ -775,7 +775,7 @@ dependencies = [
 [[package]]
 name = "ferry-lan"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=0c7597c30a97ad703dbf3c793b50ea5165855e84#0c7597c30a97ad703dbf3c793b50ea5165855e84"
+source = "git+https://github.com/wkoa/trestle.git?rev=af482c91d4d748d5693f5411b7c4e600395665fd#af482c91d4d748d5693f5411b7c4e600395665fd"
 dependencies = [
  "chrono",
  "ferry-proto",
@@ -791,7 +791,7 @@ dependencies = [
 [[package]]
 name = "ferry-proto"
 version = "0.1.0"
-source = "git+https://github.com/wkoa/trestle.git?rev=0c7597c30a97ad703dbf3c793b50ea5165855e84#0c7597c30a97ad703dbf3c793b50ea5165855e84"
+source = "git+https://github.com/wkoa/trestle.git?rev=af482c91d4d748d5693f5411b7c4e600395665fd#af482c91d4d748d5693f5411b7c4e600395665fd"
 dependencies = [
  "chrono",
  "hex",

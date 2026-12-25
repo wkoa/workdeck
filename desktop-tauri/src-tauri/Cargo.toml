@@ -15,8 +15,8 @@ name = "workdeck_desktop_lib"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-ferry-lan = { git = "https://github.com/wkoa/trestle.git", rev = "0c7597c30a97ad703dbf3c793b50ea5165855e84" }
-ferry-proto = { git = "https://github.com/wkoa/trestle.git", rev = "0c7597c30a97ad703dbf3c793b50ea5165855e84" }
+ferry-lan = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "af482c91d4d748d5693f5411b7c4e600395665fd" }
+ferry-proto = { version = "0.1.0", git = "https://github.com/wkoa/trestle.git", rev = "af482c91d4d748d5693f5411b7c4e600395665fd" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
