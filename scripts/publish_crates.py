@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publish all 4 Workdeck workspace crates to crates.io in topological order.
 
-Prerequisite: Publish `wkoa/trestle` crates (`0.1.0`) to crates.io first.
+Prerequisite: Publish `wkoa/trestle` crates (`1.0.0`) to crates.io first.
 
 Usage:
   python3 scripts/publish_crates.py             # Dry-run plan
@@ -32,9 +32,10 @@ PUBLISH_ORDER = [
 ]
 
 WEB_FILES = ("index.html", "styles.css", "app.js", "personal.js", "personal.css", "manifest.webmanifest", "icon.svg")
+OPTIONAL_WEB_FILES = ("sw.js",)
 
 
-def is_published(crate: str, version: str = "0.5.0") -> bool:
+def is_published(crate: str, version: str = "1.0.0") -> bool:
     req = urllib.request.Request(
         f"https://crates.io/api/v1/crates/{crate}/{version}",
         headers={"User-Agent": "workdeck-publish (https://github.com/wkoa/workdeck)"},
@@ -99,7 +100,7 @@ def publish_with_retry(crate: str, extra_args: list[str], auto_wait_rate_limit: 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Publish Workdeck workspace crates to crates.io in DAG order.")
     parser.add_argument("--execute", action="store_true", help="Actually publish crates to crates.io.")
-    parser.add_argument("--version", default="0.5.0", help="Expected crate version to skip if already published.")
+    parser.add_argument("--version", default="1.0.0", help="Expected crate version to skip if already published.")
     parser.add_argument("--delay", type=int, default=25, help="Seconds to wait between publishes for crates.io index propagation.")
     parser.add_argument("--no-wait-rate-limit", action="store_true", help="Exit immediately on crates.io 429 instead of waiting.")
     args = parser.parse_args()
@@ -109,7 +110,7 @@ def main() -> int:
         print(f"  {idx:02d}. {crate}")
 
     if not args.execute:
-        print("\nDry-run only. Ensure `wkoa/trestle` crates (0.1.0) are published first, authenticate via `cargo login`, then run with `--execute`.")
+        print("\nDry-run only. Ensure `wkoa/trestle` crates (1.0.0) are published first, authenticate via `cargo login`, then run with `--execute`.")
         return 0
 
     staged_dir = ROOT / "crates" / "workdeck-server" / "assets" / "web"
@@ -123,6 +124,10 @@ def main() -> int:
                 staged_dir.mkdir(parents=True, exist_ok=True)
                 for fname in WEB_FILES:
                     shutil.copy2(ROOT / "web" / fname, staged_dir / fname)
+                for fname in OPTIONAL_WEB_FILES:
+                    optional_src = ROOT / "web" / fname
+                    if optional_src.is_file():
+                        shutil.copy2(optional_src, staged_dir / fname)
                 extra_args.append("--allow-dirty")
             print(f"\n[{idx:02d}/{len(PUBLISH_ORDER)}] Publishing {crate}...")
             rc = publish_with_retry(crate, extra_args, auto_wait_rate_limit=not args.no_wait_rate_limit)

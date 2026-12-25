@@ -1,15 +1,26 @@
-# Clean-room Caddy reverse proxy for Workdeck (Apache-2.0)
-# Set WORKDECK_DOMAIN=workdeck.yourdomain.example before `docker compose -f deploy/docker-compose.prod.yml up -d`
+# Clean-room Caddy reverse proxy for Workdeck 1.0.0 (Apache-2.0)
+# Set WORKDECK_DOMAIN=workdeck.example.com before:
+#   docker compose -f deploy/docker-compose.prod.yml up -d --build
 
 {$WORKDECK_DOMAIN:workdeck.example.com} {
     encode zstd gzip
 
+    tls {
+        protocols tls1.2 tls1.3
+    }
+
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
         -Server
+        -X-Powered-By
     }
 
+    # Caddy natively upgrades WebSocket connections (/ws/workspace, /ws/meeting/*, /ws/agent/*, /ws/console/*)
+    # and preserves the original Host header for CSWSH Origin checks while passing verified forwarding metadata.
     reverse_proxy workdeck:8787 {
         flush_interval -1
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
     }
 }

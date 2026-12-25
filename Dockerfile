@@ -6,20 +6,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY web ./web
 RUN cargo build --release -p workdeck-server
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /usr/sbin/nologin workdeck \
-    && mkdir -p /data && chown -R workdeck:workdeck /data
+    && mkdir -p /var/lib/workdeck-data /var/lib/workdeck-authority /data \
+    && chown -R workdeck:workdeck /var/lib/workdeck-data /var/lib/workdeck-authority /data \
+    && chmod 0700 /var/lib/workdeck-authority
 
 WORKDIR /app
 COPY --from=builder /src/target/release/workdeck-server /usr/local/bin/workdeck-server
 COPY web ./web
 RUN chown -R workdeck:workdeck /app
 
+ENV WORKDECK_AUTHORITY_DIR=/var/lib/workdeck-authority
+
 USER workdeck
-VOLUME ["/data"]
+VOLUME ["/var/lib/workdeck-data", "/var/lib/workdeck-authority"]
 EXPOSE 8787
 ENTRYPOINT ["workdeck-server"]
-CMD ["--bind", "0.0.0.0:8787", "--web-dir", "/app/web", "--data-dir", "/data"]
+CMD ["--bind", "0.0.0.0:8787", "--web-dir", "/app/web", "--data-dir", "/var/lib/workdeck-data", "--authority-dir", "/var/lib/workdeck-authority"]

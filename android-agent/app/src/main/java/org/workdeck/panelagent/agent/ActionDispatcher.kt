@@ -109,6 +109,9 @@ class ActionDispatcher(
                 "temperature_c" to (tel.temperatureC?.toString() ?: "unknown"),
                 "in_meeting" to tel.inMeeting.toString(),
                 "uptime_sec" to tel.uptimeSec.toString(),
+                "connection_degraded" to AgentRuntimeState.connection.value.isDegraded.toString(),
+                "consecutive_reconnect_failures" to
+                    AgentRuntimeState.connection.value.consecutiveFailures.toString(),
             ),
             completedAtMs = System.currentTimeMillis(),
         )

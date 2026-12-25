@@ -678,6 +678,25 @@ a:focus-visible,
   gap: 0.45rem;
 }
 
+.shortcuts-trigger-btn {
+  min-inline-size: 2rem;
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+.offline-banner {
+  padding: 0.45rem 1.15rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--l2-fg);
+  background: var(--l2-bg);
+  border-block-end: 1px solid var(--l2-border);
+}
+
+.offline-banner[hidden] {
+  display: none;
+}
+
 .search-trigger {
   display: inline-flex;
   align-items: center;
@@ -3505,6 +3524,40 @@ dialog::backdrop {
   overflow-y: auto;
 }
 
+.shortcuts-list .shortcut-row {
+  align-items: center;
+}
+
+.shortcuts-list dt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.admin-audit-scopes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.admin-audit-scopes[hidden] {
+  display: none;
+}
+
+.admin-audit-scope-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  font-size: 0.78rem;
+}
+
 .search-hit-btn {
   width: 100%;
   border: 1px solid var(--border-subtle);
@@ -3752,6 +3805,7 @@ dialog::backdrop {
   .mail-item,
   .infra-domain-card,
   .infra-server-card,
+  .offline-banner,
   dialog,
   .toast-item {
     border: 1px solid CanvasText;

@@ -34,6 +34,9 @@ pub enum WorkdeckError {
     /// Error from `workgraph-schema`.
     #[error(transparent)]
     Schema(Box<workgraph_schema::SchemaError>),
+    /// Error from `workgraph-schema::authority_log`.
+    #[error(transparent)]
+    AuthorityLog(Box<workgraph_schema::authority_log::AuthorityLogError>),
     /// Error from `waybook-spec`.
     #[error(transparent)]
     WaybookSpec(Box<waybook_spec::SpecError>),
@@ -88,6 +91,10 @@ macro_rules! impl_boxed_from {
 impl_boxed_from!(cordon_core::CordonError, Cordon);
 impl_boxed_from!(cordon_tauri_bridge::BridgeError, Bridge);
 impl_boxed_from!(workgraph_schema::SchemaError, Schema);
+impl_boxed_from!(
+    workgraph_schema::authority_log::AuthorityLogError,
+    AuthorityLog
+);
 impl_boxed_from!(waybook_spec::SpecError, WaybookSpec);
 impl_boxed_from!(waybook_runtime::RuntimeError, WaybookRuntime);
 impl_boxed_from!(waybook_store::StoreError, WaybookStore);

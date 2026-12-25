@@ -1,5 +1,7 @@
 # V4 · 本人定义的目标声明与明确日期观察
 
+> **1.0.0 GA 更新**：Workdeck `1.0.0` 已正式支持完整 **`G0–G5`** 本人目标声明链，并新增可选的物理隔离 Ed25519 哈希链权威锚（`--authority-dir` → `detached_authority_verified` / `rollback_detected`）；未配置 `--authority-dir` 时保持下文所述的保守默认行为（`currentness_unknown` / `independent_head_unavailable`），且目标评审绝不自动签发执行授权（`execution_authorization_issued=false`）。详见文末「1.0.0 GA 更新说明」。
+
 这是目标治理技术试点，不代表生产信任锚已完成或所有目标都已定义。新个人工作区保持空白；不会从项目、旧回合、笔记或模型推测自动生成使命或战略。仅配置本人的自营项目时可登记声明，不会改真实用户的数据。
 
 ## 目标出处和版本
@@ -30,6 +32,20 @@
 - `round/open_accounted` 可选 deadline（null 或明确 RFC3339 offset）。旧记录无该字段仍可读，保留其原绑定摘要。
 - POST /api/personal/dated-preview（L0）：{round_id,as_of}，返回只读时间观察、时点边界与所选义务的 dated report。没有触发器/提醒或签收接口，不能补写历史，更不能作为对外履约证据。
 
+## 1.0.0 GA 更新说明（G0–G5 全链与独立 `--authority-dir` 权威锚）
+
+自 **Workdeck `1.0.0` GA** 起，本能力在保留上述保守默认边界的基础上完成以下两项正式升级：
+
+1. **完整支持 `G0–G5` 本人目标声明链**：除原有的 `G0`（价值）、`G1`（使命）、`G2`（战略）、`G3`（阶段）外，现已支持 **`G4`（任务）** 与 **`G5`（具体行动）** 声明层级。每一层仍严格遵循单调父级收敛约束（不得扩展父级数据范围、受益人、效果集合、启动次数或计划分钟上限）、精确父版本依赖与独立 L2 确认/撤回，各层验收标准分别保留。
+2. **可选物理隔离的 Ed25519 哈希链独立权威锚（`--authority-dir` / `WORKDECK_AUTHORITY_DIR`）**：
+   - 启用 `--authority-dir` 后，`AuthorityAnchorManager`（基于 `workgraph_schema::authority_log` 与 `DetachedAnchorStore`）将 Ed25519 签名头和 SHA-256 哈希链 `AuthorityRecord` 日志写入与 `--data-dir` 物理分离的目录（Unix `0700`/`0600` 权限；若两目录重叠、互嵌或通过符号链接指向同一路径，服务端启动即 fail-closed 拒绝）。
+   - 每次调用 `POST /api/personal/goal-review` 都会从磁盘重新验签并校验完整 SHA-256 链及防回滚水位，再驱动 `workgraph_schema::goal_chain::inspect_chain` 进行只读核查：校验通过时返回 `trust_state: "detached_authority_verified"`；若加载的工作区快照滞后于、冲突于或试图回滚当前权威水位，则 fail-closed 返回 `trust_state: "rollback_detected"` 与 `report: currentness_unknown`。
+   - **未配置 `--authority-dir` 的默认模式保持诚实降级**：继续返回 `trust_state: "independent_head_unavailable"` 与 `report: currentness_unknown`（空白工作区为 `unmodeled`），绝不以工作区快照自证当前性。
+
+> **运维与安全铁律**：
+> - **`--authority-dir` 必须与 `--data-dir` 的日常备份与还原完全隔离**——还原旧版 `--data-dir` 快照时严禁同时覆盖或回退 `--authority-dir`，否则会回滚单调水位并破坏防回滚保护（详见 [docs/DEPLOYMENT.md](DEPLOYMENT.md) 与 [docs/UPGRADING-TO-1.0.md](UPGRADING-TO-1.0.md)）。
+> - **目标核查永远不会自动签发执行授权**：即使在 `detached_authority_verified` 状态下完成整条 `G0–G5` 链的只读核查，`POST /api/personal/goal-review` 仍恒定返回 `read_only: true`、`execution_authorization_issued: false`，普通任务或外部执行器不会从目标声明自动获得执行权。
+
 ## 尚未完成的真实前置条件
 
-独立可信最新水位/认证日志、G4/G5 与实际执行关联、真实用户跨轮价值确认、独立模型提议与评估、生产部署、客户回执与商业门控均不属于本切片。不因自动化测试或合成账号运行而自动转为已验收。
+将 `G4`/`G5` 声明自动转化为外部执行凭证、真实用户跨轮价值确认、独立模型提议与评估、外部履约时间源、客户回执与商业门控均不属于本能力范围。不因自动化测试或合成账号运行而自动转为已验收。

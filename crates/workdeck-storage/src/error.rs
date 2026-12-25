@@ -52,6 +52,19 @@ pub enum StorageError {
     /// Persisted snapshot, journal entry, or key file is corrupt or unreadable.
     #[error("corrupt snapshot: {0}")]
     CorruptSnapshot(String),
+
+    /// Persisted snapshot declares a newer schema version than this binary supports.
+    #[error("unsupported storage schema version {found} (maximum supported: {max_supported})")]
+    UnsupportedSchemaVersion {
+        /// Schema version found in persisted storage.
+        found: u32,
+        /// Highest schema version supported by this binary.
+        max_supported: u32,
+    },
+
+    /// Detached authority anchor directory conflicts with the workspace data directory.
+    #[error("authority anchor conflict: {0}")]
+    AuthorityAnchorConflict(String),
 }
 
 #[cfg(test)]
@@ -80,6 +93,11 @@ mod tests {
             StorageError::BlobNotFound("abc".to_owned()),
             StorageError::LockTimeout("10ms".to_owned()),
             StorageError::CorruptSnapshot("truncated".to_owned()),
+            StorageError::UnsupportedSchemaVersion {
+                found: 99,
+                max_supported: 1,
+            },
+            StorageError::AuthorityAnchorConflict("nested path".to_owned()),
         ];
         for err in cases {
             assert!(!err.to_string().is_empty());

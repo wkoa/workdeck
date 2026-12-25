@@ -186,6 +186,10 @@
             <span id="notify-toggle-label" data-i18n="topbar.notifyOff">Alerts</span>
           </button>
 
+          <button type="button" id="shortcuts-open-btn" class="btn btn-secondary btn-sm shortcuts-trigger-btn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+            <span aria-hidden="true">?</span>
+          </button>
+
           <button type="button" id="lang-toggle-btn" class="btn btn-secondary btn-sm" aria-label="Toggle language">
             中文 / EN
           </button>
@@ -211,6 +215,8 @@
         </div>
       </header>
 
+      <div id="offline-status-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+
       <!-- MAIN WORKSPACE STAGE -->
       <main id="main-content" class="workspace-main">
         <section class="workspace-view" id="view-today" aria-labelledby="today-heading" hidden>
@@ -221,6 +227,7 @@
             </div>
             <div id="pd-actions" class="pd-row"></div>
           </div>
+          <div id="pd-anchor-bar" class="pd-anchor-bar" hidden></div>
           <p id="pd-status" role="status" aria-live="polite"></p>
           <div id="pd-content"></div>
           <dialog id="pd-dialog" aria-labelledby="pd-dialog-title"></dialog>
@@ -1362,7 +1369,8 @@
               </div>
               <div class="btn-group">
                 <button type="button" id="audit-verify-btn" class="btn btn-primary btn-sm" data-i18n="audit.verifyBtn">Verify SHA-256 Chain</button>
-                <button type="button" id="audit-export-btn" class="btn btn-secondary btn-sm" data-i18n="audit.exportBtn">Export JSONL</button>
+                <button type="button" id="audit-export-btn" class="btn btn-secondary btn-sm" data-i18n="audit.exportBtn">Export Audit NDJSON</button>
+                <a id="audit-openapi-link" class="btn btn-secondary btn-sm" href="/api/openapi.json" target="_blank" rel="noopener noreferrer" data-i18n="audit.openApiLink">OpenAPI 3.1 Spec</a>
               </div>
             </div>
 
@@ -2091,6 +2099,49 @@
                 </div>
                 <div id="storage-status-banner" class="inline-banner" role="status" hidden></div>
               </section>
+
+              <!-- CARD E: SECURITY AUDIT CHAIN, AUTHORITY ANCHOR & OPENAPI 3.1 -->
+              <section class="panel-card" aria-labelledby="admin-audit-heading">
+                <div class="card-header">
+                  <div>
+                    <h3 id="admin-audit-heading" data-i18n="adminAudit.heading">Security Audit Chain &amp; OpenAPI 3.1</h3>
+                    <p class="muted-text" data-i18n="adminAudit.desc">Verify Cordon SHA-256 hash chain integrity and detached anti-rollback authority anchors, export NDJSON logs, or inspect the OpenAPI 3.1 specification.</p>
+                  </div>
+                  <span id="admin-audit-badge" class="badge-neutral" data-i18n="adminAudit.unverified">Not Verified</span>
+                </div>
+
+                <dl class="consent-details">
+                  <div class="detail-row">
+                    <dt data-i18n="adminAudit.cordonStatus">Cordon SHA-256 Chain</dt>
+                    <dd id="admin-audit-cordon-status">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="adminAudit.cordonHead">Chain Head Hash</dt>
+                    <dd id="admin-audit-cordon-head" class="mono digest-value">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="adminAudit.anchorStatus">Authority Anchor</dt>
+                    <dd id="admin-audit-anchor-status">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="adminAudit.anchorStats">Anchor Scopes &amp; Records</dt>
+                    <dd id="admin-audit-anchor-stats" class="mono tabular">—</dd>
+                  </div>
+                  <div class="detail-row">
+                    <dt data-i18n="adminAudit.verifiedAt">Last Verified</dt>
+                    <dd id="admin-audit-verified-at" class="mono tabular">—</dd>
+                  </div>
+                </dl>
+
+                <div id="admin-audit-scopes" class="admin-audit-scopes" hidden></div>
+
+                <div class="btn-group storage-actions-row">
+                  <button type="button" id="admin-audit-verify-btn" class="btn btn-primary btn-sm" data-i18n="adminAudit.verifyBtn">Verify Audit Chain</button>
+                  <button type="button" id="admin-audit-export-btn" class="btn btn-secondary btn-sm" data-i18n="adminAudit.exportBtn">Export Audit NDJSON</button>
+                  <a id="admin-openapi-link" class="btn btn-secondary btn-sm" href="/api/openapi.json" target="_blank" rel="noopener noreferrer" data-i18n="audit.openApiLink">OpenAPI 3.1 Spec</a>
+                </div>
+                <div id="admin-audit-verify-banner" class="inline-banner" role="status" hidden></div>
+              </section>
             </div>
           </section>
         </section>
@@ -2570,6 +2621,46 @@
           <button type="button" id="mail-save-draft-btn" class="btn btn-secondary" data-i18n="mail.saveDraftBtn">Save Draft</button>
           <button type="submit" id="mail-send-submit-btn" class="btn btn-primary" data-i18n="mail.sendMailBtn">Send Mail</button>
         </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- =======================================================================
+       NATIVE <dialog> 8: KEYBOARD SHORTCUTS (Modern Web Guidance)
+       ======================================================================= -->
+  <dialog id="shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <span class="risk-pill risk-l0" data-i18n="shortcuts.badge">Keyboard Navigation</span>
+        <h1 id="shortcuts-dialog-title" data-i18n="shortcuts.title">Keyboard Shortcuts</h1>
+        <p class="dialog-summary" data-i18n="shortcuts.subtitle">Navigate Workdeck faster with keyboard shortcuts across workspace views and native dialogs.</p>
+      </header>
+
+      <dl class="consent-details shortcuts-list">
+        <div class="detail-row shortcut-row">
+          <dt><kbd class="kbd-hint">&#8984;K</kbd> / <kbd class="kbd-hint">Ctrl+K</kbd></dt>
+          <dd data-i18n="shortcuts.globalSearch">Open Global Bilingual Search</dd>
+        </div>
+        <div class="detail-row shortcut-row">
+          <dt><kbd class="kbd-hint">?</kbd></dt>
+          <dd data-i18n="shortcuts.openShortcuts">Show Keyboard Shortcuts</dd>
+        </div>
+        <div class="detail-row shortcut-row">
+          <dt><kbd class="kbd-hint">Esc</kbd></dt>
+          <dd data-i18n="shortcuts.closeDialog">Close active dialog or navigation drawer</dd>
+        </div>
+        <div class="detail-row shortcut-row">
+          <dt><kbd class="kbd-hint">&#8984;/Ctrl+Enter</kbd></dt>
+          <dd data-i18n="shortcuts.sendMessage">Send message, thread reply, or Copilot prompt</dd>
+        </div>
+        <div class="detail-row shortcut-row">
+          <dt><kbd class="kbd-hint">Tab</kbd> / <kbd class="kbd-hint">Shift+Tab</kbd></dt>
+          <dd data-i18n="shortcuts.moveFocus">Move focus across controls and landmark regions</dd>
+        </div>
+      </dl>
+
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
       </form>
     </div>
   </dialog>

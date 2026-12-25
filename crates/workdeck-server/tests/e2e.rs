@@ -58,6 +58,7 @@ async fn spawn_test_server() -> Result<RunningServer, Box<dyn std::error::Error>
         web_dir: PathBuf::from("nonexistent-web-dir-uses-fallback"),
         demo: true,
         data_dir: None,
+        authority_dir: None,
         allowed_origins: Vec::new(),
         allow_local_webhooks: false,
     };
@@ -163,7 +164,7 @@ async fn e2e_1_security_headers_and_unique_csp_nonce() -> Result<(), Box<dyn std
             r.headers
                 .get("cross-origin-opener-policy")
                 .map(String::as_str),
-            Some("same-origin")
+            Some("same-origin-allow-popups")
         );
         assert_eq!(
             r.headers
@@ -174,6 +175,10 @@ async fn e2e_1_security_headers_and_unique_csp_nonce() -> Result<(), Box<dyn std
         assert_eq!(
             r.headers.get("permissions-policy").map(String::as_str),
             Some("camera=(self), microphone=(self), display-capture=(self), geolocation=()")
+        );
+        assert!(
+            !r.headers.contains_key("strict-transport-security"),
+            "HSTS must not be emitted on plain HTTP requests"
         );
     }
 
@@ -859,6 +864,7 @@ async fn spawn_server_with_config(
         web_dir: PathBuf::from("nonexistent-web-dir-uses-fallback"),
         demo,
         data_dir,
+        authority_dir: None,
         allowed_origins: Vec::new(),
         allow_local_webhooks: false,
     };
@@ -2181,6 +2187,7 @@ async fn spawn_server_with_web_dir(
         web_dir,
         demo,
         data_dir,
+        authority_dir: None,
         allowed_origins: Vec::new(),
         allow_local_webhooks: false,
     };
@@ -2656,6 +2663,7 @@ async fn spawn_server_with_webhooks(
         web_dir: PathBuf::from("nonexistent-web-dir-uses-fallback"),
         demo,
         data_dir,
+        authority_dir: None,
         allowed_origins: Vec::new(),
         allow_local_webhooks,
     };

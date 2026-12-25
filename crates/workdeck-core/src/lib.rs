@@ -20,6 +20,7 @@
 pub mod actions;
 pub mod agent_wire;
 pub mod approvals;
+pub mod authority;
 pub mod calendar;
 pub mod copilot;
 pub mod drive;
@@ -46,8 +47,9 @@ use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
 use cordon_core::{
-    ActionDescriptor, ActionRegistry, ActionResponse, AgentIdentity, AuditEntry, AuditLog,
-    ConsentAuthority, ExecutionContext, Principal,
+    canonical_json_digest, ActionDescriptor, ActionRegistry, ActionResponse, AgentIdentity,
+    AuditEntry, AuditEvent, AuditLog, AuditOutcome, ConsentAuthority, ExecutionContext, Principal,
+    RiskTier, AUDIT_GENESIS_HASH,
 };
 use cordon_tauri_bridge::{
     ConsentDecisionRequest, InvokeOutcome, PendingConsent, TauriCordonBridge,
@@ -71,6 +73,10 @@ pub use approvals::{
     build_oa_approval_card, default_approval_templates, ApprovalCategory, ApprovalInstance,
     ApprovalOverallStatus, ApprovalStage, ApprovalStageInput, ApprovalStageStatus,
     ApprovalTemplate, SubmitApprovalInput, DEFAULT_APPROVALS_CHANNEL,
+};
+pub use authority::{
+    validate_detached_authority_dir, AuthorityAnchorManager, AuthorityAuditSummary,
+    AuthorityScopeStatus,
 };
 pub use calendar::{
     generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CalendarEventUpdate,
@@ -101,8 +107,9 @@ pub use integrations::{
 };
 pub use lan_drop::{LanDropHub, LanDropSnapshot, LanPeerView};
 pub use mail::{
-    generate_ics_invite, validate_email_address, MailDeliveryMode, MailFolder, MailMessage,
-    MailStore, SendMailInput,
+    generate_ics_invite, validate_email_address, InboundMailInput, MailDeliveryMode, MailFolder,
+    MailMessage, MailStore, SendMailInput, MAX_INBOUND_MAIL_ATTACHMENTS,
+    MAX_INBOUND_MAIL_BODY_BYTES, MAX_INBOUND_MAIL_RECIPIENTS, MAX_INBOUND_MAIL_SUBJECT_BYTES,
 };
 pub use messenger::{
     extract_mentions, mark_message_read_on, paginate_messages, AttachmentRef, BlobMetadata,
@@ -126,7 +133,7 @@ pub use panel::{
     current_epoch_ms, generate_six_digit_cast_code, CastFrameMeta, PanelRecord,
     SimulatedAndroidPanel, SimulatedScreenSnapshot, SimulatedTouchPoint, MINIMAL_VALID_JPEG,
 };
-pub use snapshot::{PersistedWorkspaceSnapshot, SNAPSHOT_SCHEMA_VERSION};
+pub use snapshot::{PersistedWorkspaceSnapshot, SNAPSHOT_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION};
 pub use sops::{
     build_sop_progress_card, SopManager, SopRunOutcome, SopStoreBackend, SopSummary,
     WorkdeckPanelReasoner, ANDROID_PANEL_OTA_SOP, ANDROID_PANEL_TRIAGE_SOP,
@@ -183,6 +190,117 @@ pub enum PanelInvokeOutcome {
         /// Validated `workgraph_schema::InteractiveCard` automatically posted to `#ops-conference-rooms`.
         card: Box<InteractiveCard>,
     },
+}
+
+/// Detailed cryptographic verification report for the Cordon SHA-256 audit hash chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditChainVerification {
+    /// `true` iff every retained audit record passes sequence, `prev_hash`, and SHA-256 verification.
+    pub valid: bool,
+    /// Total number of audit entries verified.
+    pub total_entries: usize,
+    /// SHA-256 hash of the latest audit entry (`None` when the audit log is empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_hash: Option<String>,
+    /// Zero-based index of the first entry where chain verification failed, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_at_index: Option<usize>,
+    /// Diagnostic error detail if verification failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl AuditChainVerification {
+    /// Cryptographically verifies a slice of [`AuditEntry`] records starting from genesis
+    /// (`seq == 1`, `prev_hash == AUDIT_GENESIS_HASH`).
+    pub fn verify_entries(entries: &[AuditEntry]) -> Self {
+        Self::verify_entries_from(entries, 1, AUDIT_GENESIS_HASH)
+    }
+
+    /// Cryptographically verifies a slice of [`AuditEntry`] records starting from an explicit
+    /// `(expected_start_seq, expected_prev_hash)` anchor.
+    pub fn verify_entries_from(
+        entries: &[AuditEntry],
+        expected_start_seq: u64,
+        expected_prev_hash: &str,
+    ) -> Self {
+        let total_entries = entries.len();
+        let head_hash = entries.last().map(|e| e.entry_hash.clone());
+        let mut expected_seq = expected_start_seq;
+        let mut expected_prev = expected_prev_hash;
+
+        for (idx, entry) in entries.iter().enumerate() {
+            if entry.seq != expected_seq {
+                return Self {
+                    valid: false,
+                    total_entries,
+                    head_hash,
+                    broken_at_index: Some(idx),
+                    error: Some(format!(
+                        "audit sequence mismatch at index {idx}: expected {expected_seq}, got {}",
+                        entry.seq
+                    )),
+                };
+            }
+            if entry.prev_hash != expected_prev {
+                return Self {
+                    valid: false,
+                    total_entries,
+                    head_hash,
+                    broken_at_index: Some(idx),
+                    error: Some(format!(
+                        "audit prev_hash link broken at index {idx} (seq {})",
+                        entry.seq
+                    )),
+                };
+            }
+            match entry.compute_hash() {
+                Ok(computed) if computed == entry.entry_hash => {}
+                Ok(_) => {
+                    return Self {
+                        valid: false,
+                        total_entries,
+                        head_hash,
+                        broken_at_index: Some(idx),
+                        error: Some(format!(
+                            "audit entry_hash mismatch at index {idx} (seq {})",
+                            entry.seq
+                        )),
+                    };
+                }
+                Err(err) => {
+                    return Self {
+                        valid: false,
+                        total_entries,
+                        head_hash,
+                        broken_at_index: Some(idx),
+                        error: Some(format!(
+                            "failed to recompute audit hash at index {idx}: {err}"
+                        )),
+                    };
+                }
+            }
+            let Some(next_seq) = expected_seq.checked_add(1) else {
+                return Self {
+                    valid: false,
+                    total_entries,
+                    head_hash,
+                    broken_at_index: Some(idx),
+                    error: Some("audit sequence counter overflow".into()),
+                };
+            };
+            expected_seq = next_seq;
+            expected_prev = entry.entry_hash.as_str();
+        }
+
+        Self {
+            valid: true,
+            total_entries,
+            head_hash,
+            broken_at_index: None,
+            error: None,
+        }
+    }
 }
 
 /// High-level workspace health & count summary returned by `GET /api/workspace/summary`.
@@ -2097,6 +2215,57 @@ impl WorkdeckState {
         ws.send_mail(sender_user_id, from_address, from_name, input)
     }
 
+    /// Validates and delivers an inbound enterprise email into matching active local recipient
+    /// mailboxes, deduplicating per recipient by `message_id`, preserving conversation threads
+    /// via `in_reply_to`, and recording a hash-chained Cordon audit entry.
+    pub fn deliver_inbound_mail(
+        &self,
+        input: InboundMailInput,
+    ) -> Result<Vec<MailMessage>, WorkdeckError> {
+        let audit_from = input.from_address.trim().to_ascii_lowercase();
+        let audit_message_id = input.message_id.clone();
+        let delivered = {
+            let mut ws = self
+                .workspace
+                .write()
+                .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+            ws.deliver_inbound_mail(input)?
+        };
+
+        let recipient_ids: Vec<&str> = delivered
+            .iter()
+            .map(|msg| msg.owner_user_id.as_str())
+            .collect();
+        let params_digest = canonical_json_digest(&serde_json::json!({
+            "from_address": audit_from,
+            "message_id": audit_message_id,
+            "delivered_count": delivered.len(),
+            "recipient_user_ids": recipient_ids,
+        }))?;
+        let principal_id = delivered
+            .first()
+            .map(|m| m.from_address.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if audit_from.is_empty() {
+                    "mail-inbound".to_string()
+                } else {
+                    audit_from
+                }
+            });
+        let _ = self.audit_log.record_event(AuditEvent {
+            principal_id,
+            agent_id: Some("mail-inbound-gateway".into()),
+            action: "office.mail.deliver_inbound".into(),
+            risk_tier: Some(RiskTier::L1ReversibleDraft),
+            params_digest,
+            consent_nonce: None,
+            outcome: AuditOutcome::Allowed,
+        })?;
+
+        Ok(delivered)
+    }
+
     /// Delivers a system-generated email (verification codes, password resets, or `.ics` invites).
     pub fn deliver_system_mail(
         &self,
@@ -2619,6 +2788,38 @@ impl WorkdeckState {
     /// Verifies every link in the Cordon SHA-256 audit hash chain.
     pub fn verify_audit_chain(&self) -> Result<bool, WorkdeckError> {
         Ok(self.bridge.verify_audit_chain()?)
+    }
+
+    /// Performs a full cryptographic integrity audit of the Cordon SHA-256 [`AuditLog`]
+    /// and returns a structured [`AuditChainVerification`] report.
+    pub fn verify_audit_chain_detailed(&self) -> AuditChainVerification {
+        let entries = match self.audit_log.entries() {
+            Ok(entries) => entries,
+            Err(err) => {
+                return AuditChainVerification {
+                    valid: false,
+                    total_entries: 0,
+                    head_hash: None,
+                    broken_at_index: None,
+                    error: Some(err.to_string()),
+                };
+            }
+        };
+        let mut report = AuditChainVerification::verify_entries(&entries);
+        if report.valid {
+            match self.audit_log.verify_chain() {
+                Ok(true) => {}
+                Ok(false) => {
+                    report.valid = false;
+                    report.error = Some("internal audit log head state mismatch".into());
+                }
+                Err(err) => {
+                    report.valid = false;
+                    report.error = Some(err.to_string());
+                }
+            }
+        }
+        report
     }
 
     /// Evaluate completed runs of the currently installed SOP versions.
@@ -4782,6 +4983,233 @@ mod tests {
         assert!(prom.contains("workdeck_managed_domains_total 2"));
 
         assert!(state.verify_audit_chain()?);
+        Ok(())
+    }
+
+    #[test]
+    fn inbound_mail_delivery_dedup_reply_threading_validation_and_audit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let initial_audit_len = state.audit_entries()?.len();
+
+        // 1. Multi-recipient delivery (To + Cc) to local active users.
+        let delivered = state.deliver_inbound_mail(InboundMailInput {
+            from_address: "partner@example.org".into(),
+            to_addresses: vec!["alice@example.com".into(), "outside@example.net".into()],
+            cc_addresses: vec!["bob@example.com".into()],
+            subject: "Q4 Hardware Delivery Schedule".into(),
+            body: "Attached is the confirmed batch manifest.".into(),
+            message_id: Some("<msg-001@example.org>".into()),
+            in_reply_to: None,
+            attachments: vec![AttachmentRef {
+                blob_id: "blob-manifest".into(),
+                filename: "manifest.pdf".into(),
+                content_type: "application/pdf".into(),
+                size_bytes: 4096,
+                sha256_hex: "b".repeat(64),
+            }],
+        })?;
+        assert_eq!(delivered.len(), 2);
+        assert!(delivered
+            .iter()
+            .all(|m| m.folder == MailFolder::Inbox
+                && m.delivery_mode == MailDeliveryMode::SmtpInbound));
+        let alice_msg = delivered
+            .iter()
+            .find(|m| m.owner_user_id == "user-alice")
+            .ok_or("missing alice copy")?;
+        let bob_msg = delivered
+            .iter()
+            .find(|m| m.owner_user_id == "user-bob")
+            .ok_or("missing bob copy")?;
+        assert_eq!(alice_msg.thread_id, bob_msg.thread_id);
+        assert_eq!(
+            alice_msg.message_id.as_deref(),
+            Some("<msg-001@example.org>")
+        );
+
+        // 2. Duplicate Message-ID per recipient is idempotently deduplicated (case/bracket insensitive).
+        let duplicate = state.deliver_inbound_mail(InboundMailInput {
+            from_address: "partner@example.org".into(),
+            to_addresses: vec!["alice@example.com".into()],
+            cc_addresses: vec!["bob@example.com".into()],
+            subject: "Q4 Hardware Delivery Schedule".into(),
+            body: "Duplicate retry payload.".into(),
+            message_id: Some("MSG-001@EXAMPLE.ORG".into()),
+            in_reply_to: None,
+            attachments: Vec::new(),
+        })?;
+        assert!(duplicate.is_empty());
+
+        // 3. In-Reply-To links follow-up message into the existing thread_id!
+        let replies = state.deliver_inbound_mail(InboundMailInput {
+            from_address: "partner@example.org".into(),
+            to_addresses: vec!["alice@example.com".into()],
+            cc_addresses: Vec::new(),
+            subject: "Re: Q4 Hardware Delivery Schedule".into(),
+            body: "Shipment cleared customs.".into(),
+            message_id: Some("<msg-002@example.org>".into()),
+            in_reply_to: Some("<msg-001@example.org>".into()),
+            attachments: Vec::new(),
+        })?;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].thread_id, alice_msg.thread_id);
+        assert_eq!(
+            replies[0].in_reply_to.as_deref(),
+            Some("<msg-001@example.org>")
+        );
+
+        // 4. Unknown local recipient returns NotFound.
+        let unknown = state.deliver_inbound_mail(InboundMailInput {
+            from_address: "partner@example.org".into(),
+            to_addresses: vec!["nobody-here@example.org".into()],
+            cc_addresses: Vec::new(),
+            subject: "Hello".into(),
+            body: "Body".into(),
+            message_id: None,
+            in_reply_to: None,
+            attachments: Vec::new(),
+        });
+        assert!(matches!(unknown, Err(WorkdeckError::NotFound(_))));
+
+        // 5. Validation rejects empty subject, empty body, CRLF injection, and oversized body.
+        assert!(matches!(
+            state.deliver_inbound_mail(InboundMailInput {
+                from_address: "partner@example.org".into(),
+                to_addresses: vec!["alice@example.com".into()],
+                cc_addresses: Vec::new(),
+                subject: "   ".into(),
+                body: "Body".into(),
+                message_id: None,
+                in_reply_to: None,
+                attachments: Vec::new(),
+            }),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            state.deliver_inbound_mail(InboundMailInput {
+                from_address: "partner@example.org".into(),
+                to_addresses: vec!["alice@example.com".into()],
+                cc_addresses: Vec::new(),
+                subject: "Valid".into(),
+                body: " \t\n ".into(),
+                message_id: None,
+                in_reply_to: None,
+                attachments: Vec::new(),
+            }),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            state.deliver_inbound_mail(InboundMailInput {
+                from_address: "partner@example.org".into(),
+                to_addresses: vec!["alice@example.com".into()],
+                cc_addresses: Vec::new(),
+                subject: "Oversized".into(),
+                body: "x".repeat(MAX_INBOUND_MAIL_BODY_BYTES + 1),
+                message_id: None,
+                in_reply_to: None,
+                attachments: Vec::new(),
+            }),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+
+        // 6. Inbound mail deliveries recorded valid SHA-256 Cordon audit entries.
+        let report = state.verify_audit_chain_detailed();
+        assert!(report.valid);
+        assert!(report.total_entries >= initial_audit_len + 2);
+        assert!(report.head_hash.is_some());
+        assert!(report.broken_at_index.is_none());
+        assert!(report.error.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verify_audit_chain_detailed_reports_valid_and_detects_tampering(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let empty_report = state.verify_audit_chain_detailed();
+        assert!(empty_report.valid);
+        assert_eq!(empty_report.total_entries, 0);
+        assert!(empty_report.head_hash.is_none());
+
+        let ctx = state.default_operator_context();
+        let _ = state
+            .invoke_action(
+                &ctx,
+                "panel.health.inspect".into(),
+                json!({ "panel_id": DEMO_PANEL_ID }),
+            )
+            .await?;
+        let _ = state
+            .invoke_action(
+                &ctx,
+                "panel.health.inspect".into(),
+                json!({ "panel_id": DEMO_PANEL_ID }),
+            )
+            .await?;
+
+        let report = state.verify_audit_chain_detailed();
+        assert!(report.valid);
+        assert_eq!(report.total_entries, 2);
+        assert!(report.head_hash.as_deref().is_some_and(|h| h.len() == 64));
+        assert!(report.broken_at_index.is_none());
+        assert!(report.error.is_none());
+
+        // Tamper a cloned entry slice and confirm AuditChainVerification pinpoints broken_at_index.
+        let mut tampered = state.audit_entries()?;
+        tampered[1].action = "tampered.action".into();
+        let bad = AuditChainVerification::verify_entries(&tampered);
+        assert!(!bad.valid);
+        assert_eq!(bad.total_entries, 2);
+        assert_eq!(bad.broken_at_index, Some(1));
+        assert!(bad.error.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_schema_version_compat_with_v050_and_future_rejection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let exported = state.export_snapshot()?;
+        assert_eq!(exported.schema_version, WORKSPACE_SCHEMA_VERSION);
+        assert_eq!(WORKSPACE_SCHEMA_VERSION, SNAPSHOT_SCHEMA_VERSION);
+
+        // v0.5.0 snapshot completely lacking `schema_version` field restores cleanly.
+        let v050_missing_json = json!({
+            "organization_name": "Migrated v0.5.0 Org",
+            "initialized": true
+        })
+        .to_string();
+        let parsed_missing: PersistedWorkspaceSnapshot = serde_json::from_str(&v050_missing_json)?;
+        let target = WorkdeckState::new(WorkdeckConfig::default())?;
+        target.restore_from_snapshot(parsed_missing)?;
+        assert_eq!(target.organization_name()?, "Migrated v0.5.0 Org");
+
+        // Explicit schema_version: 0 also restores cleanly.
+        let v0_json = json!({
+            "schema_version": 0,
+            "organization_name": "Zero Schema Org",
+            "initialized": true
+        })
+        .to_string();
+        let parsed_v0: PersistedWorkspaceSnapshot = serde_json::from_str(&v0_json)?;
+        assert_eq!(parsed_v0.schema_version, 0);
+        target.restore_from_snapshot(parsed_v0)?;
+        assert_eq!(target.organization_name()?, "Zero Schema Org");
+
+        // Unsupported future schema_version: 99 is rejected without mutating live state.
+        let future_json = json!({
+            "schema_version": 99,
+            "organization_name": "Future Rejected Org",
+            "initialized": true
+        })
+        .to_string();
+        let parsed_future: PersistedWorkspaceSnapshot = serde_json::from_str(&future_json)?;
+        assert!(matches!(
+            target.restore_from_snapshot(parsed_future),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+        assert_eq!(target.organization_name()?, "Zero Schema Org");
         Ok(())
     }
 }

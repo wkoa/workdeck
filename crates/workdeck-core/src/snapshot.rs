@@ -24,6 +24,9 @@ use crate::workspace::{DocComment, DocRevisionRecord, DocSpace};
 /// Current serialization format version for [`PersistedWorkspaceSnapshot`].
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 
+/// Canonical workspace snapshot schema version alias (equal to [`SNAPSHOT_SCHEMA_VERSION`]).
+pub const WORKSPACE_SCHEMA_VERSION: u32 = SNAPSHOT_SCHEMA_VERSION;
+
 fn default_schema_version() -> u32 {
     1 // Before v2, snapshots could omit the version and operations entirely.
 }

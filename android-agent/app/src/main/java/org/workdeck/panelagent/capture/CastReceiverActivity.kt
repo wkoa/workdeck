@@ -18,6 +18,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.workdeck.panelagent.R
@@ -29,7 +31,6 @@ import org.workdeck.panelagent.protocol.CastStateReport
 import org.workdeck.panelagent.protocol.EncodedVideoFrame
 import org.workdeck.panelagent.protocol.VideoCodec
 import java.nio.ByteBuffer
-import java.security.SecureRandom
 
 /**
  * Full-screen wireless casting receiver for the Android conference panel.
@@ -41,6 +42,7 @@ import java.security.SecureRandom
  */
 class CastReceiverActivity : AppCompatActivity() {
     private lateinit var configStore: AgentConfigStore
+    private val pinPolicy: CastPinPolicy = AgentRuntimeState.castPinPolicy
 
     private lateinit var surfaceCastVideo: SurfaceView
     private lateinit var imageCastFrame: ImageView
@@ -112,10 +114,10 @@ class CastReceiverActivity : AppCompatActivity() {
 
         textCastRoomName.text = roomName
         val existingCode = intent.getStringExtra(EXTRA_CAST_CODE)
-        castCode = if (!existingCode.isNullOrBlank() && existingCode.length == 6) {
-            existingCode
+        castCode = if (existingCode != null && CastPinPolicy.isValidSixDigitPin(existingCode)) {
+            pinPolicy.adoptPin(existingCode)
         } else {
-            generateSixDigitCode()
+            pinPolicy.rotatePin()
         }
         textCastCode.text = formatCastCode(castCode)
 
@@ -147,11 +149,30 @@ class CastReceiverActivity : AppCompatActivity() {
                         renderIncomingFrame(frame)
                     }
                 }
+                launch {
+                    while (isActive) {
+                        val state = AgentRuntimeState.castReceiverState.value
+                        if (state.mode == CastReceiverMode.RECEIVER_READY && pinPolicy.isExpired()) {
+                            val rotated = pinPolicy.currentPin()
+                            if (rotated != castCode) {
+                                castCode = rotated
+                                textCastCode.text = formatCastCode(castCode)
+                                publishReceiverReady()
+                            }
+                        }
+                        delay(PIN_REFRESH_CHECK_INTERVAL_MS)
+                    }
+                }
             }
         }
     }
 
     private fun updateCastUi(state: CastReceiverState) {
+        val latestCode = state.castCode
+        if (latestCode != null && CastPinPolicy.isValidSixDigitPin(latestCode) && latestCode != castCode) {
+            castCode = latestCode
+            textCastCode.text = formatCastCode(castCode)
+        }
         when (state.mode) {
             CastReceiverMode.RECEIVING -> {
                 layoutCastStandby.visibility = View.GONE
@@ -351,8 +372,11 @@ class CastReceiverActivity : AppCompatActivity() {
         }
     }
 
+    fun verifyCastPin(candidate: String): CastPinVerificationResult =
+        pinPolicy.verifyPin(candidate)
+
     private fun rotateCastCode() {
-        castCode = generateSixDigitCode()
+        castCode = pinPolicy.rotatePin()
         textCastCode.text = formatCastCode(castCode)
         publishReceiverReady()
     }
@@ -410,11 +434,9 @@ class CastReceiverActivity : AppCompatActivity() {
         private const val TAG = "WorkdeckCastReceiver"
         const val EXTRA_CAST_CODE = "extra_cast_code"
         private const val DECODER_TIMEOUT_US = 10_000L
+        private const val PIN_REFRESH_CHECK_INTERVAL_MS = 15_000L
 
-        fun generateSixDigitCode(): String {
-            val number = SecureRandom().nextInt(1_000_000)
-            return String.format("%06d", number)
-        }
+        fun generateSixDigitCode(): String = CastPinPolicy.generateSixDigitPin()
 
         private fun formatCastCode(code: String): String =
             if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code

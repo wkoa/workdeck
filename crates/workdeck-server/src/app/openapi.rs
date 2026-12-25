@@ -1,0 +1,976 @@
+//! OpenAPI 3.1.0 discovery document for the Workdeck 1.0.0 GA HTTP control plane.
+
+use serde_json::{json, Map, Value};
+use workdeck_core::{WIRE_PROTOCOL_VERSION, WORKSPACE_SCHEMA_VERSION};
+
+/// Builds the Workdeck OpenAPI 3.1.0 specification JSON served at `GET /api/openapi.json`.
+pub(super) fn openapi_document() -> Value {
+    let mut paths = Map::new();
+    add_health_and_discovery_paths(&mut paths);
+    add_auth_paths(&mut paths);
+    add_workspace_and_messenger_paths(&mut paths);
+    add_mail_paths(&mut paths);
+    add_drive_and_files_paths(&mut paths);
+    add_docs_and_graph_paths(&mut paths);
+    add_tasks_approvals_calendar_paths(&mut paths);
+    add_panels_and_infra_paths(&mut paths);
+    add_personal_v4_paths(&mut paths);
+    add_admin_audit_and_copilot_paths(&mut paths);
+
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Workdeck Control Plane API",
+            "version": env!("CARGO_PKG_VERSION"),
+            "summary": "Workdeck 1.0.0 GA Agent-Native Office Workspace, Personal V4 Detached Authority, Wireless Casting, and Conference Panel API.",
+            "description": format!(
+                "Open-source MIT OR Apache-2.0 HTTP REST + WebSocket control plane (workspace schema v{}, panel wire protocol v{}).",
+                WORKSPACE_SCHEMA_VERSION,
+                WIRE_PROTOCOL_VERSION
+            ),
+            "license": {
+                "name": "MIT OR Apache-2.0"
+            }
+        },
+        "servers": [
+            {
+                "url": "/",
+                "description": "Current Workdeck server origin"
+            }
+        ],
+        "tags": [
+            { "name": "Health & Discovery", "description": "Service health, version diagnostics, OpenAPI schema, and Prometheus metrics." },
+            { "name": "Authentication", "description": "Session cookies, first-run setup, TOTP 2FA, password lifecycle, and OIDC PKCE S256 SSO." },
+            { "name": "Workspace & Messenger", "description": "Workspace summary, global search, channels, DMs, threads, reactions, and read receipts." },
+            { "name": "Enterprise Mail", "description": "Webmail folders, outbound SMTP relay, drafts, and authenticated inbound mail delivery." },
+            { "name": "Drive & Files", "description": "Shared team drive folders and content-addressed blob storage with HTTP Range support." },
+            { "name": "Docs & Graph", "description": "Collaborative spaces, revision-checked document patches, comments, history, and backlinks." },
+            { "name": "Tasks", "description": "Workspace Kanban tasks." },
+            { "name": "OA Approvals", "description": "Multi-stage approval templates, submissions, and decisions." },
+            { "name": "Calendar", "description": "Events, smart room conflict checks, RSVP updates, and RFC 5545 ICS export." },
+            { "name": "Panels & Casting", "description": "Conference panel fleet management, Cordon L0-L3 consent, Waybook SOPs, and Weir OTA verification." },
+            { "name": "Infrastructure & Ops", "description": "Domain DNS/DKIM management, managed servers, Tallier ledger, BOM/MRP, and LAN Drop." },
+            { "name": "Personal V4", "description": "Principal-local desk, inbox, governed rounds, G0-G5 goal chains, and detached authority verification." },
+            { "name": "Admin & Audit", "description": "Cryptographic Cordon & detached authority audit verification/export, backup/restore, and admin configuration." },
+            { "name": "Copilot & MCP", "description": "AI Copilot gateway and Model Context Protocol (MCP) JSON-RPC 2.0 endpoint." }
+        ],
+        "components": openapi_components(),
+        "paths": Value::Object(paths)
+    })
+}
+
+fn openapi_components() -> Value {
+    json!({
+        "securitySchemes": {
+            "sessionCookie": {
+                "type": "apiKey",
+                "in": "cookie",
+                "name": "workdeck_session",
+                "description": "HMAC-SHA256 signed HttpOnly session cookie issued by /api/auth/*."
+            },
+            "inboundMailToken": {
+                "type": "apiKey",
+                "in": "header",
+                "name": "X-Workdeck-Inbound-Token",
+                "description": "Shared secret token matching WORKDECK_INBOUND_MAIL_TOKEN compared in constant time."
+            }
+        },
+        "schemas": {
+            "ApiError": {
+                "type": "object",
+                "required": ["code", "error"],
+                "properties": {
+                    "code": { "type": "string" },
+                    "error": { "type": "string" }
+                }
+            },
+            "InboundMailInput": {
+                "type": "object",
+                "required": ["from_address", "to_addresses", "subject", "body"],
+                "properties": {
+                    "from_address": { "type": "string", "format": "email" },
+                    "to_addresses": { "type": "array", "items": { "type": "string", "format": "email" } },
+                    "cc_addresses": { "type": "array", "items": { "type": "string", "format": "email" } },
+                    "subject": { "type": "string" },
+                    "body": { "type": "string" },
+                    "message_id": { "type": ["string", "null"] },
+                    "in_reply_to": { "type": ["string", "null"] },
+                    "attachments": { "type": "array", "items": { "type": "object" } }
+                }
+            },
+            "AuditVerifyResponse": {
+                "type": "object",
+                "required": ["server_version", "verified_at", "cordon_audit", "authority_anchor"],
+                "properties": {
+                    "server_version": { "type": "string" },
+                    "verified_at": { "type": "string", "format": "date-time" },
+                    "cordon_audit": {
+                        "type": "object",
+                        "required": ["valid", "total_entries"],
+                        "properties": {
+                            "valid": { "type": "boolean" },
+                            "total_entries": { "type": "integer", "minimum": 0 },
+                            "head_hash": { "type": ["string", "null"] },
+                            "broken_at_index": { "type": ["integer", "null"] },
+                            "error": { "type": ["string", "null"] }
+                        }
+                    },
+                    "authority_anchor": {
+                        "type": "object",
+                        "required": ["configured", "all_valid", "scope_count", "total_records", "scopes"],
+                        "properties": {
+                            "configured": { "type": "boolean" },
+                            "all_valid": { "type": "boolean" },
+                            "key_id": { "type": "string" },
+                            "public_key_hex": { "type": "string" },
+                            "scope_count": { "type": "integer", "minimum": 0 },
+                            "total_records": { "type": "integer", "minimum": 0 },
+                            "scopes": { "type": "array", "items": { "type": "object" } }
+                        }
+                    }
+                }
+            },
+            "PersonalMutation": {
+                "type": "object",
+                "required": ["request_id", "expected_revision", "command"],
+                "properties": {
+                    "request_id": { "type": "string", "format": "uuid" },
+                    "expected_revision": { "type": "integer", "minimum": 0 },
+                    "command": { "type": "object" }
+                }
+            },
+            "SourceImpactSelection": {
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": { "type": "string", "enum": ["actual", "fixture"] },
+                    "note_id": { "type": "string", "format": "uuid" }
+                }
+            },
+            "GoalReviewSelection": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": ["string", "null"], "format": "uuid" },
+                    "version": { "type": ["integer", "null"], "minimum": 1 }
+                }
+            }
+        }
+    })
+}
+
+fn op(tag: &str, summary: &str, secured: bool, status: &str, desc: &str) -> Value {
+    let mut obj = Map::new();
+    obj.insert("tags".into(), json!([tag]));
+    obj.insert("summary".into(), json!(summary));
+    if secured {
+        obj.insert("security".into(), json!([{ "sessionCookie": [] }]));
+    }
+    let mut responses = Map::new();
+    responses.insert(status.into(), json!({ "description": desc }));
+    obj.insert("responses".into(), Value::Object(responses));
+    Value::Object(obj)
+}
+
+fn add_path(paths: &mut Map<String, Value>, route: &str, methods: Value) {
+    paths.insert(route.into(), methods);
+}
+
+fn add_health_and_discovery_paths(paths: &mut Map<String, Value>) {
+    let tag = "Health & Discovery";
+    add_path(
+        paths,
+        "/api/health",
+        json!({ "get": op(tag, "Liveness and version health check", false, "200", "Server healthy") }),
+    );
+    add_path(
+        paths,
+        "/api/version",
+        json!({ "get": op(tag, "Server version, protocol, schema, persistence, and uptime diagnostics", false, "200", "Version metadata") }),
+    );
+    add_path(
+        paths,
+        "/api/openapi.json",
+        json!({ "get": op(tag, "OpenAPI 3.1.0 API discovery document", false, "200", "OpenAPI 3.1.0 JSON document") }),
+    );
+    add_path(
+        paths,
+        "/metrics",
+        json!({ "get": op(tag, "Prometheus text exposition metrics", false, "200", "Prometheus metrics payload") }),
+    );
+}
+
+fn add_auth_paths(paths: &mut Map<String, Value>) {
+    let tag = "Authentication";
+    add_path(
+        paths,
+        "/api/auth/status",
+        json!({ "get": op(tag, "Return initialization, OIDC, registration policy, and current session status", false, "200", "Auth status") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/setup",
+        json!({ "post": op(tag, "Initialize workspace and first Owner account", false, "201", "Workspace initialized") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/login",
+        json!({ "post": op(tag, "Authenticate with email, password, and optional TOTP/recovery code", false, "200", "Session cookie issued") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/logout",
+        json!({ "post": op(tag, "Revoke current session, clear session cookie, and emit Clear-Site-Data", true, "200", "Logged out") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/register/request-code",
+        json!({ "post": op(tag, "Request 6-digit self-registration verification code", false, "200", "Verification code issued") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/register",
+        json!({ "post": op(tag, "Complete account registration via invite or verified email code", false, "201", "Account created") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/password/request-reset",
+        json!({ "post": op(tag, "Request password reset code", false, "200", "Reset request accepted") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/password/reset",
+        json!({ "post": op(tag, "Reset password and revoke prior user sessions", false, "200", "Password reset") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/password/change",
+        json!({ "post": op(tag, "Change authenticated user password", true, "200", "Password updated") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/totp/setup",
+        json!({ "post": op(tag, "Generate pending TOTP 2FA secret and otpauth URI", true, "200", "Pending TOTP secret") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/totp/enable",
+        json!({ "post": op(tag, "Verify TOTP code, enable 2FA, and return one-time recovery codes", true, "200", "TOTP enabled") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/totp/disable",
+        json!({ "post": op(tag, "Disable TOTP 2FA for authenticated account", true, "200", "TOTP disabled") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/oidc/start",
+        json!({ "get": op(tag, "Initiate OIDC Authorization Code + PKCE S256 login flow", false, "302", "Redirect to OIDC identity provider") }),
+    );
+    add_path(
+        paths,
+        "/api/auth/oidc/callback",
+        json!({ "get": op(tag, "Complete OIDC PKCE callback and issue Workdeck session cookie", false, "302", "Authenticated redirect to workspace") }),
+    );
+}
+
+fn add_workspace_and_messenger_paths(paths: &mut Map<String, Value>) {
+    let tag = "Workspace & Messenger";
+    add_path(
+        paths,
+        "/api/workspace/summary",
+        json!({ "get": op(tag, "Fetch workspace summary metrics and counts", true, "200", "Workspace summary") }),
+    );
+    add_path(
+        paths,
+        "/api/search",
+        json!({ "get": op(tag, "Global full-text search across workspace entities", true, "200", "Search results") }),
+    );
+    add_path(
+        paths,
+        "/api/channels",
+        json!({
+            "get": op(tag, "List workspace channels", true, "200", "Channel list"),
+            "post": op(tag, "Create a workspace channel", true, "201", "Channel created")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/channels/dm",
+        json!({ "post": op(tag, "Create or retrieve a direct message channel", true, "200", "Direct message channel") }),
+    );
+    add_path(
+        paths,
+        "/api/channels/{id}",
+        json!({ "patch": op(tag, "Update channel topic or metadata", true, "200", "Channel updated") }),
+    );
+    add_path(
+        paths,
+        "/api/messages",
+        json!({
+            "get": op(tag, "List channel messages with cursor pagination", true, "200", "Message page"),
+            "post": op(tag, "Post a channel or thread message", true, "201", "Message created")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/messages/{id}",
+        json!({
+            "patch": op(tag, "Edit an existing message", true, "200", "Message edited"),
+            "delete": op(tag, "Delete a message", true, "200", "Message deleted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/messages/{id}/replies",
+        json!({ "get": op(tag, "List thread replies for a message", true, "200", "Thread replies") }),
+    );
+    add_path(
+        paths,
+        "/api/messages/{id}/reactions",
+        json!({ "post": op(tag, "Toggle an emoji reaction on a message", true, "200", "Updated reactions") }),
+    );
+    add_path(
+        paths,
+        "/api/messages/{id}/read",
+        json!({ "post": op(tag, "Record a message read receipt", true, "200", "Read receipt recorded") }),
+    );
+}
+
+fn add_mail_paths(paths: &mut Map<String, Value>) {
+    let tag = "Enterprise Mail";
+    add_path(
+        paths,
+        "/api/mail",
+        json!({ "get": op(tag, "List mail messages in user mailbox folders", true, "200", "Mailbox listing and unread count") }),
+    );
+    add_path(
+        paths,
+        "/api/mail/send",
+        json!({ "post": op(tag, "Send internal or SMTP-relayed enterprise email", true, "201", "Email sent") }),
+    );
+    add_path(
+        paths,
+        "/api/mail/drafts",
+        json!({ "post": op(tag, "Save an email draft", true, "201", "Draft saved") }),
+    );
+    add_path(
+        paths,
+        "/api/mail/inbound",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Deliver inbound email via X-Workdeck-Inbound-Token or Admin/Owner session",
+                "security": [{ "inboundMailToken": [] }, { "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/InboundMailInput" }
+                        }
+                    }
+                },
+                "responses": {
+                    "201": { "description": "Inbound email delivered (deduplicated per recipient Message-ID)" },
+                    "401": { "description": "Missing or invalid inbound token" },
+                    "404": { "description": "No matching active local mailbox recipient" },
+                    "503": { "description": "Inbound mail webhook token not configured" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/mail/{id}",
+        json!({
+            "patch": op(tag, "Update mail read/starred/folder flags", true, "200", "Mail updated"),
+            "delete": op(tag, "Delete a mail message", true, "200", "Mail deleted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/mail/{id}/to-task",
+        json!({ "post": op(tag, "Convert an email into a workspace Kanban task", true, "201", "Task created from email") }),
+    );
+    add_path(
+        paths,
+        "/api/mail/{id}/forward-channel",
+        json!({ "post": op(tag, "Forward an email summary into a workspace channel", true, "201", "Forwarded to channel") }),
+    );
+}
+
+fn add_drive_and_files_paths(paths: &mut Map<String, Value>) {
+    let tag = "Drive & Files";
+    add_path(
+        paths,
+        "/api/drive/folders",
+        json!({
+            "get": op(tag, "List team drive folders", true, "200", "Folders"),
+            "post": op(tag, "Create a team drive folder", true, "201", "Folder created")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/drive/folders/{id}",
+        json!({ "delete": op(tag, "Delete a team drive folder", true, "200", "Folder deleted") }),
+    );
+    add_path(
+        paths,
+        "/api/drive/files",
+        json!({
+            "get": op(tag, "List drive files", true, "200", "Drive files"),
+            "post": op(tag, "Register a content-addressed file in Drive", true, "201", "Drive file registered")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/drive/files/{id}",
+        json!({
+            "patch": op(tag, "Rename or move a drive file", true, "200", "Drive file updated"),
+            "delete": op(tag, "Delete a drive file record", true, "200", "Drive file deleted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/files",
+        json!({ "post": op(tag, "Upload a base64-encoded content-addressed blob", true, "201", "Blob uploaded") }),
+    );
+    add_path(
+        paths,
+        "/api/files/stream",
+        json!({ "post": op(tag, "Stream-upload a raw binary content-addressed blob", true, "201", "Blob uploaded") }),
+    );
+    add_path(
+        paths,
+        "/api/files/{blob_id}",
+        json!({ "get": op(tag, "Download a content-addressed blob with HTTP Range 206 support", true, "200", "Blob content") }),
+    );
+}
+
+fn add_docs_and_graph_paths(paths: &mut Map<String, Value>) {
+    let tag = "Docs & Graph";
+    add_path(
+        paths,
+        "/api/docs/spaces",
+        json!({
+            "get": op(tag, "List document spaces", true, "200", "Spaces"),
+            "post": op(tag, "Create a document space", true, "201", "Space created")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/docs",
+        json!({ "get": op(tag, "List documents", true, "200", "Documents") }),
+    );
+    add_path(
+        paths,
+        "/api/docs/import-markdown",
+        json!({ "post": op(tag, "Import Markdown into a Workgraph document", true, "201", "Document imported") }),
+    );
+    add_path(
+        paths,
+        "/api/docs/{id}",
+        json!({ "get": op(tag, "Get document content and metadata", true, "200", "Document") }),
+    );
+    add_path(
+        paths,
+        "/api/docs/{id}/patch",
+        json!({ "post": op(tag, "Apply an optimistic-concurrency document patch", true, "200", "Document patched") }),
+    );
+    add_path(
+        paths,
+        "/api/docs/{id}/comments",
+        json!({
+            "get": op(tag, "List comments on a document", true, "200", "Comments"),
+            "post": op(tag, "Add a comment to a document", true, "201", "Comment added")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/docs/{id}/history",
+        json!({ "get": op(tag, "List document revision history", true, "200", "Revision history") }),
+    );
+    add_path(
+        paths,
+        "/api/graph/backlinks",
+        json!({ "get": op(tag, "Resolve Workgraph backlinks for an entity reference", true, "200", "Backlinks") }),
+    );
+}
+
+fn add_tasks_approvals_calendar_paths(paths: &mut Map<String, Value>) {
+    add_path(
+        paths,
+        "/api/tasks",
+        json!({
+            "get": op("Tasks", "List workspace Kanban tasks", true, "200", "Task list"),
+            "post": op("Tasks", "Create a workspace Kanban task", true, "201", "Task created")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/tasks/{id}",
+        json!({
+            "patch": op("Tasks", "Update task status, assignee, or fields", true, "200", "Task updated"),
+            "delete": op("Tasks", "Delete a workspace task", true, "200", "Task deleted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/approvals/templates",
+        json!({ "get": op("OA Approvals", "List OA approval templates", true, "200", "Approval templates") }),
+    );
+    add_path(
+        paths,
+        "/api/approvals",
+        json!({
+            "get": op("OA Approvals", "List OA approval instances", true, "200", "Approvals"),
+            "post": op("OA Approvals", "Submit a multi-stage OA approval request", true, "201", "Approval submitted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/approvals/{id}/decide",
+        json!({ "post": op("OA Approvals", "Approve or reject an active OA approval stage", true, "200", "Stage decided") }),
+    );
+    add_path(
+        paths,
+        "/api/approvals/{id}/cancel",
+        json!({ "post": op("OA Approvals", "Cancel a pending OA approval request", true, "200", "Approval cancelled") }),
+    );
+    add_path(
+        paths,
+        "/api/calendar/events",
+        json!({
+            "get": op("Calendar", "List calendar events", true, "200", "Events"),
+            "post": op("Calendar", "Create a calendar event with room conflict validation", true, "201", "Event created")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/calendar/events/{id}",
+        json!({
+            "patch": op("Calendar", "Update a calendar event", true, "200", "Event updated"),
+            "delete": op("Calendar", "Delete a calendar event", true, "200", "Event deleted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/calendar/events/{id}/rsvp",
+        json!({ "post": op("Calendar", "Record an attendee RSVP for a calendar event", true, "200", "RSVP updated") }),
+    );
+    add_path(
+        paths,
+        "/api/calendar/events/{id}/ics",
+        json!({ "get": op("Calendar", "Export an RFC 5545 ICS calendar invite", true, "200", "text/calendar ICS file") }),
+    );
+}
+
+fn add_panels_and_infra_paths(paths: &mut Map<String, Value>) {
+    let panels = "Panels & Casting";
+    add_path(
+        paths,
+        "/api/panels",
+        json!({ "get": op(panels, "List managed conference panels and live telemetry", true, "200", "Panels") }),
+    );
+    add_path(
+        paths,
+        "/api/panels/provisioning-bundle",
+        json!({ "post": op(panels, "Generate a conference panel provisioning bundle", true, "200", "Provisioning bundle") }),
+    );
+    add_path(
+        paths,
+        "/api/actions",
+        json!({ "get": op(panels, "List registered Cordon L0-L3 actions and risk tiers", true, "200", "Action catalog") }),
+    );
+    add_path(
+        paths,
+        "/api/panels/{id}/invoke",
+        json!({ "post": op(panels, "Invoke a Cordon-gated panel or casting action", true, "200", "Executed or L2 consent prompt") }),
+    );
+    add_path(
+        paths,
+        "/api/consents",
+        json!({ "get": op(panels, "List pending Cordon L2 human consent requests", true, "200", "Pending consents") }),
+    );
+    add_path(
+        paths,
+        "/api/consents/{request_id}/resolve",
+        json!({ "post": op(panels, "Approve or reject a pending Cordon L2 consent prompt", true, "200", "Consent resolved") }),
+    );
+    add_path(
+        paths,
+        "/api/sops",
+        json!({ "get": op(panels, "List registered Waybook SOP definitions", true, "200", "SOP catalog") }),
+    );
+    add_path(
+        paths,
+        "/api/sops/run",
+        json!({ "post": op(panels, "Execute a global Waybook SOP", true, "200", "SOP run result") }),
+    );
+    add_path(
+        paths,
+        "/api/panels/{id}/sop/run",
+        json!({ "post": op(panels, "Execute a Waybook SOP targeting a conference panel", true, "200", "SOP run result") }),
+    );
+    add_path(
+        paths,
+        "/api/sop/pending",
+        json!({ "get": op(panels, "List paused Waybook SOP checkpoints", true, "200", "Pending SOP runs") }),
+    );
+    add_path(
+        paths,
+        "/api/sop/runs/{run_id}/resume",
+        json!({ "post": op(panels, "Resume a paused Waybook SOP run", true, "200", "SOP resumed") }),
+    );
+    add_path(
+        paths,
+        "/api/ota/demo-manifest",
+        json!({ "get": op(panels, "Fetch signed Weir OTA release manifest", true, "200", "Signed OTA manifest") }),
+    );
+    add_path(
+        paths,
+        "/api/ota/verify",
+        json!({ "post": op(panels, "Verify Ed25519 signature, anti-rollback, and split-APK policy on a Weir OTA manifest", true, "200", "OTA verification report") }),
+    );
+
+    let infra = "Infrastructure & Ops";
+    add_path(
+        paths,
+        "/api/infra/domains",
+        json!({
+            "get": op(infra, "List managed mail/workspace domains", true, "200", "Managed domains"),
+            "post": op(infra, "Create or update a managed domain", true, "201", "Domain upserted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/infra/domains/{id}",
+        json!({ "delete": op(infra, "Delete a managed domain", true, "200", "Domain deleted") }),
+    );
+    add_path(
+        paths,
+        "/api/infra/domains/{id}/audit",
+        json!({ "post": op(infra, "Audit MX/SPF/DKIM/DMARC DNS records", true, "200", "DNS audit report") }),
+    );
+    add_path(
+        paths,
+        "/api/infra/domains/{id}/apply-dns",
+        json!({ "post": op(infra, "Apply recommended DNS records", true, "200", "DNS reconciliation result") }),
+    );
+    add_path(
+        paths,
+        "/api/infra/domains/{id}/rotate-dkim",
+        json!({ "post": op(infra, "Rotate DKIM selector and keypair", true, "200", "DKIM rotated") }),
+    );
+    add_path(
+        paths,
+        "/api/infra/servers",
+        json!({
+            "get": op(infra, "List managed infrastructure servers", true, "200", "Managed servers"),
+            "post": op(infra, "Create or update a managed server", true, "201", "Server upserted")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/infra/servers/{id}",
+        json!({ "delete": op(infra, "Delete a managed server", true, "200", "Server deleted") }),
+    );
+    add_path(
+        paths,
+        "/api/infra/servers/{id}/probe",
+        json!({ "post": op(infra, "Probe server health endpoint", true, "200", "Probe result") }),
+    );
+    add_path(
+        paths,
+        "/api/infra/servers/{id}/restart-service",
+        json!({ "post": op(infra, "Trigger allowlisted service restart hook", true, "200", "Restart hook outcome") }),
+    );
+    add_path(
+        paths,
+        "/api/infra/invoke",
+        json!({ "post": op(infra, "Invoke a Cordon-gated infrastructure action", true, "200", "Executed or L2 consent") }),
+    );
+    add_path(
+        paths,
+        "/api/ops/overview",
+        json!({ "get": op(infra, "Get Tallier ledger, BOM/MRP, and OPC operations overview", true, "200", "Ops overview") }),
+    );
+    add_path(
+        paths,
+        "/api/ops/bom/import-csv",
+        json!({ "post": op(infra, "Import BOM CSV rows into Tallier BOM engine", true, "200", "BOM imported") }),
+    );
+    add_path(
+        paths,
+        "/api/ops/bom/plan-shortages",
+        json!({ "post": op(infra, "Calculate BOM material shortages", true, "200", "Shortage plan") }),
+    );
+    add_path(
+        paths,
+        "/api/ops/stock/receive",
+        json!({ "post": op(infra, "Record stock receipt into inventory", true, "200", "Stock received") }),
+    );
+    add_path(
+        paths,
+        "/api/ops/ledger/entries",
+        json!({ "post": op(infra, "Post a balanced double-entry journal entry", true, "200", "Journal posted") }),
+    );
+    add_path(
+        paths,
+        "/api/ops/projects/{project_id}/pnl",
+        json!({ "get": op(infra, "Compute integer-minor-unit project profit & loss report", true, "200", "Project P&L") }),
+    );
+}
+
+fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
+    let tag = "Personal V4";
+    add_path(
+        paths,
+        "/api/personal",
+        json!({ "get": op(tag, "Read owner-local Personal V4 desk including detached authority anchor status", true, "200", "Owner-local desk state and AuthorityScopeStatus") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/commands",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Submit an idempotent Personal V4 mutation (returns 202 when L2 consent is required)",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/PersonalMutation" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Mutation committed" },
+                    "202": { "description": "L2 human consent prompt" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/confirm",
+        json!({ "post": op(tag, "Approve or decline a pending Personal V4 L2 consent prompt", true, "200", "Decision executed or declined") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/source-impact",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Evaluate metadata-only source withdrawal impact and detached anti-rollback verification",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/SourceImpactSelection" }
+                        }
+                    }
+                },
+                "responses": { "200": { "description": "SourceImpact report" } }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/goal-review",
+        json!({
+            "post": {
+                "tags": [tag],
+                "summary": "Review owner-local G0-G5 goal chain against detached cryptographic authority anchor (never grants execution authority)",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/GoalReviewSelection" }
+                        }
+                    }
+                },
+                "responses": { "200": { "description": "GoalReview report" } }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/personal/plan-preview",
+        json!({ "post": op(tag, "Read-only intent candidate preview for a captured note", true, "200", "Intent preview") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/dated-preview",
+        json!({ "post": op(tag, "Evaluate dated internal round attestations at an explicit RFC 3339 instant", true, "200", "Dated preview") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/compare-rounds",
+        json!({ "post": op(tag, "Compare two recorded personal rounds", true, "200", "Round comparison") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/improvement-preview",
+        json!({ "post": op(tag, "Read governed improvement review preview", true, "200", "Improvement preview") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/workflows",
+        json!({ "get": op(tag, "Inspect workflow observations (admin scope required)", true, "200", "Workflow observations") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/suggest",
+        json!({ "post": op(tag, "Request a read-only local model suggestion for a note", true, "200", "Local suggestion") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/magpie",
+        json!({ "post": op(tag, "List available local gateway models", true, "200", "Model catalog") }),
+    );
+    add_path(
+        paths,
+        "/api/personal/batch",
+        json!({ "post": op(tag, "Estimate batch material shortages without committing spend", true, "200", "Batch estimate") }),
+    );
+}
+
+fn add_admin_audit_and_copilot_paths(paths: &mut Map<String, Value>) {
+    let admin = "Admin & Audit";
+    add_path(
+        paths,
+        "/api/audit",
+        json!({ "get": op(admin, "List Cordon SHA-256 hash-chained audit entries", true, "200", "Audit entries") }),
+    );
+    add_path(
+        paths,
+        "/api/audit/verify",
+        json!({ "get": op(admin, "Verify Cordon audit hash chain integrity", true, "200", "Verification status") }),
+    );
+    add_path(
+        paths,
+        "/api/admin/audit/verify",
+        json!({
+            "get": {
+                "tags": [admin],
+                "summary": "Cryptographically verify both Cordon SHA-256 audit log and detached Ed25519 authority anchor (Admin/Owner only)",
+                "security": [{ "sessionCookie": [] }],
+                "responses": {
+                    "200": {
+                        "description": "Detailed cryptographic verification report",
+                        "content": {
+                            "application/json": {
+                                "schema": { "$ref": "#/components/schemas/AuditVerifyResponse" }
+                            }
+                        }
+                    },
+                    "403": { "description": "Admin or Owner role required" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/admin/audit/export",
+        json!({
+            "get": {
+                "tags": [admin],
+                "summary": "Export full Cordon audit entries plus trailing verification_summary line as NDJSON (Admin/Owner only)",
+                "security": [{ "sessionCookie": [] }],
+                "responses": {
+                    "200": {
+                        "description": "NDJSON audit export stream",
+                        "content": {
+                            "application/x-ndjson": {
+                                "schema": { "type": "string" }
+                            }
+                        }
+                    },
+                    "403": { "description": "Admin or Owner role required" }
+                }
+            }
+        }),
+    );
+    add_path(
+        paths,
+        "/api/admin/export",
+        json!({ "get": op(admin, "Export SHA-256 verified workspace backup bundle (Admin/Owner only)", true, "200", "VerifiedBackupBundle") }),
+    );
+    add_path(
+        paths,
+        "/api/admin/restore",
+        json!({ "post": op(admin, "Verify and restore a workspace backup bundle (Admin/Owner only)", true, "200", "Workspace restored") }),
+    );
+    add_path(
+        paths,
+        "/api/admin/compact",
+        json!({ "post": op(admin, "Compact workspace storage journal (Admin/Owner only)", true, "200", "Storage compacted") }),
+    );
+    add_path(
+        paths,
+        "/api/admin/storage",
+        json!({ "get": op(admin, "Inspect workspace storage and blob metrics (Admin/Owner only)", true, "200", "Storage statistics") }),
+    );
+    add_path(
+        paths,
+        "/api/admin/sso",
+        json!({
+            "get": op(admin, "Read OIDC SSO configuration", true, "200", "OIDC config"),
+            "put": op(admin, "Update OIDC SSO configuration", true, "200", "OIDC config updated")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/admin/registration",
+        json!({
+            "get": op(admin, "Read self-registration policy", true, "200", "Registration policy"),
+            "put": op(admin, "Update self-registration policy", true, "200", "Policy updated")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/admin/mail-server",
+        json!({
+            "get": op(admin, "Read enterprise mail server configuration", true, "200", "Mail server config"),
+            "put": op(admin, "Update enterprise mail server configuration", true, "200", "Mail server config updated")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/admin/mail-server/test",
+        json!({ "post": op(admin, "Probe configured outbound SMTP server", true, "200", "SMTP probe report") }),
+    );
+    add_path(
+        paths,
+        "/api/admin/llm",
+        json!({
+            "get": op(admin, "Read LLM Copilot provider configuration", true, "200", "LLM provider config"),
+            "put": op(admin, "Update LLM Copilot provider configuration", true, "200", "LLM config updated")
+        }),
+    );
+    add_path(
+        paths,
+        "/api/admin/llm/test",
+        json!({ "post": op(admin, "Test configured LLM Copilot endpoint", true, "200", "LLM probe report") }),
+    );
+
+    let copilot = "Copilot & MCP";
+    add_path(
+        paths,
+        "/api/copilot/status",
+        json!({ "get": op(copilot, "Get AI Copilot availability and configuration status", true, "200", "Copilot status") }),
+    );
+    add_path(
+        paths,
+        "/api/copilot/chat",
+        json!({ "post": op(copilot, "Send a message to the Workdeck AI Copilot", true, "200", "Copilot reply") }),
+    );
+    add_path(
+        paths,
+        "/api/mcp",
+        json!({ "post": op(copilot, "Model Context Protocol (MCP) JSON-RPC 2.0 gateway", true, "200", "JSON-RPC 2.0 response") }),
+    );
+}

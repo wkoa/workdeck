@@ -2,6 +2,44 @@
 
 All notable changes to Workdeck are documented in this file.
 
+## [1.0.0] - 2026-12-25
+
+General Availability (`1.0.0` GA) release of Workdeck across Server + Web/PWA, Native Desktop (Tauri 2), and Android Conference Panel Agent (`MIT OR Apache-2.0`), built on **`wkoa/trestle` `1.0.0`** (MSRV Rust `1.89`):
+
+- **Foundation & Workspace Alignment (`Cargo.toml`, `wkoa/trestle` `1.0.0`)**:
+  - Upgraded all `wkoa/trestle` foundation dependencies from `0.1.0` to **`1.0.0`** (including `workgraph-schema` `authority_log`, `weir-manifest`, `telepane-desktop`, `ferry-lan`, `base64 = "0.23"`, and the crate rename `agent-runtime-cli` → **`trestle-agent-cli`**).
+  - Bumped workspace MSRV to Rust **`1.89`** while maintaining strict `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"`, `clippy::panic = "deny"`, and zero copyleft dependencies.
+- **Storage & Detached Anti-Rollback Persistence (`workdeck-storage`)**:
+  - Added physically detached `DetachedAnchorStore` (`detached.rs`) enforcing lexical and canonical path isolation (`ensure_detached_from` / `StorageError::AuthorityAnchorConflict`) so `--authority-dir` can never equal, nest inside, or contain `--data-dir` (including across symlinks), with Unix `0700`/`0600` permissions, lock-protected atomic head writes, and fsynced append-only NDJSON record streams.
+  - Added explicit storage schema versioning (`CURRENT_STORAGE_SCHEMA_VERSION = 1`, `validate_schema_version`) and single-lock `AtomicJsonStore::load_or_migrate` for automatic forward migration of legacy `v0.5.0` snapshots (`schema_version` `0 → 1`) with fail-closed rejection (`StorageError::UnsupportedSchemaVersion`) of unknown future versions.
+- **Core Collaboration, Authority Anchor & Cryptographic Audit (`workdeck-core`)**:
+  - Added `AuthorityAnchorManager` (`authority.rs`) backed by `workgraph_schema::authority_log` for Ed25519-signed heads and SHA-256 hash-chained `AuthorityRecord` streams outside `--data-dir`, exposing per-scope verification (`AuthorityScopeStatus`) and aggregated audits (`AuthorityAuditSummary`).
+  - Added Inbound Enterprise Mail domain delivery (`InboundMailInput`, `MailDeliveryMode::SmtpInbound`, `deliver_inbound_mail`) with RFC 5322 `Message-ID` per-recipient idempotent deduplication, `In-Reply-To` thread continuation, strict CRLF/NUL/recipient/size validation (`1 MiB` body, `100` recipients, `32` attachments), and SHA-256 `Cordon` audit logging.
+  - Added detailed SHA-256 audit hash-chain verification (`AuditChainVerification::verify_entries` / `WorkdeckState::verify_audit_chain_detailed`) returning `valid`, `total_entries`, `head_hash`, `broken_at_index`, and diagnostic `error`.
+  - Maintained automatic forward compatibility from `v0.5.0` workspace snapshots (`schema_version` omitted / `0` / `1`) to `WORKSPACE_SCHEMA_VERSION = 2` while failing closed on unsupported future versions without mutating live state.
+- **Personal & OPC Agent-Native V4 (`workdeck-core::personal`, `workdeck-server`)**:
+  - Expanded versioned owner goal declarations to the full **`G0–G5`** hierarchy (`G0` Value → `G1` Mission → `G2` Strategy → `G3` Phase → `G4` Task → `G5` Action) with monotonic parent boundary containment, exact-version L2 approve/withdraw, and independent criteria retention at each level.
+  - Integrated `AuthorityAnchorManager` into `Desk::goal_review_with_anchor` (`AnchoredGoalChainHost` driving `workgraph_schema::goal_chain::inspect_chain`) and `Desk::source_impact_with_anchor` (live `RevocationGraph` audit + rollback detection when a restored snapshot resurrects withdrawn notes or lags behind the detached authority head), returning `detached_authority_verified` or `rollback_detected`.
+  - Preserved honest unanchored defaults (`currentness_unknown` / `independent_head_unavailable`, `can_resolve = false`) when `--authority-dir` is not configured, and guaranteed read-only goal review never auto-issues execution authorization (`execution_authorization_issued = false`).
+- **Server, OpenAPI 3.1, Inbound Mail & HTTP Security (`workdeck-server`)**:
+  - Added `--authority-dir` / `WORKDECK_AUTHORITY_DIR` detached authority anchor configuration with fail-closed startup separation checks against `--data-dir`.
+  - Added authenticated Inbound Enterprise Mail Webhook (`POST /api/mail/inbound` supporting constant-time `X-Workdeck-Inbound-Token` or HMAC-SHA256 signed relay verification with live `/ws/workspace` inbox updates).
+  - Added OpenAPI 3.1 machine-readable API discovery (`GET /api/openapi.json`), Cryptographic Audit Verification & SIEM Export (`GET /api/admin/audit/verify`, `GET /api/admin/audit/export`; legacy `GET /api/audit/verify` preserved), and backup endpoint (`GET /api/admin/backup` alongside `GET /api/admin/export`).
+  - Strengthened HTTP browser isolation with `Clear-Site-Data: "cookies", "storage"` on `POST /api/auth/logout`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, per-request CSP nonces, and Service Worker delivery (`GET /sw.js`).
+- **Web & Installable PWA (`web/`)**:
+  - Added installable PWA Service Worker (`/sw.js`, `/manifest.webmanifest`, `/icon.svg`) alongside compiled-in single-binary embedding and zero-`innerHTML` bilingual (`中文` / `English`) UI across all 11 Team Office Suite modules and the Personal & OPC V4 workspace (`#today`).
+- **Native Desktop Client — Tauri 2 (`desktop-tauri/`, `v1.0.0`)**:
+  - Upgraded `workdeck-desktop` to **`v1.0.0`** with **`Weir`** Ed25519 signed release manifest verifier (`updater.rs` / `weir-manifest 1.0.0` / `verify_release_manifest` IPC), **`Telepane`** Attended Remote Assistance capability reporting and one-use `tp1/...` invite validation (`remote_assist.rs` / `telepane-desktop 1.0.0` on macOS & Windows with compile-safe Linux stub and `Zeroizing` secret buffers), and **`Ferry`** LocalSend v2 LAN Drop (`ferry-lan 1.0.0`).
+  - Updated the zero-build bilingual launcher (`launcher/`) with `v1.0.0 GA` status and on-demand Weir & Telepane diagnostic panels.
+- **Android Conference Panel Agent (`android-agent/`, `v1.0.0`, `versionCode = 10000`)**:
+  - Upgraded `org.workdeck.panelagent` to **`versionName = "1.0.0"`**, **`versionCode = 10000`** with R8/ProGuard keep rules (`proguard-rules.pro`) preserving wire protocol DTOs, JNI `RustBridge`, and manifest components.
+  - Added 24/7 WebSocket watchdog with bounded jittered exponential backoff (`ReconnectBackoffPolicy`: `1s → 60s ±20%`, raising `DEGRADED` status after `>= 5` consecutive failures and reporting `connection_degraded` / `consecutive_reconnect_failures` via `panel.health.inspect`).
+  - Added hardened wireless Cast PIN lifecycle (`CastPinPolicy`: `SecureRandom` 6-digit PINs, 15-minute standby TTL auto-rotation, constant-time `MessageDigest.isEqual` verification, and 60-second lockout after 5 consecutive failures), backed by JVM unit tests (`ReconnectBackoffPolicyTest`, `CastPinPolicyTest`).
+- **Deployment, Upgrade & CI/CD (`deploy/`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/`, `docs/`)**:
+  - Updated `Dockerfile`, `docker-compose.yml`, `deploy/docker-compose.prod.yml`, and `deploy/Caddyfile` to mount physically separate `workdeck_data` (`/var/lib/workdeck-data`) and `workdeck_authority` (`/var/lib/workdeck-authority`) volumes and forward `X-Forwarded-Proto`/`X-Forwarded-Host`/`X-Real-IP`.
+  - Upgraded GitHub Actions CI & 3-platform release workflows (`actions/checkout@v7`, `setup-node@v7`, `setup-java@v6`, `setup-gradle@v5`, `upload-artifact@v7`, `download-artifact@v8`, `v1.0.0` default tag, `web/sw.js` syntax check, and `scripts/publish_crates.py` `1.0.0` staging).
+  - Published [`docs/UPGRADING-TO-1.0.md`](docs/UPGRADING-TO-1.0.md), [`docs/API-REFERENCE.md`](docs/API-REFERENCE.md), and `1.0.0` GA updates across [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md), [`README.md`](README.md), and the V4 governance guides.
+
 ## [0.5.0] - 2026-12-24
 
 Complete Account Registration Closure, Built-in Enterprise Mail, Shared Team Drive, Message Read Receipts, and **In-App Server/Domain/Mail Configuration with Autonomous Agent Maintenance** (`MIT OR Apache-2.0`):

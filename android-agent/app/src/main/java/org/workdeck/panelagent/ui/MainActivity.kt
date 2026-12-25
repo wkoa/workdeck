@@ -373,12 +373,14 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     AgentRuntimeState.connection.collect { status ->
-                        badgeConnectionStatus.text = status.state.name
-                        val colorRes = when (status.state) {
-                            ConnectionState.CONNECTED -> R.color.accent_success
-                            ConnectionState.CONNECTING -> R.color.accent_warning
-                            ConnectionState.ERROR -> R.color.accent_danger
-                            ConnectionState.DISCONNECTED -> R.color.text_secondary
+                        val showDegraded = status.isDegraded && status.state == ConnectionState.CONNECTING
+                        badgeConnectionStatus.text = if (showDegraded) "DEGRADED" else status.state.name
+                        val colorRes = when {
+                            showDegraded -> R.color.accent_danger
+                            status.state == ConnectionState.CONNECTED -> R.color.accent_success
+                            status.state == ConnectionState.CONNECTING -> R.color.accent_warning
+                            status.state == ConnectionState.ERROR -> R.color.accent_danger
+                            else -> R.color.text_secondary
                         }
                         badgeConnectionStatus.setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
                         textConnectionDetail.text = status.detail

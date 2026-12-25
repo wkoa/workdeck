@@ -66,6 +66,52 @@ const STRINGS = {
     probeLatencyUnit: ' ms',
     probeHealthySuffix: ' (/api/health OK)',
     probeFailedPrefix: 'Connection check failed: ',
+    remoteAssistChecking: 'Remote Assist: Checking...',
+    remoteAssistSupportedPrefix: 'Remote Assist: ',
+    remoteAssistReadySuffix: ' Ready',
+    remoteAssistUnsupportedPrefix: 'Remote Assist: Unavailable (',
+    remoteAssistUnsupportedSuffix: ')',
+    utilitiesHeading: 'Desktop Security & Diagnostics',
+    updaterSummaryLabel: 'Verify Signed Release Manifest (Weir Ed25519)',
+    updaterSummaryPill: 'Ed25519 · SHA-256',
+    updaterDesc: 'Cryptographically verify a signed Weir release manifest using a pinned Ed25519 public key, enforcing channel pinning, freshness window, monotonic SemVer anti-downgrade, and target artifact SHA-256 checks.',
+    labelUpdaterChannel: 'Expected Channel',
+    labelUpdaterArch: 'Expected Arch',
+    labelUpdaterCurrentVersion: 'Current Version',
+    labelUpdaterKeyHex: 'Pinned Ed25519 Verifying Key (64-char hex)',
+    placeholderUpdaterKeyHex: '64 lowercase hex characters',
+    labelUpdaterManifestJson: 'Signed Release Manifest JSON',
+    btnVerifyManifest: 'Verify Signed Manifest',
+    btnVerifyingManifest: 'Verifying...',
+    btnClear: 'Clear',
+    updaterVerifiedUpgrade: 'Verified · Update available: ',
+    updaterVerifiedCurrent: 'Verified · Already up to date: ',
+    updaterFailedPrefix: 'Manifest verification failed: ',
+    updaterArtifactLabel: 'Artifact: ',
+    updaterSha256Label: 'SHA-256: ',
+    updaterSizeLabel: 'Size: ',
+    updaterBytesUnit: ' bytes',
+    updaterMissingFields: 'Enter the expected channel, architecture, pinned Ed25519 public key, and signed manifest JSON.',
+    assistSummaryLabel: 'Attended Remote Assistance (Telepane)',
+    assistSupportedPill: 'Supported',
+    assistUnsupportedPill: 'Unsupported on this OS',
+    assistFallbackNotes: 'Attended single-display remote assistance enforces interactive host consent and restricts sessions to private LANs or explicitly allowlisted 100.64.0.0/10 overlay peers.',
+    labelAssistPlatform: 'Platform',
+    labelAssistConsent: 'Consent Policy',
+    assistConsentRequired: 'Interactive per-session consent required',
+    labelAssistNetwork: 'Network Boundary',
+    assistNetworkPrivateOnly: 'Private LAN or explicit 100.64.0.0/10 overlay only',
+    labelAssistInvite: 'One-Use Invitation Code',
+    placeholderAssistInvite: 'tp1/<private-ipv4>:<port>/<key>',
+    labelAssistOverlayPeers: 'Allowed Overlay Peers (optional, comma-separated)',
+    btnValidateInvite: 'Validate Invitation',
+    btnValidatingInvite: 'Validating...',
+    assistInviteRequired: 'Paste a Telepane one-use invitation code to validate.',
+    assistInviteValidPrefix: 'Valid invitation · Target endpoint: ',
+    assistScopeLabel: 'Network scope: ',
+    assistScopePrivateLan: 'Private LAN',
+    assistScopeCgnatOverlay: 'Allowlisted CGNAT Overlay (100.64.0.0/10)',
+    assistInviteInvalidPrefix: 'Invitation rejected: ',
   },
   zh: {
     docTitle: 'Workdeck 桌面启动器',
@@ -127,6 +173,52 @@ const STRINGS = {
     probeLatencyUnit: ' ms',
     probeHealthySuffix: '（/api/health 正常）',
     probeFailedPrefix: '连通性检测失败：',
+    remoteAssistChecking: '远程协助：检测中...',
+    remoteAssistSupportedPrefix: '远程协助：',
+    remoteAssistReadySuffix: ' 已就绪',
+    remoteAssistUnsupportedPrefix: '远程协助：当前系统不可用（',
+    remoteAssistUnsupportedSuffix: '）',
+    utilitiesHeading: '桌面安全校验与诊断',
+    updaterSummaryLabel: '验证签名发布清单（Weir Ed25519）',
+    updaterSummaryPill: 'Ed25519 · SHA-256',
+    updaterDesc: '使用固定 Ed25519 公钥对 Weir 签名发布清单进行严格验签，强制校验发布通道、有效期窗口、SemVer 防降级及目标平台安装包 SHA-256 摘要。',
+    labelUpdaterChannel: '目标发布通道',
+    labelUpdaterArch: '目标架构',
+    labelUpdaterCurrentVersion: '当前版本号',
+    labelUpdaterKeyHex: '固定 Ed25519 验证公钥（64 位十六进制）',
+    placeholderUpdaterKeyHex: '64 位十六进制 Ed25519 公钥',
+    labelUpdaterManifestJson: '签名发布清单 JSON',
+    btnVerifyManifest: '验证签名发布清单',
+    btnVerifyingManifest: '正在验签...',
+    btnClear: '清空',
+    updaterVerifiedUpgrade: '验签通过 · 发现可用更新：',
+    updaterVerifiedCurrent: '验签通过 · 当前已是最新版本：',
+    updaterFailedPrefix: '发布清单验签失败：',
+    updaterArtifactLabel: '安装包文件：',
+    updaterSha256Label: 'SHA-256 摘要：',
+    updaterSizeLabel: '文件大小：',
+    updaterBytesUnit: ' 字节',
+    updaterMissingFields: '请填写发布通道、目标架构、固定 Ed25519 公钥以及签名清单 JSON。',
+    assistSummaryLabel: '人工确认远程协助（Telepane）',
+    assistSupportedPill: '当前平台支持',
+    assistUnsupportedPill: '当前系统不支持',
+    assistFallbackNotes: '人工确认单屏远程协助强制要求每次会话实时授权，仅限私有局域网或显式白名单内的 100.64.0.0/10 组网节点访问。',
+    labelAssistPlatform: '运行平台',
+    labelAssistConsent: '授权策略',
+    assistConsentRequired: '每次连接必须实时人工确认授权',
+    labelAssistNetwork: '网络边界',
+    assistNetworkPrivateOnly: '仅限私有局域网或白名单 100.64.0.0/10 节点',
+    labelAssistInvite: '一次性邀请码',
+    placeholderAssistInvite: 'tp1/<私有IPv4>:<端口>/<密钥>',
+    labelAssistOverlayPeers: '允许的组网对端 IP（可选，逗号分隔）',
+    btnValidateInvite: '校验邀请码',
+    btnValidatingInvite: '正在校验...',
+    assistInviteRequired: '请粘贴 Telepane 一次性邀请码后再校验。',
+    assistInviteValidPrefix: '邀请码有效 · 目标主机：',
+    assistScopeLabel: '网络范围：',
+    assistScopePrivateLan: '私有局域网',
+    assistScopeCgnatOverlay: '白名单 CGNAT 组网 (100.64.0.0/10)',
+    assistInviteInvalidPrefix: '邀请码无效：',
   },
 };
 
@@ -134,7 +226,9 @@ const state = {
   lang: detectInitialLanguage(),
   busy: false,
   sidecarAvailable: false,
-  appVersion: '0.3.0',
+  appVersion: '1.0.0',
+  targetArch: '',
+  remoteAssist: null,
   dataDirHint: '',
   localServer: {
     running: false,
@@ -265,6 +359,10 @@ function updateBusyUi() {
   dom.btnConnectRemote.disabled = state.busy;
   dom.btnProbeRemote.disabled = state.busy;
   dom.btnSaveProfile.disabled = state.busy;
+  dom.btnVerifyManifest.disabled = state.busy;
+  dom.btnClearManifest.disabled = state.busy;
+  dom.btnValidateInvite.disabled = state.busy;
+  dom.btnClearInvite.disabled = state.busy;
 }
 
 function renderActiveServer() {
@@ -281,8 +379,62 @@ function renderActiveServer() {
   dom.btnStopLocal.textContent = t('stopServer');
 }
 
+function formatPlatformLabel(platform) {
+  if (platform === 'macos') {
+    return 'macOS';
+  }
+  if (platform === 'windows') {
+    return 'Windows';
+  }
+  if (platform === 'linux') {
+    return 'Linux';
+  }
+  return platform || 'unknown';
+}
+
+function renderRemoteAssistStatus() {
+  const cap = state.remoteAssist;
+  if (!cap) {
+    dom.remoteAssistBadge.className = 'pill pill-neutral';
+    dom.remoteAssistBadge.textContent = t('remoteAssistChecking');
+    dom.remoteAssistBadge.removeAttribute('title');
+    dom.assistSummaryPill.className = 'pill pill-neutral';
+    dom.assistSummaryPill.textContent = t('remoteAssistChecking');
+    dom.assistNotes.textContent = t('assistFallbackNotes');
+    dom.assistPlatformVal.textContent = '—';
+    dom.assistConsentVal.textContent = t('assistConsentRequired');
+    dom.assistNetworkVal.textContent = t('assistNetworkPrivateOnly');
+    return;
+  }
+
+  const label = formatPlatformLabel(cap.platform);
+  if (cap.supported) {
+    dom.remoteAssistBadge.className = 'pill pill-emerald';
+    dom.remoteAssistBadge.textContent =
+      t('remoteAssistSupportedPrefix') + label + t('remoteAssistReadySuffix');
+    dom.assistSummaryPill.className = 'pill pill-emerald';
+    dom.assistSummaryPill.textContent = label + ' · ' + t('assistSupportedPill');
+  } else {
+    dom.remoteAssistBadge.className = 'pill pill-neutral';
+    dom.remoteAssistBadge.textContent =
+      t('remoteAssistUnsupportedPrefix') + label + t('remoteAssistUnsupportedSuffix');
+    dom.assistSummaryPill.className = 'pill pill-warn';
+    dom.assistSummaryPill.textContent = label + ' · ' + t('assistUnsupportedPill');
+  }
+  if (cap.notes) {
+    dom.remoteAssistBadge.title = cap.notes;
+    dom.assistNotes.textContent = cap.notes;
+  } else {
+    dom.assistNotes.textContent = t('assistFallbackNotes');
+  }
+  dom.assistPlatformVal.textContent = label;
+  dom.assistConsentVal.textContent = t('assistConsentRequired');
+  dom.assistNetworkVal.textContent = t('assistNetworkPrivateOnly');
+}
+
 function renderSidecarBadge() {
-  dom.versionBadge.textContent = 'v' + state.appVersion;
+  const versionLabel = state.appVersion === '1.0.0' ? 'v1.0.0 GA' : 'v' + state.appVersion;
+  dom.versionBadge.textContent = versionLabel;
   dom.sidecarBadge.className = 'pill ' + (state.sidecarAvailable ? 'pill-success' : 'pill-warn');
   dom.sidecarBadge.textContent = state.sidecarAvailable ? t('sidecarReady') : t('sidecarMissing');
   if (state.dataDirHint) {
@@ -292,6 +444,7 @@ function renderSidecarBadge() {
     dom.dataDirNote.textContent = '';
     dom.dataDirNote.hidden = true;
   }
+  renderRemoteAssistStatus();
 }
 
 function renderProfiles() {
@@ -397,6 +550,29 @@ function applyLanguage() {
   dom.profilesEmpty.textContent = t('profilesEmpty');
   dom.footerTrayTip.textContent = t('footerTip');
 
+  dom.utilitiesHeading.textContent = t('utilitiesHeading');
+  dom.updaterSummaryLabel.textContent = t('updaterSummaryLabel');
+  dom.updaterSummaryPill.textContent = t('updaterSummaryPill');
+  dom.updaterDesc.textContent = t('updaterDesc');
+  dom.labelUpdaterChannel.textContent = t('labelUpdaterChannel');
+  dom.labelUpdaterArch.textContent = t('labelUpdaterArch');
+  dom.labelUpdaterCurrentVersion.textContent = t('labelUpdaterCurrentVersion');
+  dom.labelUpdaterKeyHex.textContent = t('labelUpdaterKeyHex');
+  dom.updaterKeyHex.placeholder = t('placeholderUpdaterKeyHex');
+  dom.labelUpdaterManifestJson.textContent = t('labelUpdaterManifestJson');
+  dom.btnVerifyManifest.textContent = t('btnVerifyManifest');
+  dom.btnClearManifest.textContent = t('btnClear');
+
+  dom.assistSummaryLabel.textContent = t('assistSummaryLabel');
+  dom.labelAssistPlatform.textContent = t('labelAssistPlatform');
+  dom.labelAssistConsent.textContent = t('labelAssistConsent');
+  dom.labelAssistNetwork.textContent = t('labelAssistNetwork');
+  dom.labelAssistInvite.textContent = t('labelAssistInvite');
+  dom.assistInvite.placeholder = t('placeholderAssistInvite');
+  dom.labelAssistOverlayPeers.textContent = t('labelAssistOverlayPeers');
+  dom.btnValidateInvite.textContent = t('btnValidateInvite');
+  dom.btnClearInvite.textContent = t('btnClear');
+
   dom.dialogTitle.textContent = t('dialogTitle');
   dom.dialogCancelBtn.textContent = t('dialogCancel');
   dom.dialogConfirmBtn.textContent = t('dialogConfirm');
@@ -432,17 +608,168 @@ async function refreshLauncherInfo() {
 
   try {
     const info = await invokeTauri('get_launcher_info');
-    state.appVersion = info.app_version || '0.3.0';
+    state.appVersion = info.app_version || '1.0.0';
     state.sidecarAvailable = Boolean(info.sidecar_available);
     state.dataDirHint = info.data_dir_hint || '';
+    state.targetArch = info.target_arch || '';
+    state.remoteAssist = info.remote_assist || null;
     state.localServer = info.local_server || { running: false, url: null, port: null, demo: false };
     state.profiles = Array.isArray(info.profiles) ? info.profiles : [];
+    if (state.targetArch && !dom.updaterArch.value.trim()) {
+      dom.updaterArch.value = state.targetArch;
+    }
+    if (state.appVersion && !dom.updaterCurrentVersion.value.trim()) {
+      dom.updaterCurrentVersion.placeholder = state.appVersion;
+    }
     renderSidecarBadge();
     renderActiveServer();
     renderProfiles();
     updateBusyUi();
   } catch (err) {
     showStatusBanner(String(err), 'error');
+  }
+}
+
+function renderStructuredResult(container, tone, headlineText, details) {
+  if (!headlineText) {
+    container.hidden = true;
+    container.removeAttribute('data-tone');
+    container.replaceChildren();
+    return;
+  }
+  container.hidden = false;
+  container.setAttribute('data-tone', tone || 'info');
+
+  const headline = document.createElement('div');
+  headline.className = 'result-headline';
+  headline.textContent = headlineText;
+
+  if (!details || details.length === 0) {
+    container.replaceChildren(headline);
+    return;
+  }
+
+  const list = document.createElement('ul');
+  list.className = 'result-meta-list';
+  for (const item of details) {
+    const li = document.createElement('li');
+    li.textContent = item;
+    list.append(li);
+  }
+  container.replaceChildren(headline, list);
+}
+
+async function verifySignedManifest() {
+  if (state.busy) {
+    return;
+  }
+  const expectedChannel = dom.updaterChannel.value.trim();
+  const expectedArch = dom.updaterArch.value.trim();
+  const verifyingKeyHex = dom.updaterKeyHex.value.trim();
+  const manifestJson = dom.updaterManifestJson.value.trim();
+  const currentVersionRaw = dom.updaterCurrentVersion.value.trim();
+
+  if (!expectedChannel || !expectedArch || !verifyingKeyHex || !manifestJson) {
+    renderStructuredResult(dom.updaterResult, 'error', t('updaterMissingFields'), []);
+    return;
+  }
+
+  state.busy = true;
+  updateBusyUi();
+  dom.btnVerifyManifest.textContent = t('btnVerifyingManifest');
+
+  try {
+    const res = await invokeTauri('verify_release_manifest', {
+      request: {
+        manifest_json: manifestJson,
+        verifying_key_hex: verifyingKeyHex,
+        expected_channel: expectedChannel,
+        expected_arch: expectedArch,
+        current_version: currentVersionRaw || null,
+      },
+    });
+    if (res && res.verified) {
+      const headline = res.update_available
+        ? t('updaterVerifiedUpgrade') + res.current_version + ' -> ' + (res.manifest_version || '')
+        : t('updaterVerifiedCurrent') + (res.manifest_version || res.current_version);
+      const details = [];
+      if (res.artifact_url) {
+        details.push(t('updaterArtifactLabel') + res.artifact_url);
+      }
+      if (res.artifact_sha256) {
+        details.push(t('updaterSha256Label') + res.artifact_sha256);
+      }
+      if (typeof res.artifact_size_bytes === 'number') {
+        details.push(
+          t('updaterSizeLabel') + String(res.artifact_size_bytes) + t('updaterBytesUnit')
+        );
+      }
+      renderStructuredResult(dom.updaterResult, 'success', headline, details);
+    } else {
+      const errMsg = (res && res.error) || 'unknown verification failure';
+      renderStructuredResult(dom.updaterResult, 'error', t('updaterFailedPrefix') + errMsg, []);
+    }
+  } catch (err) {
+    renderStructuredResult(dom.updaterResult, 'error', t('updaterFailedPrefix') + String(err), []);
+  } finally {
+    state.busy = false;
+    dom.btnVerifyManifest.textContent = t('btnVerifyManifest');
+    updateBusyUi();
+  }
+}
+
+async function validateRemoteAssistInvite() {
+  if (state.busy) {
+    return;
+  }
+  const inviteText = dom.assistInvite.value.trim();
+  if (!inviteText) {
+    renderStructuredResult(dom.assistResult, 'error', t('assistInviteRequired'), []);
+    return;
+  }
+  const overlayRaw = dom.assistOverlayPeers.value.trim();
+  const allowedOverlayPeers = overlayRaw
+    ? overlayRaw
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+    : [];
+
+  state.busy = true;
+  updateBusyUi();
+  dom.btnValidateInvite.textContent = t('btnValidatingInvite');
+
+  try {
+    const res = await invokeTauri('validate_remote_assist_invite', {
+      inviteText,
+      allowedOverlayPeers,
+    });
+    if (res && res.valid) {
+      const scopeLabel =
+        res.network_scope === 'cgnat_overlay'
+          ? t('assistScopeCgnatOverlay')
+          : t('assistScopePrivateLan');
+      renderStructuredResult(
+        dom.assistResult,
+        'success',
+        t('assistInviteValidPrefix') + (res.host_addr || ''),
+        [t('assistScopeLabel') + scopeLabel]
+      );
+    } else {
+      const errMsg = (res && res.error) || 'invalid invitation';
+      renderStructuredResult(dom.assistResult, 'error', t('assistInviteInvalidPrefix') + errMsg, []);
+    }
+  } catch (err) {
+    renderStructuredResult(
+      dom.assistResult,
+      'error',
+      t('assistInviteInvalidPrefix') + String(err),
+      []
+    );
+  } finally {
+    state.busy = false;
+    dom.btnValidateInvite.textContent = t('btnValidateInvite');
+    updateBusyUi();
   }
 }
 
@@ -632,6 +959,7 @@ function bindDom() {
   dom.appSubtitle = document.getElementById('app-subtitle');
   dom.versionBadge = document.getElementById('version-badge');
   dom.sidecarBadge = document.getElementById('sidecar-badge');
+  dom.remoteAssistBadge = document.getElementById('remote-assist-badge');
   dom.langZh = document.getElementById('lang-zh');
   dom.langEn = document.getElementById('lang-en');
 
@@ -676,6 +1004,43 @@ function bindDom() {
   dom.profilesCount = document.getElementById('profiles-count');
   dom.profilesEmpty = document.getElementById('profiles-empty');
   dom.profilesList = document.getElementById('profiles-list');
+
+  dom.utilitiesHeading = document.getElementById('utilities-heading');
+  dom.updaterSummaryLabel = document.getElementById('updater-summary-label');
+  dom.updaterSummaryPill = document.getElementById('updater-summary-pill');
+  dom.updaterDesc = document.getElementById('updater-desc');
+  dom.updaterForm = document.getElementById('updater-form');
+  dom.labelUpdaterChannel = document.getElementById('label-updater-channel');
+  dom.updaterChannel = document.getElementById('updater-channel');
+  dom.labelUpdaterArch = document.getElementById('label-updater-arch');
+  dom.updaterArch = document.getElementById('updater-arch');
+  dom.labelUpdaterCurrentVersion = document.getElementById('label-updater-current-version');
+  dom.updaterCurrentVersion = document.getElementById('updater-current-version');
+  dom.labelUpdaterKeyHex = document.getElementById('label-updater-key-hex');
+  dom.updaterKeyHex = document.getElementById('updater-key-hex');
+  dom.labelUpdaterManifestJson = document.getElementById('label-updater-manifest-json');
+  dom.updaterManifestJson = document.getElementById('updater-manifest-json');
+  dom.btnVerifyManifest = document.getElementById('btn-verify-manifest');
+  dom.btnClearManifest = document.getElementById('btn-clear-manifest');
+  dom.updaterResult = document.getElementById('updater-result');
+
+  dom.assistSummaryLabel = document.getElementById('assist-summary-label');
+  dom.assistSummaryPill = document.getElementById('assist-summary-pill');
+  dom.assistNotes = document.getElementById('assist-notes');
+  dom.labelAssistPlatform = document.getElementById('label-assist-platform');
+  dom.assistPlatformVal = document.getElementById('assist-platform-val');
+  dom.labelAssistConsent = document.getElementById('label-assist-consent');
+  dom.assistConsentVal = document.getElementById('assist-consent-val');
+  dom.labelAssistNetwork = document.getElementById('label-assist-network');
+  dom.assistNetworkVal = document.getElementById('assist-network-val');
+  dom.assistForm = document.getElementById('assist-form');
+  dom.labelAssistInvite = document.getElementById('label-assist-invite');
+  dom.assistInvite = document.getElementById('assist-invite');
+  dom.labelAssistOverlayPeers = document.getElementById('label-assist-overlay-peers');
+  dom.assistOverlayPeers = document.getElementById('assist-overlay-peers');
+  dom.btnValidateInvite = document.getElementById('btn-validate-invite');
+  dom.btnClearInvite = document.getElementById('btn-clear-invite');
+  dom.assistResult = document.getElementById('assist-result');
 
   dom.footerTrayTip = document.getElementById('footer-tray-tip');
 
@@ -743,6 +1108,28 @@ function attachEvents() {
 
   dom.confirmDialog.addEventListener('close', () => {
     void handleDeleteDialogClose();
+  });
+
+  dom.updaterForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void verifySignedManifest();
+  });
+
+  dom.btnClearManifest.addEventListener('click', () => {
+    dom.updaterKeyHex.value = '';
+    dom.updaterManifestJson.value = '';
+    renderStructuredResult(dom.updaterResult, '', '', []);
+  });
+
+  dom.assistForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void validateRemoteAssistInvite();
+  });
+
+  dom.btnClearInvite.addEventListener('click', () => {
+    dom.assistInvite.value = '';
+    dom.assistOverlayPeers.value = '';
+    renderStructuredResult(dom.assistResult, '', '', []);
   });
 }
 

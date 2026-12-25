@@ -89,6 +89,10 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
   const context = id('pd-context');
   const status = id('pd-status');
   const dialog = id('pd-dialog');
+  const anchorBar = id('pd-anchor-bar') || el('div', 'pd-anchor-bar');
+  anchorBar.id = 'pd-anchor-bar';
+  anchorBar.hidden = true;
+  if (!anchorBar.parentNode) status.before(anchorBar);
   const busyNotice = id('pd-busy-status') || el('p', 'pd-busy-notice');
   busyNotice.id = 'pd-busy-status';
   busyNotice.hidden = true;
@@ -269,6 +273,8 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     view = selectedProject = selectedTask = null;
     root.replaceChildren();
     actions.replaceChildren();
+    anchorBar.replaceChildren();
+    anchorBar.hidden = true;
     syncBusyUI();
     context.textContent = status.textContent = '';
     id('nav-badge-today').hidden = true;
@@ -2527,7 +2533,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     const result = await api(path, { method: 'POST', body });
     if (!isActive() || epoch !== generation || owner !== actor()) return null;
     if (result?.read_only !== true || result.action_taken !== false ||
-      !['workspace_records', 'synthetic_fixture_only'].includes(result.evidence_kind) ||
+      !['workspace_records', 'synthetic_fixture_only', 'detached_authority_log'].includes(result.evidence_kind) ||
       view.desk.revision !== revision) {
       throw new Error(tr('无法确认只读结果或空间版本已改变。请刷新。', 'Cannot confirm a read-only response or the desk changed. Refresh.'));
     }
@@ -2708,18 +2714,55 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       withdrawn: tr('加载中观察到已登记忘记 · 不解析正文', 'Recorded forgetting observed · No body resolution'),
     })[state] || tr('当前来源状态无法核对', 'Current source state unavailable');
 
+  function sourceTrustMeta(value) {
+    if (value.trust_state === 'detached_authority_verified') {
+      if (value.can_resolve === true) {
+        return {
+          tone: 'green',
+          label: tr('独立防回滚锚点已验证 · 允许解析当前来源', 'Detached authority anchor verified · Current source resolvable'),
+          note: tr('已通过独立防回滚锚点校验该来源处于现行水位。本只读观察不会修改记录、规则或扩大授权。', 'Verified against the detached anti-rollback authority anchor at the current head. This read-only observation changes no records, rules, or authority.'),
+        };
+      }
+      return {
+        tone: 'blue',
+        label: tr('独立防回滚锚点已验证 · 解析已阻断', 'Detached authority anchor verified · Resolution blocked'),
+        note: tr('已通过独立防回滚锚点确认该来源处于撤回或失效状态，正文解析已阻断。本只读观察不会修改记录、规则或扩大授权。', 'Verified against the detached anti-rollback authority anchor as withdrawn or unavailable; body resolution is blocked. This read-only observation changes no records, rules, or authority.'),
+      };
+    }
+    if (value.trust_state === 'rollback_detected') {
+      return {
+        tone: 'danger',
+        label: tr('检测到快照回滚 · 历史撤回仍受保护 · 禁止解析', 'Snapshot rollback detected · Resolution blocked'),
+        note: tr('独立防回滚锚点检测到工作区快照回滚或版本落后：即使本地快照残留旧文本，解析已被强制阻断以保护历史撤回。', 'The detached authority anchor detected a snapshot rollback or stale revision: resolution is strictly blocked so historical withdrawals remain protected.'),
+      };
+    }
+    return {
+      tone: 'amber',
+      label: tr('独立最新水位不可核验 · 不允许解析', 'Independent latest head unavailable · Resolution blocked'),
+      note: tr('仅依据当前加载的个人工作区，并非独立、实时撤回日志。不能据此证明来源当前有效、获取正文或授予权限。', 'Based only on the loaded private workspace, not an independently verified current revocation log. This cannot establish current validity, resolve content or grant authority.'),
+    };
+  }
+
   function actualSourceImpact(value, back) {
     const present = value.observed_note_status === 'present';
+    const trust = sourceTrustMeta(value);
+    const loadedStateTag = value.trust_state === 'detached_authority_verified'
+      ? (present
+        ? tag(tr('锚点状态：现行有效记录', 'Anchored state: current record verified'), 'green')
+        : tag(tr('锚点状态：已登记忘记（解析阻断）', 'Anchored state: forgetting recorded (blocked)'), 'blue'))
+      : value.trust_state === 'rollback_detected'
+        ? tag(tr('锚点状态：检测到快照回滚 · 解析阻断', 'Anchored state: snapshot rollback detected · Blocked'), 'danger')
+        : tag(present ? tr('加载状态：存在记录（未核验最新）', 'Loaded state: record present (latest unverified)') :
+          tr('加载状态：已登记忘记', 'Loaded state: forgetting recorded'), 'amber');
     return modal(
       tr('来源影响 · 只读观察', 'Source impact · Read-only observation'),
-      tag(tr('独立最新水位不可核验 · 不允许解析', 'Independent latest head unavailable · Resolution blocked'), 'amber'),
-      info(tr('仅依据当前加载的个人工作区，并非独立、实时撤回日志。不能据此证明来源当前有效、获取正文或授予权限。', 'Based only on the loaded private workspace, not an independently verified current revocation log. This cannot establish current validity, resolve content or grant authority.')),
+      tag(trust.label, trust.tone),
+      info(trust.note),
       box('pd-evidence-preview pd-source-observation',
         el('strong', '', tr('来源元数据', 'Source metadata')),
         info(tr('来源 ID：', 'Source ID: ') + value.note_id),
         info(tr('所观察的工作区修订 r', 'Observed workspace revision r') + value.observed_at_revision),
-        tag(present ? tr('加载状态：存在记录（未核验最新）', 'Loaded state: record present (latest unverified)') :
-          tr('加载状态：已登记忘记', 'Loaded state: forgetting recorded'), 'amber'),
+        loadedStateTag,
         info(tr('加载中的来源修订：', 'Loaded source revision: ') +
           (value.current_revision == null ? tr('未知 / 无正文记录', 'Unknown / no text record') : 'r' + value.current_revision)),
         info(tr('已登记忘记修订：', 'Recorded forgetting revision: ') +
@@ -2802,13 +2845,20 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     const args = mode === 'fixture' ? { mode } : { mode, note_id: noteId };
     const result = await readEvidence('/api/personal/source-impact', args);
     if (!result) return;
-    const actual = mode === 'actual' && result.evidence_kind === 'workspace_records' &&
-      result.trust_state === 'independent_head_unavailable' && result.note_id === noteId &&
+    const actualTrustStates = ['independent_head_unavailable', 'detached_authority_verified', 'rollback_detected'];
+    const actual = mode === 'actual' &&
+      ['workspace_records', 'detached_authority_log'].includes(result.evidence_kind) &&
+      actualTrustStates.includes(result.trust_state) &&
+      result.note_id === noteId &&
       ['present', 'withdrawn'].includes(result.observed_note_status) &&
-      result.observed_at_revision === view.desk.revision;
+      result.observed_at_revision === view.desk.revision &&
+      (result.trust_state === 'detached_authority_verified'
+        ? typeof result.can_resolve === 'boolean' &&
+          (result.observed_note_status !== 'withdrawn' || result.can_resolve === false)
+        : result.can_resolve === false);
     const fixture = mode === 'fixture' && result.evidence_kind === 'synthetic_fixture_only' &&
-      result.trust_state === 'synthetic_fixture';
-    if (result.can_resolve !== false || !(actual || fixture)) {
+      result.trust_state === 'synthetic_fixture' && result.can_resolve === false;
+    if (!(actual || fixture)) {
       throw new Error(tr('无法确认来源元数据和只读限制。请刷新。', 'Cannot verify source metadata and read-only limits. Refresh.'));
     }
     if (actual) actualSourceImpact(result, back);
@@ -2819,7 +2869,9 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     g0: tr('G0 价值', 'G0 Value'),
     g1: tr('G1 使命', 'G1 Mission'),
     g2: tr('G2 战略', 'G2 Strategy'),
-    g3: tr('G3 阶段候选（本人登记）', 'G3 Stage candidate (owner-declared)'),
+    g3: tr('G3 阶段', 'G3 Phase'),
+    g4: tr('G4 任务', 'G4 Task'),
+    g5: tr('G5 行动', 'G5 Action'),
   })[level] || String(level);
   const goalEffectName = (effect) => ({
     internal_read: tr('内部读取', 'Internal read'),
@@ -2904,25 +2956,74 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
       withdrawing ? tr('登记本人撤回', 'Record owner withdrawal') : tr('登记本人批准', 'Record owner confirmation'));
   }
 
+  function goalTrustMeta(trustState) {
+    if (trustState === 'detached_authority_verified') {
+      return {
+        tone: 'green',
+        label: tr('独立防回滚锚点已验证 · 未发执行权限', 'Detached authority anchor verified · No execution authorization'),
+        note: tr('已通过独立防回滚锚点核验声明链水位（支持 G0–G5 / G4/G5 全链路）；声明确认仍不授予执行、付款、外发或联网权限。', 'Verified against the detached anti-rollback authority anchor (full G0–G5 / G4/G5 chain); owner confirmation still grants no execution, billing, publication, or network authority.'),
+      };
+    }
+    if (trustState === 'rollback_detected') {
+      return {
+        tone: 'danger',
+        label: tr('检测到快照回滚 · 解析已阻断', 'Snapshot rollback detected · Resolution blocked'),
+        note: tr('独立防回滚锚点检测到工作区快照回滚：历史撤回仍受保护，当前目标链及 G4/G5 声明不可视为有效或可解析。', 'The detached authority anchor detected a snapshot rollback: historical withdrawals remain protected, and neither the current goal chain nor G4/G5 declarations may be treated as valid or resolvable.'),
+      };
+    }
+    return {
+      tone: 'amber',
+      label: tr('独立当前性未知 · 未发执行权限', 'Independent currentness unknown · No execution authorization'),
+      note: tr('这里只核对加载工作区的声明及历史决定。缺独立可信日志锚，历史批准不能证明当前链或数据权限。G4/G5 任务与行动声明同样不授予执行权限。', 'Reviews only loaded declarations and historical decisions. Without an independent trusted log head, past confirmation proves neither current chains nor data permissions. G4/G5 task/action declarations likewise grant no execution authority.'),
+    };
+  }
+
+  function goalReportTag(report) {
+    if (!report || !report.status) return null;
+    if (report.status === 'reviewed_read_only') {
+      const depth = Array.isArray(report.path) ? report.path.length : 0;
+      return tag(
+        tr(`锚点链校验通过 · 只读（${depth} 层）`, `Anchored chain verified · Read-only (${depth} levels)`),
+        'green',
+      );
+    }
+    if (report.status === 'blocked') {
+      return tag(tr('锚点链校验已阻断', 'Anchored chain review blocked'), 'danger');
+    }
+    if (report.status === 'pending') {
+      return tag(tr('锚点链校验待批准', 'Anchored chain review pending'), 'blue');
+    }
+    return null;
+  }
+
   async function goalReview(key = null) {
     const epoch = generation, owner = actor(), revision = view.desk.revision;
     const value = await api('/api/personal/goal-review', { method: 'POST', body: key ? keyOf(key) : {} });
     if (!isActive() || epoch !== generation || owner !== actor()) return;
     const r = value.record;
+    const allowedTrust = ['independent_head_unavailable', 'detached_authority_verified', 'rollback_detected'];
+    const allowedReportStatus = value.trust_state === 'detached_authority_verified'
+      ? ['unmodeled', 'pending', 'blocked', 'currentness_unknown', 'reviewed_read_only']
+      : ['unmodeled', 'currentness_unknown'];
     if (value.read_only !== true || value.execution_authorization_issued !== false ||
-        value.trust_state !== 'independent_head_unavailable' || view.desk.revision !== revision ||
-        !['unmodeled', 'currentness_unknown'].includes(value.report?.status) ||
+        !allowedTrust.includes(value.trust_state) || view.desk.revision !== revision ||
+        !allowedReportStatus.includes(value.report?.status) ||
         (key ? (!r || !sameGoalKey(r.spec.key, key)) : r != null)) {
       throw new Error(tr('无法核对声明或独立信任限制。请刷新。', 'Cannot verify the declaration or independent trust limits. Refresh.'));
     }
+    const trust = goalTrustMeta(value.trust_state);
+    const observedTag = value.trust_state === 'detached_authority_verified' && value.observed_state === 'recorded_confirmation'
+      ? tag(tr('已登记本人批准 · 独立锚点已验证', 'Owner confirmation recorded · Detached anchor verified'), 'green')
+      : tag(goalStateName(value.observed_state), value.trust_state === 'rollback_detected' ? 'danger' : 'amber');
     modal(
       tr('目标链核对 · 只读', 'Goal chain review · Read-only'),
-      tag(goalStateName(value.observed_state), 'amber'),
-      tag(tr('独立当前性未知 · 未发执行权限', 'Independent currentness unknown · No execution authorization'), 'amber'),
-      info(tr('这里只核对加载工作区的声明及历史决定。缺独立可信日志锚，历史批准不能证明当前链或数据权限。任务和操作层 G4/G5 尚未应用接入。', 'Reviews only loaded declarations and historical decisions. Without an independent trusted log head, past confirmation proves neither current chains nor data permissions. G4/G5 task/action levels are not integrated.')),
+      observedTag,
+      tag(trust.label, trust.tone),
+      value.trust_state === 'detached_authority_verified' ? goalReportTag(value.report) : null,
+      info(trust.note),
       r ? box('pd-evidence-preview',
         ...goalSummary(r).map(info),
-        r.spec.level === 'g3' ? info(tr('此候选为本人登记，不宣称是模型真实提议。', 'This candidate was owner-declared, not claimed as a real model proposal.')) : null,
+        ['g3', 'g4', 'g5'].includes(r.spec.level) ? info(tr('此候选为本人登记，不宣称是模型真实提议。', 'This candidate was owner-declared, not claimed as a real model proposal.')) : null,
       ) : info(tr('未登记真实声明；项目、备注、合成示例均不被自动提升为目标。', 'No real declaration recorded. Projects, notes and synthetic examples are not auto-promoted to goals.')),
       r ? row(
         value.observed_state === 'pending' ?
@@ -2935,7 +3036,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
   }
 
   function goalEditor(prior = null) {
-    const levels = ['g0', 'g1', 'g2', 'g3'];
+    const levels = ['g0', 'g1', 'g2', 'g3', 'g4', 'g5'];
     const effects = ['internal_read', 'offline_draft', 'deterministic_check'];
     const level = choice('goal-level', levels.map((name) => [name, goalLevelName(name)]), prior?.spec.level || 'g0');
     if (prior) level.disabled = true;
@@ -3015,7 +3116,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     updateParents(prior?.spec.parent ? prior.spec.parent.id + '@' + prior.spec.parent.revision : null);
     editor.append(
       info(prior ? tr('登记新版本不覆盖旧审批；本版需要重新确认。', 'A new version does not replace the old approval; it needs separate confirmation.') :
-        tr('由当前本人定义候选；G3 也不是模型真实提案。', 'The current owner defines the candidate; G3 is not a real model proposal.')),
+        tr('由当前本人定义候选（支持 G0–G5 全链路）；G3/G4/G5 声明不构成模型真实提案或执行授权。', 'The current owner defines the candidate (full G0–G5 chain); G3/G4/G5 declarations are not real model proposals or execution grants.')),
       field(tr('层级', 'Level'), level),
       field(tr('父目标确切版本', 'Exact parent goal version'), parent),
       hint,
@@ -3034,10 +3135,16 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     const own = view.desk.projects.find((p) => p.id === view.desk.inbox.opc);
     const records = goalRecords();
     const latest = latestGoalRecords();
+    const anchor = view.authority_anchor;
+    const menuTrustTag = anchor?.rollback_detected
+      ? tag(tr('检测到快照回滚 · 历史撤回受保护', 'Snapshot rollback detected · Withdrawals protected'), 'danger')
+      : anchor?.configured && anchor?.verified
+        ? tag(tr('独立防回滚锚点已验证 · 不授执行权限', 'Detached authority anchor verified · No execution grants'), 'green')
+        : tag(tr('独立当前性未知 · 不授执行权限', 'Independent currentness unknown · No execution grants'), 'amber');
     modal(
       tr('本人目标声明', 'Owner goal declarations'),
-      tag(tr('独立当前性未知 · 不授执行权限', 'Independent currentness unknown · No execution grants'), 'amber'),
-      info(tr('G0 价值、G1 使命、G2 战略、G3 阶段候选。只登记本人明确声明；G4/G5 与任务执行未应用接入。', 'G0 value, G1 mission, G2 strategy, G3 stage candidate. Owner declarations only; G4/G5 and execution are not integrated.')),
+      menuTrustTag,
+      info(tr('支持 G0 价值、G1 使命、G2 战略、G3 阶段、G4 任务、G5 行动全链路本人声明；声明批准不自动授予执行权限。', 'Supports full G0 Value, G1 Mission, G2 Strategy, G3 Phase, G4 Task, and G5 Action owner declarations; confirmation grants no execution authority.')),
       own ? button(tr('登记目标候选', 'Record goal candidate'), () => goalEditor(), 'primary') :
         info(tr('请先通过独立入口建立私有 OPC 项目，不在这里自动创建。', 'Create a private OPC project through its separate entry first; none is created automatically here.')),
       !records.length ? box('pd-evidence-preview',
@@ -3522,6 +3629,57 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
     return panel;
   }
 
+  function renderAuthorityAnchor() {
+    const anchor = view?.authority_anchor;
+    anchorBar.replaceChildren();
+    anchorBar.hidden = false;
+    if (!anchor || !anchor.configured) {
+      anchorBar.append(
+        tag(tr('未配置独立锚点', 'Unanchored local mode'), 'pd-anchor-pill'),
+      );
+      return;
+    }
+    if (anchor.rollback_detected) {
+      const detailParts = [];
+      if (anchor.generation != null || anchor.sequence != null) {
+        detailParts.push(`g${anchor.generation ?? 0}#${anchor.sequence ?? 0}`);
+      }
+      if (anchor.key_id) detailParts.push(String(anchor.key_id));
+      if (anchor.head_hash) detailParts.push(String(anchor.head_hash).slice(0, 16) + '…');
+      if (anchor.error) detailParts.push(String(anchor.error));
+      const alertBox = box(
+        'pd-anchor-alert',
+        el('strong', '', tr('检测到快照回滚 — 历史撤回仍受保护', 'Snapshot rollback detected — resolution blocked')),
+        detailParts.length ? info(detailParts.join(' · ')) : null,
+      );
+      alertBox.setAttribute('role', 'alert');
+      anchorBar.append(alertBox);
+      return;
+    }
+    if (anchor.verified) {
+      const gen = anchor.generation ?? 0;
+      const seq = anchor.sequence ?? 0;
+      const keyId = anchor.key_id || '—';
+      const pill = tag(
+        tr(`独立防回滚锚点 · g${gen}#${seq} · ${keyId}`, `Detached Anchor · g${gen}#${seq} · ${keyId}`),
+        'green pd-anchor-pill',
+      );
+      const tipParts = [];
+      if (anchor.scope) tipParts.push(anchor.scope);
+      if (anchor.head_hash) tipParts.push(anchor.head_hash);
+      if (tipParts.length) pill.title = tipParts.join(' · ');
+      anchorBar.append(pill);
+      return;
+    }
+    const errSuffix = anchor.error ? ' · ' + String(anchor.error) : '';
+    anchorBar.append(
+      tag(
+        tr('独立锚点校验未通过', 'Detached anchor unverified') + errSuffix,
+        'amber pd-anchor-pill',
+      ),
+    );
+  }
+
   function render() {
     if (!view || !isActive()) return;
     const d = view.desk,
@@ -3546,6 +3704,7 @@ export function createPersonalDesk({ api, language, actor, isActive, notify }) {
             'Private projects · Saved on this server and included in admin backups',
           )
         : tr('临时空间 · 重启后数据会清除', 'Temporary workspace · Data clears on restart');
+    renderAuthorityAnchor();
     actions.replaceChildren(
       button(tr('我的看板', 'My board'), board),
       button(d.preferred ? tr('恢复消息首页', 'Open messenger first') : tr('设为首页', 'Make home'), () =>

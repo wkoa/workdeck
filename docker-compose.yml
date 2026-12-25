@@ -3,17 +3,25 @@ services:
     build: .
     ports:
       - "8787:8787"
+    environment:
+      WORKDECK_AUTHORITY_DIR: "/var/lib/workdeck-authority"
     command:
       - "--bind"
       - "0.0.0.0:8787"
       - "--web-dir"
       - "/app/web"
       - "--data-dir"
-      - "/data"
+      - "/var/lib/workdeck-data"
+      - "--authority-dir"
+      - "/var/lib/workdeck-authority"
       - "--demo"
     volumes:
-      - workdeck_data:/data
+      - workdeck_data:/var/lib/workdeck-data
+      - workdeck_authority:/var/lib/workdeck-authority
     restart: unless-stopped
 
 volumes:
   workdeck_data:
+  # Physically separate Ed25519 anti-rollback authority anchor volume.
+  # Never overwrite this volume when restoring an older `workdeck_data` snapshot.
+  workdeck_authority:

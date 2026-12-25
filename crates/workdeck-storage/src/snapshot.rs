@@ -17,7 +17,32 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::error::StorageError;
+use crate::error::{StorageError, StorageResult};
+
+/// Current storage snapshot schema version (`1` for Workdeck `1.0.0` GA).
+///
+/// Legacy `v0.5.0` snapshots lacking an explicit `schema_version` field default to `0`
+/// and are forward-migrated on load via [`AtomicJsonStore::load_or_migrate`].
+pub const CURRENT_STORAGE_SCHEMA_VERSION: u32 = 1;
+
+/// Validates a persisted snapshot's schema version against `max_supported`.
+///
+/// Versions in `0..=max_supported` are accepted (`0` covers legacy `v0.5.0` snapshots
+/// written before explicit schema version tracking). Any version greater than
+/// `max_supported` fails closed with [`StorageError::UnsupportedSchemaVersion`].
+///
+/// # Errors
+///
+/// Returns [`StorageError::UnsupportedSchemaVersion`] when `found > max_supported`.
+pub fn validate_schema_version(found: u32, max_supported: u32) -> StorageResult<()> {
+    if found > max_supported {
+        return Err(StorageError::UnsupportedSchemaVersion {
+            found,
+            max_supported,
+        });
+    }
+    Ok(())
+}
 
 /// Default maximum wait duration when acquiring [`FileLockGuard`].
 pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -268,9 +293,7 @@ impl AtomicJsonStore {
     /// Returns [`StorageError::LockTimeout`], [`StorageError::Json`], or [`StorageError::Io`].
     pub fn save_snapshot<T: Serialize>(&self, value: &T) -> Result<(), StorageError> {
         let _lock = FileLockGuard::acquire(self.lock_path(), self.lock_timeout)?;
-        let mut payload = serde_json::to_vec_pretty(value)?;
-        payload.push(b'\n');
-        atomic_write_file(&self.snapshot_path(), &payload)
+        self.save_snapshot_unlocked(value)
     }
 
     /// Loads and deserializes `<root>/state.json`.
@@ -284,6 +307,46 @@ impl AtomicJsonStore {
     /// or [`StorageError::Io`] on filesystem errors.
     pub fn load_snapshot<T: DeserializeOwned>(&self) -> Result<Option<T>, StorageError> {
         let _lock = FileLockGuard::acquire(self.lock_path(), self.lock_timeout)?;
+        self.load_snapshot_unlocked()
+    }
+
+    /// Loads `<root>/state.json`, invokes `migrate` on the deserialized value, and
+    /// atomically re-persists the snapshot when `migrate` returns `Ok(true)`.
+    ///
+    /// Returns `Ok(None)` cleanly on first boot when `state.json` does not yet exist
+    /// without invoking `migrate`. Both the load and any conditional atomic save execute
+    /// under a single exclusive [`FileLockGuard`] acquisition so concurrent processes
+    /// cannot race during schema migration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::CorruptSnapshot`] if `state.json` is empty or malformed JSON,
+    /// propagates any [`StorageError`] returned by `migrate` (such as
+    /// [`StorageError::UnsupportedSchemaVersion`]) without modifying disk state, or returns
+    /// [`StorageError::LockTimeout`], [`StorageError::Json`], or [`StorageError::Io`].
+    pub fn load_or_migrate<T, F>(&self, migrate: F) -> StorageResult<Option<T>>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(&mut T) -> StorageResult<bool>,
+    {
+        let _lock = FileLockGuard::acquire(self.lock_path(), self.lock_timeout)?;
+        let Some(mut value) = self.load_snapshot_unlocked::<T>()? else {
+            return Ok(None);
+        };
+        let migrated = migrate(&mut value)?;
+        if migrated {
+            self.save_snapshot_unlocked(&value)?;
+        }
+        Ok(Some(value))
+    }
+
+    fn save_snapshot_unlocked<T: Serialize>(&self, value: &T) -> StorageResult<()> {
+        let mut payload = serde_json::to_vec_pretty(value)?;
+        payload.push(b'\n');
+        atomic_write_file(&self.snapshot_path(), &payload)
+    }
+
+    fn load_snapshot_unlocked<T: DeserializeOwned>(&self) -> StorageResult<Option<T>> {
         let path = self.snapshot_path();
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -441,9 +504,7 @@ impl AtomicJsonStore {
         payload: &T,
     ) -> Result<StorageStats, StorageError> {
         let _lock = FileLockGuard::acquire(self.lock_path(), self.lock_timeout)?;
-        let mut bytes = serde_json::to_vec_pretty(payload)?;
-        bytes.push(b'\n');
-        atomic_write_file(&self.snapshot_path(), &bytes)?;
+        self.save_snapshot_unlocked(payload)?;
 
         let journal_path = self.journal_path();
         if journal_path.exists() {
@@ -937,6 +998,114 @@ mod tests {
         assert_eq!(stats.journal_bytes, 0);
         assert_eq!(stats.journal_entries, 0);
         assert_eq!(store.load_snapshot::<WorkspaceSnapshot>()?, Some(snap));
+        Ok(())
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct VersionedSnapshot {
+        #[serde(default)]
+        schema_version: u32,
+        workspace_id: String,
+        #[serde(default)]
+        notes: Vec<String>,
+    }
+
+    #[test]
+    fn validate_schema_version_accepts_legacy_and_rejects_future() {
+        assert!(validate_schema_version(0, CURRENT_STORAGE_SCHEMA_VERSION).is_ok());
+        assert!(validate_schema_version(
+            CURRENT_STORAGE_SCHEMA_VERSION,
+            CURRENT_STORAGE_SCHEMA_VERSION
+        )
+        .is_ok());
+
+        let err = validate_schema_version(99, CURRENT_STORAGE_SCHEMA_VERSION);
+        assert!(matches!(
+            err,
+            Err(StorageError::UnsupportedSchemaVersion {
+                found: 99,
+                max_supported: CURRENT_STORAGE_SCHEMA_VERSION
+            })
+        ));
+    }
+
+    #[test]
+    fn load_or_migrate_upgrades_legacy_v0_5_snapshot_and_rejects_future(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempTestDir::new("snap-migrate")?;
+        let store = AtomicJsonStore::open(dir.path())?;
+
+        // First boot returns None without invoking migration closure.
+        let mut called = false;
+        let empty = store.load_or_migrate::<VersionedSnapshot, _>(|_| {
+            called = true;
+            Ok(false)
+        })?;
+        assert_eq!(empty, None);
+        assert!(!called);
+
+        // Simulate a legacy v0.5.0 snapshot lacking `schema_version` (deserializes as 0).
+        fs::write(
+            store.snapshot_path(),
+            br#"{"workspace_id":"ws-legacy","notes":["v0.5.0"]}"#,
+        )?;
+
+        let upgraded = store.load_or_migrate::<VersionedSnapshot, _>(|snap| {
+            validate_schema_version(snap.schema_version, CURRENT_STORAGE_SCHEMA_VERSION)?;
+            if snap.schema_version < CURRENT_STORAGE_SCHEMA_VERSION {
+                snap.schema_version = CURRENT_STORAGE_SCHEMA_VERSION;
+                snap.notes.push("migrated-to-v1".to_owned());
+                return Ok(true);
+            }
+            Ok(false)
+        })?;
+
+        let expected = VersionedSnapshot {
+            schema_version: CURRENT_STORAGE_SCHEMA_VERSION,
+            workspace_id: "ws-legacy".to_owned(),
+            notes: vec!["v0.5.0".to_owned(), "migrated-to-v1".to_owned()],
+        };
+        assert_eq!(upgraded, Some(expected.clone()));
+
+        // Verify the migrated state was atomically re-persisted to disk.
+        let reloaded: Option<VersionedSnapshot> = store.load_snapshot()?;
+        assert_eq!(reloaded, Some(expected.clone()));
+        let raw_disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.snapshot_path())?)?;
+        assert_eq!(
+            raw_disk["schema_version"].as_u64(),
+            Some(u64::from(CURRENT_STORAGE_SCHEMA_VERSION))
+        );
+
+        // Subsequent load_or_migrate sees v1 and reports migrated = false (no-op).
+        let mut ran_upgrade = false;
+        let second = store.load_or_migrate::<VersionedSnapshot, _>(|snap| {
+            validate_schema_version(snap.schema_version, CURRENT_STORAGE_SCHEMA_VERSION)?;
+            if snap.schema_version < CURRENT_STORAGE_SCHEMA_VERSION {
+                ran_upgrade = true;
+                return Ok(true);
+            }
+            Ok(false)
+        })?;
+        assert_eq!(second, Some(expected));
+        assert!(!ran_upgrade);
+
+        // Future schema version (99) fails closed and leaves disk contents untouched.
+        let future_json = br#"{"schema_version":99,"workspace_id":"ws-future","notes":[]}"#;
+        fs::write(store.snapshot_path(), future_json)?;
+        let future_res = store.load_or_migrate::<VersionedSnapshot, _>(|snap| {
+            validate_schema_version(snap.schema_version, CURRENT_STORAGE_SCHEMA_VERSION)?;
+            Ok(false)
+        });
+        assert!(matches!(
+            future_res,
+            Err(StorageError::UnsupportedSchemaVersion {
+                found: 99,
+                max_supported: CURRENT_STORAGE_SCHEMA_VERSION
+            })
+        ));
+        assert_eq!(fs::read(store.snapshot_path())?, future_json);
+        assert!(!store.lock_path().exists(), "lockfile must be released");
         Ok(())
     }
 }

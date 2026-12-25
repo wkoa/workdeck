@@ -1,12 +1,12 @@
 //! Optional local-only pilot. No endpoint or process argument is supplied by
 //! the browser. Only a single local owner can opt into sending a brief.
 use super::*;
-use agent_runtime_cli::JsonlExecutor;
 use agent_runtime_core::{
     Attempt, Cancellation, ExecutionError, Executor, Request as AgentRequest,
 };
 use std::sync::Mutex;
 use std::time::Duration;
+use trestle_agent_cli::JsonlExecutor;
 use workdeck_core::personal::{Run, RunStatus};
 
 #[derive(Clone, Debug)]

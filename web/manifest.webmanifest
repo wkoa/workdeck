@@ -1,8 +1,10 @@
 {
+  "id": "/",
   "name": "Workdeck — Agent-Native Workspace",
   "short_name": "Workdeck",
-  "description": "Open-source Agent-Native office suite, WebRTC meeting platform, wireless casting hub, and Android conference panel operations console.",
+  "description": "Open-source Agent-Native office suite, Personal/OPC V4 workspace, WebRTC meeting platform, wireless casting hub, and Android conference panel operations console.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#2563eb",

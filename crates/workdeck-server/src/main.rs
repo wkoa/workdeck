@@ -27,6 +27,10 @@ struct Cli {
     #[arg(long)]
     data_dir: Option<PathBuf>,
 
+    /// Optional physically detached directory for Ed25519-signed authority anchors and SHA-256 logs.
+    #[arg(long, env = "WORKDECK_AUTHORITY_DIR")]
+    authority_dir: Option<PathBuf>,
+
     /// Additional trusted browser `Origin` headers allowed on WebSocket endpoints (repeatable).
     #[arg(long = "allowed-origin")]
     allowed_origins: Vec<String>,
@@ -44,6 +48,7 @@ async fn main() -> ExitCode {
         web_dir: cli.web_dir,
         demo: cli.demo,
         data_dir: cli.data_dir,
+        authority_dir: cli.authority_dir,
         allowed_origins: cli.allowed_origins,
         allow_local_webhooks: cli.allow_local_webhooks,
     };

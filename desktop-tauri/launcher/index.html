@@ -29,8 +29,9 @@
         <div class="brand-copy">
           <div class="brand-title-row">
             <h1 id="app-title">Workdeck</h1>
-            <span id="version-badge" class="pill pill-neutral">v0.3.0</span>
+            <span id="version-badge" class="pill pill-primary">v1.0.0 GA</span>
             <span id="sidecar-badge" class="pill pill-info">Checking sidecar...</span>
+            <span id="remote-assist-badge" class="pill pill-neutral">Remote Assist: Checking...</span>
           </div>
           <p id="app-subtitle" class="brand-subtitle">
             Agent-Native Office Workspace, Wireless Casting &amp; Conference Panel Console
@@ -176,13 +177,185 @@
           </div>
         </div>
       </section>
+
+      <!-- Secondary Expandable Utilities (On-Demand Disclosure) -->
+      <section class="utilities-section" aria-labelledby="utilities-heading">
+        <h2 id="utilities-heading" class="utilities-heading">Desktop Security &amp; Diagnostics</h2>
+
+        <details id="updater-drawer" class="utility-drawer">
+          <summary class="utility-summary">
+            <span id="updater-summary-label" class="utility-summary-label">
+              Verify Signed Release Manifest (Weir Ed25519)
+            </span>
+            <span id="updater-summary-pill" class="pill pill-info">Ed25519 · SHA-256</span>
+          </summary>
+          <div class="utility-body">
+            <p id="updater-desc" class="card-desc">
+              Cryptographically verify a signed Weir release manifest using a pinned Ed25519 public key, enforcing release channel pinning, freshness window, monotonic SemVer anti-downgrade, and target artifact SHA-256 checks.
+            </p>
+            <form id="updater-form" class="utility-form" novalidate>
+              <div class="utility-grid-3">
+                <div class="form-field">
+                  <label for="updater-channel" id="label-updater-channel">Expected Channel</label>
+                  <input
+                    type="text"
+                    id="updater-channel"
+                    name="expected_channel"
+                    value="stable"
+                    maxlength="64"
+                    spellcheck="false"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    required
+                  >
+                </div>
+                <div class="form-field">
+                  <label for="updater-arch" id="label-updater-arch">Expected Arch</label>
+                  <input
+                    type="text"
+                    id="updater-arch"
+                    name="expected_arch"
+                    maxlength="64"
+                    spellcheck="false"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    placeholder="aarch64 / x86_64"
+                    required
+                  >
+                </div>
+                <div class="form-field">
+                  <label for="updater-current-version" id="label-updater-current-version">Current Version</label>
+                  <input
+                    type="text"
+                    id="updater-current-version"
+                    name="current_version"
+                    maxlength="32"
+                    spellcheck="false"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    placeholder="1.0.0"
+                  >
+                </div>
+              </div>
+
+              <div class="form-field">
+                <label for="updater-key-hex" id="label-updater-key-hex">Pinned Ed25519 Verifying Key (64-char hex)</label>
+                <input
+                  type="text"
+                  id="updater-key-hex"
+                  name="verifying_key_hex"
+                  class="mono-input"
+                  maxlength="64"
+                  autocomplete="off"
+                  spellcheck="false"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  placeholder="64 lowercase hex characters"
+                  required
+                >
+              </div>
+
+              <div class="form-field">
+                <label for="updater-manifest-json" id="label-updater-manifest-json">Signed Release Manifest JSON</label>
+                <textarea
+                  id="updater-manifest-json"
+                  name="manifest_json"
+                  class="mono-input"
+                  rows="5"
+                  spellcheck="false"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  placeholder='{"manifest":{...},"key_id":"workdeck-rel-2026","signature_b64":"..."}'
+                  required
+                ></textarea>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" id="btn-verify-manifest" class="btn btn-primary">Verify Signed Manifest</button>
+                <button type="button" id="btn-clear-manifest" class="btn btn-ghost">Clear</button>
+              </div>
+
+              <div id="updater-result" class="probe-result" role="status" aria-live="polite" hidden></div>
+            </form>
+          </div>
+        </details>
+
+        <details id="assist-drawer" class="utility-drawer">
+          <summary class="utility-summary">
+            <span id="assist-summary-label" class="utility-summary-label">
+              Attended Remote Assistance (Telepane)
+            </span>
+            <span id="assist-summary-pill" class="pill pill-neutral">Checking...</span>
+          </summary>
+          <div class="utility-body">
+            <p id="assist-notes" class="card-desc">
+              Attended single-display remote assistance enforces interactive host consent and restricts sessions to private LANs or explicitly allowlisted 100.64.0.0/10 overlay peers.
+            </p>
+            <dl class="assist-facts">
+              <div class="assist-fact">
+                <dt id="label-assist-platform">Platform</dt>
+                <dd id="assist-platform-val" class="mono-line">—</dd>
+              </div>
+              <div class="assist-fact">
+                <dt id="label-assist-consent">Consent Policy</dt>
+                <dd id="assist-consent-val">Interactive per-session consent required</dd>
+              </div>
+              <div class="assist-fact">
+                <dt id="label-assist-network">Network Boundary</dt>
+                <dd id="assist-network-val">Private LAN or explicit 100.64.0.0/10 overlay only</dd>
+              </div>
+            </dl>
+
+            <form id="assist-form" class="utility-form" novalidate>
+              <div class="utility-grid-2">
+                <div class="form-field">
+                  <label for="assist-invite" id="label-assist-invite">One-Use Invitation Code</label>
+                  <input
+                    type="password"
+                    id="assist-invite"
+                    name="invite_text"
+                    class="mono-input"
+                    maxlength="96"
+                    autocomplete="off"
+                    spellcheck="false"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    placeholder="tp1/<private-ipv4>:<port>/<key>"
+                  >
+                </div>
+                <div class="form-field">
+                  <label for="assist-overlay-peers" id="label-assist-overlay-peers">Allowed Overlay Peers (optional, comma-separated)</label>
+                  <input
+                    type="text"
+                    id="assist-overlay-peers"
+                    name="allowed_overlay_peers"
+                    class="mono-input"
+                    autocomplete="off"
+                    spellcheck="false"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    placeholder="100.64.0.10"
+                  >
+                </div>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" id="btn-validate-invite" class="btn btn-secondary">Validate Invitation</button>
+                <button type="button" id="btn-clear-invite" class="btn btn-ghost">Clear</button>
+              </div>
+
+              <div id="assist-result" class="probe-result" role="status" aria-live="polite" hidden></div>
+            </form>
+          </div>
+        </details>
+      </section>
     </main>
 
     <footer class="launcher-footer">
       <p id="footer-tray-tip">
         Tip: Use the system tray menu at any time to switch servers or return to this launcher.
       </p>
-      <p class="footer-license">MIT OR Apache-2.0 · Clean-Room Desktop Client</p>
+      <p class="footer-license">Workdeck v1.0.0 GA · MIT OR Apache-2.0 · Clean-Room Desktop Client</p>
     </footer>
   </div>
 

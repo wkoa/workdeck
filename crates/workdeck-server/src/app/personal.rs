@@ -7,7 +7,14 @@ use cordon_core::{
     ActionDescriptor, ActionHandler, ActionRegistry, ConsentAuthority, ExecutionContext, RiskTier,
 };
 use cordon_tauri_bridge::{ConsentDecisionRequest, InvokeOutcome, TauriCordonBridge};
-use workdeck_core::personal::{Brief, Command, ExecutionMode, Language, Mutation};
+use workdeck_core::personal::{
+    Brief, Command, ExecutionMode, GoalCommand, InboxCommand, Language, LocalGoalKey, Mutation,
+};
+use workdeck_core::{AuthorityAnchorManager, AuthorityScopeStatus};
+use workgraph_schema::authority_log::{AuthorityPayload, GoalDecisionKind, SignedAuthorityHead};
+use workgraph_schema::goal_chain::GoalKey;
+use workgraph_schema::provenance::ScopedReference;
+use workgraph_schema::revocation_graph::Change;
 
 mod executors;
 mod local;
@@ -244,6 +251,7 @@ impl PersonalService {
     pub fn new(
         core: Arc<WorkdeckState>,
         store: Option<Arc<AtomicJsonStore>>,
+        authority_anchor: Option<AuthorityAnchorManager>,
         local: bool,
     ) -> Result<Self, WorkdeckError> {
         let authority = Arc::new(ConsentAuthority::generate());
@@ -268,6 +276,7 @@ impl PersonalService {
                 descriptor,
                 core: core.clone(),
                 store: store.clone(),
+                authority_anchor: authority_anchor.clone(),
                 workers: workers.clone(),
             }))?;
         }
@@ -296,7 +305,185 @@ struct PrivateAction {
     descriptor: ActionDescriptor,
     core: Arc<WorkdeckState>,
     store: Option<Arc<AtomicJsonStore>>,
+    authority_anchor: Option<AuthorityAnchorManager>,
     workers: Workers,
+}
+
+enum AnchorFollowup {
+    None,
+    RegisterOpc,
+    RegisterCapture,
+    UpdateNote {
+        note_id: Uuid,
+        pre_origin: Option<ScopedReference>,
+    },
+    WithdrawNote {
+        pre_origin: Option<ScopedReference>,
+    },
+    GoalDecision {
+        key: GoalKey,
+        decision: GoalDecisionKind,
+    },
+}
+
+fn source_registered_in_anchor(
+    anchor: &AuthorityAnchorManager,
+    scope: &str,
+    reference: &ScopedReference,
+) -> Result<bool, WorkdeckError> {
+    let Some((log, _)) = anchor.load_verified_log(scope)? else {
+        return Ok(false);
+    };
+    Ok(log.records().iter().any(|rec| {
+        matches!(
+            &rec.payload,
+            AuthorityPayload::SourceChange {
+                change: Change::Register {
+                    reference: existing,
+                    ..
+                }
+            } if existing == reference
+        )
+    }))
+}
+
+impl PrivateAction {
+    fn prepare_anchor_followup(&self, owner: &str, command: &Command) -> AnchorFollowup {
+        if self.authority_anchor.is_none() {
+            return AnchorFollowup::None;
+        }
+        match command {
+            Command::Inbox {
+                input: InboxCommand::OpenOpc,
+            } => AnchorFollowup::RegisterOpc,
+            Command::Inbox {
+                input: InboxCommand::Capture { .. },
+            } => AnchorFollowup::RegisterCapture,
+            Command::Inbox {
+                input: InboxCommand::Resolve { id, .. } | InboxCommand::Label { id, .. },
+            } => {
+                let pre_origin = self
+                    .core
+                    .personal_desk(owner)
+                    .ok()
+                    .and_then(|desk| desk.note_source_origin(owner, *id).ok());
+                AnchorFollowup::UpdateNote {
+                    note_id: *id,
+                    pre_origin,
+                }
+            }
+            Command::Inbox {
+                input: InboxCommand::Forget { id },
+            } => {
+                let pre_origin = self
+                    .core
+                    .personal_desk(owner)
+                    .ok()
+                    .and_then(|desk| desk.note_source_origin(owner, *id).ok());
+                AnchorFollowup::WithdrawNote { pre_origin }
+            }
+            Command::Goal {
+                input: GoalCommand::Approve { id, version },
+            } => AnchorFollowup::GoalDecision {
+                key: GoalKey {
+                    scope: owner.to_owned(),
+                    id: id.to_string(),
+                    revision: *version,
+                },
+                decision: GoalDecisionKind::Approved,
+            },
+            Command::Goal {
+                input: GoalCommand::Withdraw { id, version },
+            } => AnchorFollowup::GoalDecision {
+                key: GoalKey {
+                    scope: owner.to_owned(),
+                    id: id.to_string(),
+                    revision: *version,
+                },
+                decision: GoalDecisionKind::Withdrawn,
+            },
+            _ => AnchorFollowup::None,
+        }
+    }
+
+    fn apply_anchor_followup(
+        &self,
+        owner: &str,
+        target: Uuid,
+        followup: AnchorFollowup,
+    ) -> Result<Option<SignedAuthorityHead>, WorkdeckError> {
+        let Some(anchor) = &self.authority_anchor else {
+            return Ok(None);
+        };
+        match followup {
+            AnchorFollowup::None => Ok(None),
+            AnchorFollowup::RegisterOpc => {
+                let desk = self.core.personal_desk(owner)?;
+                let origin = desk.opc_project_origin(owner)?;
+                if source_registered_in_anchor(anchor, owner, &origin)? {
+                    Ok(None)
+                } else {
+                    Ok(Some(anchor.record_source_register(
+                        owner,
+                        origin,
+                        vec![],
+                        None,
+                    )?))
+                }
+            }
+            AnchorFollowup::RegisterCapture => {
+                let desk = self.core.personal_desk(owner)?;
+                let origin = desk.note_source_origin(owner, target)?;
+                if source_registered_in_anchor(anchor, owner, &origin)? {
+                    Ok(None)
+                } else {
+                    Ok(Some(anchor.record_source_register(
+                        owner,
+                        origin,
+                        vec![],
+                        None,
+                    )?))
+                }
+            }
+            AnchorFollowup::UpdateNote {
+                note_id,
+                pre_origin,
+            } => {
+                let desk = self.core.personal_desk(owner)?;
+                let new_origin = desk.note_source_origin(owner, note_id)?;
+                if source_registered_in_anchor(anchor, owner, &new_origin)? {
+                    return Ok(None);
+                }
+                let replaces = match pre_origin {
+                    Some(prev)
+                        if prev.revision < new_origin.revision
+                            && source_registered_in_anchor(anchor, owner, &prev)? =>
+                    {
+                        Some(prev)
+                    }
+                    _ => None,
+                };
+                Ok(Some(anchor.record_source_register(
+                    owner,
+                    new_origin,
+                    vec![],
+                    replaces,
+                )?))
+            }
+            AnchorFollowup::WithdrawNote { pre_origin } => {
+                let Some(origin) = pre_origin else {
+                    return Ok(None);
+                };
+                if !source_registered_in_anchor(anchor, owner, &origin)? {
+                    let _ = anchor.record_source_register(owner, origin.clone(), vec![], None)?;
+                }
+                Ok(Some(anchor.record_source_withdraw(owner, origin)?))
+            }
+            AnchorFollowup::GoalDecision { key, decision } => Ok(Some(
+                anchor.record_goal_decision(owner, key, decision, owner)?,
+            )),
+        }
+    }
 }
 
 fn failure(e: WorkdeckError) -> String {
@@ -328,8 +515,13 @@ impl ActionHandler for PrivateAction {
             let desk = self.core.personal_desk(owner).map_err(failure)?;
             let outcomes: BTreeMap<_, _> =
                 desk.projects.iter().map(|p| (p.id, p.outcomes())).collect();
+            let authority_anchor = match &self.authority_anchor {
+                Some(anchor) => anchor.scope_status(owner, desk.authority_anchor_seq),
+                None => AuthorityScopeStatus::unconfigured(owner),
+            };
             return Ok(
                 json!({"desk":desk,"outcomes":outcomes,"governance":desk.governance().map_err(failure)?,"expectations":desk.expectations().map_err(failure)?,"evidence_previews":true,"source_impact_preview":true,"goal_declarations":true,"dated_preview":true,"capabilities":desk.capabilities().map_err(failure)?,"inbox_replay":desk.inbox.replay(&desk.events),
+              "authority_anchor":authority_anchor,
               "sample":{"zh":Brief::sample(Language::Zh),"en":Brief::sample(Language::En)},
               "can_review_workflows":ctx.principal.scopes.contains("office:admin"),
               "connections":self.workers.options(&self.core,owner),
@@ -351,28 +543,37 @@ impl ActionHandler for PrivateAction {
                 serde_json::from_value(params).map_err(|_| "invalid goal selection")?;
             let selection = match (select.id, select.version) {
                 (None, None) => None,
-                (Some(id), Some(version)) => {
-                    Some(workdeck_core::personal::LocalGoalKey { id, version })
-                }
+                (Some(id), Some(version)) => Some(LocalGoalKey { id, version }),
                 _ => return Err("select an exact goal version".into()),
             };
-            return Ok(json!(self
-                .core
-                .personal_desk(owner)
-                .map_err(failure)?
-                .goal_review(owner, selection)
-                .map_err(failure)?));
+            let desk = self.core.personal_desk(owner).map_err(failure)?;
+            let review = match &self.authority_anchor {
+                Some(anchor) => desk
+                    .goal_review_with_anchor(owner, selection, anchor, desk.authority_anchor_seq)
+                    .map_err(failure)?,
+                None => desk.goal_review(owner, selection).map_err(failure)?,
+            };
+            return Ok(json!(review));
         }
         if action == SOURCE_IMPACT {
             let selection: SourceSelection =
                 serde_json::from_value(params).map_err(|_| "invalid source selection")?;
             let response = match selection {
-                SourceSelection::Actual { note_id } => json!(self
-                    .core
-                    .personal_desk(owner)
-                    .map_err(failure)?
-                    .source_impact(owner, note_id)
-                    .map_err(failure)?),
+                SourceSelection::Actual { note_id } => {
+                    let desk = self.core.personal_desk(owner).map_err(failure)?;
+                    let impact = match &self.authority_anchor {
+                        Some(anchor) => desk
+                            .source_impact_with_anchor(
+                                owner,
+                                note_id,
+                                anchor,
+                                desk.authority_anchor_seq,
+                            )
+                            .map_err(failure)?,
+                        None => desk.source_impact(owner, note_id).map_err(failure)?,
+                    };
+                    json!(impact)
+                }
                 SourceSelection::Fixture {} => {
                     json!(workdeck_core::personal::fixture_source_impact().map_err(failure)?)
                 }
@@ -442,11 +643,22 @@ impl ActionHandler for PrivateAction {
             Command::Cancel { task_id } => Some(*task_id),
             _ => None,
         };
+        let anchor_followup = self.prepare_anchor_followup(owner, &m.command);
         let (receipt, replay) = self
             .core
             .submit_personal(owner, m, |snapshot| save(self.store.as_deref(), snapshot))
             .map_err(failure)?;
         if !replay {
+            if let Some(head) = self
+                .apply_anchor_followup(owner, receipt.target, anchor_followup)
+                .map_err(failure)?
+            {
+                self.core
+                    .record_personal_anchor_seq(owner, head.sequence, |snapshot| {
+                        save(self.store.as_deref(), snapshot)
+                    })
+                    .map_err(failure)?;
+            }
             if let Some(id) = cancel {
                 self.workers.stop(owner, id)
             }

@@ -1,10 +1,16 @@
-//! Metadata-only impact preview. The existing workspace snapshot is not an
-//! independent revocation watermark; no current body/reference resolution is
-//! authorized here, even if this snapshot still has the note.
+//! Metadata-only impact preview. Without a detached authority anchor, the
+//! workspace snapshot is not an independent revocation watermark and no current
+//! body/reference resolution is authorized. With a verified detached
+//! [`crate::authority::AuthorityAnchorManager`], [`Desk::source_impact_with_anchor`]
+//! checks anti-rollback and the live `RevocationGraph`.
 use super::*;
+use crate::authority::AuthorityAnchorManager;
 use workgraph_schema::{
+    authority_log::AuthorityPayload,
     provenance::ScopedReference,
-    revocation_graph::{Audit, Change, Invalidated, JournalEntry, JournalHead, RevocationGraph},
+    revocation_graph::{
+        Audit, Change, Invalidated, JournalEntry, JournalHead, RevocationGraph, SourceState,
+    },
     EntityKind, EntityRef,
 };
 
@@ -47,6 +53,11 @@ pub struct SourceImpact {
     pub rounds: Vec<RoundSourceImpact>,
 }
 impl Desk {
+    /// Returns the current owner-scoped [`ScopedReference`] for a present inbox note.
+    pub fn note_source_origin(&self, owner: &str, id: Uuid) -> Result<ScopedReference> {
+        self.note_origin(owner, id)
+    }
+
     pub fn source_impact(&self, owner: &str, id: Uuid) -> Result<SourceImpact> {
         if !self
             .events
@@ -128,6 +139,149 @@ impl Desk {
             pending_candidate_affected,
             rounds,
         })
+    }
+
+    /// Evaluates metadata-only source impact against a physically detached
+    /// [`AuthorityAnchorManager`], verifying the Ed25519-signed authority head, checking
+    /// anti-rollback, and inspecting the live `RevocationGraph`.
+    ///
+    /// Never exposes note bodies and never mutates workspace state (`read_only: true`,
+    /// `action_taken: false`).
+    pub fn source_impact_with_anchor(
+        &self,
+        owner: &str,
+        id: Uuid,
+        anchor: &AuthorityAnchorManager,
+        snapshot_anchor_seq: Option<u64>,
+    ) -> Result<SourceImpact> {
+        let mut impact = self.source_impact(owner, id)?;
+        let effective_snap_seq = snapshot_anchor_seq.or(self.authority_anchor_seq);
+
+        let loaded = anchor.load_verified_log(owner)?;
+        let Some((log, _head)) = loaded else {
+            if effective_snap_seq.is_some_and(|seq| seq > 0) {
+                impact.trust_state = "rollback_detected";
+                impact.can_resolve = false;
+            }
+            return Ok(impact);
+        };
+
+        let graph = log.build_revocation_graph()?;
+        let journal_head = log.journal_head();
+        let note_entity = EntityRef::new(EntityKind::Note, id.to_string())?;
+
+        // Detect whether ANY revision of this note has been withdrawn in the detached RevocationGraph.
+        let withdrawn_in_authority = log.records().iter().any(|rec| {
+            if let AuthorityPayload::SourceChange {
+                change:
+                    Change::Invalidate {
+                        reference,
+                        reason: Invalidated::Withdrawn,
+                    },
+            } = &rec.payload
+            {
+                reference.entity == note_entity
+                    && matches!(
+                        graph
+                            .audit(&journal_head, reference, |r| r.scope == owner)
+                            .map(|a| a.state),
+                        Some(SourceState::Invalidated {
+                            reason: Invalidated::Withdrawn,
+                            ..
+                        })
+                    )
+            } else {
+                false
+            }
+        });
+
+        // If the detached authority says the note was withdrawn EVEN THOUGH this restored
+        // workspace snapshot still contains it, fail closed as rollback_detected + Withdrawn.
+        if impact.observed_note_status == NoteStatus::Present && withdrawn_in_authority {
+            impact.evidence_kind = "detached_authority_log";
+            impact.trust_state = "rollback_detected";
+            impact.observed_note_status = NoteStatus::Withdrawn;
+            impact.current_revision = None;
+            impact.can_resolve = false;
+            for round in &mut impact.rounds {
+                round.current_source_state = SourceStatus::Withdrawn;
+            }
+            return Ok(impact);
+        }
+
+        // Check sequence-lag anti-rollback when a snapshot anchor sequence is present.
+        if let Some(snap_seq) = effective_snap_seq {
+            if log.check_anti_rollback(log.generation(), snap_seq).is_err() {
+                impact.evidence_kind = "detached_authority_log";
+                impact.trust_state = "rollback_detected";
+                impact.can_resolve = false;
+                return Ok(impact);
+            }
+        }
+
+        match impact.current_revision {
+            Some(rev) => {
+                let candidate = planner::origin(owner, EntityKind::Note, id, rev)?;
+                match graph
+                    .audit(&journal_head, &candidate, |r| r.scope == owner)
+                    .map(|a| a.state)
+                {
+                    Some(SourceState::Current) => {
+                        impact.evidence_kind = "detached_authority_log";
+                        impact.trust_state = "detached_authority_verified";
+                        impact.can_resolve = true;
+                    }
+                    Some(SourceState::Invalidated {
+                        reason: Invalidated::Withdrawn,
+                        ..
+                    }) => {
+                        impact.evidence_kind = "detached_authority_log";
+                        impact.trust_state = "rollback_detected";
+                        impact.observed_note_status = NoteStatus::Withdrawn;
+                        impact.current_revision = None;
+                        impact.can_resolve = false;
+                        for round in &mut impact.rounds {
+                            round.current_source_state = SourceStatus::Withdrawn;
+                        }
+                    }
+                    Some(SourceState::Superseded) => {
+                        // Snapshot claims an older revision is current while detached authority moved on.
+                        impact.evidence_kind = "detached_authority_log";
+                        impact.trust_state = "rollback_detected";
+                        impact.can_resolve = false;
+                    }
+                    Some(
+                        SourceState::Invalidated {
+                            reason: Invalidated::Expired,
+                            ..
+                        }
+                        | SourceState::DependencyUnavailable,
+                    ) => {
+                        impact.evidence_kind = "detached_authority_log";
+                        impact.trust_state = "detached_authority_verified";
+                        impact.can_resolve = false;
+                    }
+                    None => {
+                        // Untracked note has no independent authority entry: fail closed.
+                        impact.trust_state = "independent_head_unavailable";
+                        impact.can_resolve = false;
+                    }
+                }
+            }
+            None => {
+                // Note is already observed as withdrawn in the workspace snapshot.
+                if withdrawn_in_authority {
+                    impact.evidence_kind = "detached_authority_log";
+                    impact.trust_state = "detached_authority_verified";
+                    impact.can_resolve = false;
+                } else {
+                    impact.trust_state = "independent_head_unavailable";
+                    impact.can_resolve = false;
+                }
+            }
+        }
+
+        Ok(impact)
     }
 }
 

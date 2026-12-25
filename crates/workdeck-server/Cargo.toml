@@ -10,13 +10,13 @@ description = "Workdeck HTTP REST + WebSocket control plane for Agent-Native wor
 
 [dependencies]
 agent-runtime-core.workspace = true
-agent-runtime-cli.workspace = true
+trestle-agent-cli.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 cordon-core.workspace = true
 cordon-mcp.workspace = true
 cordon-tauri-bridge.workspace = true

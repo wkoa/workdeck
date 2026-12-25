@@ -79,6 +79,7 @@ Once Mox is running and your submission mailbox (for example, `noreply@example.c
    - **Sender Address**: `noreply@example.com`
    - **Credentials**: the submission username and password generated in Mox
 3. Click **Send Test Email** to verify end-to-end delivery for registration verification codes, invite notifications, and OA approval alerts.
+4. *(Optional — Inbound Webmail Delivery)* Configure Mox's incoming webhook or mail delivery hook to forward received messages to Workdeck's inbound webhook (`POST https://workdeck.example.com/api/mail/inbound`) authenticated with `X-Workdeck-Inbound-Token` or a signed relay header. See [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md#inbound-enterprise-mail-webhook-post-apimailinbound).
 
 ---
 

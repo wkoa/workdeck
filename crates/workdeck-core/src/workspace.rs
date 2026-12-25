@@ -38,7 +38,8 @@ use crate::integrations::{
     OidcProviderConfig, PublicLlmConfigView, PublicOidcConfigView, RegistrationPolicyConfig,
 };
 use crate::mail::{
-    generate_ics_invite, MailDeliveryMode, MailFolder, MailMessage, MailStore, SendMailInput,
+    generate_ics_invite, InboundMailInput, MailDeliveryMode, MailFolder, MailMessage, MailStore,
+    SendMailInput,
 };
 use crate::messenger::{
     extract_mentions, format_channel_display_name, mark_message_read_on, normalize_channel_key,
@@ -244,10 +245,11 @@ impl WorkspaceStore {
     /// Reconstructs a [`WorkspaceStore`] from a [`PersistedWorkspaceSnapshot`], rebuilding
     /// the [`WorkspaceGraph`] document/card indexes and bidirectional task link tables.
     pub fn from_snapshot(snapshot: PersistedWorkspaceSnapshot) -> Result<Self, WorkdeckError> {
-        if !(1..=SNAPSHOT_SCHEMA_VERSION).contains(&snapshot.schema_version) {
-            return Err(WorkdeckError::InvalidInput(
-                "unsupported workspace snapshot version".into(),
-            ));
+        if snapshot.schema_version > SNAPSHOT_SCHEMA_VERSION {
+            return Err(WorkdeckError::InvalidInput(format!(
+                "unsupported workspace snapshot version {} (maximum supported: {})",
+                snapshot.schema_version, SNAPSHOT_SCHEMA_VERSION
+            )));
         }
         snapshot.personal.validate()?;
         let mut store = Self {
@@ -3143,6 +3145,15 @@ impl WorkspaceStore {
         let uid = self.canonical_user_id(sender_user_id);
         self.mail
             .send_mail(&uid, from_address, from_name, input, &self.users)
+    }
+
+    /// Delivers an inbound email into matching active local user mailboxes, deduplicating
+    /// per recipient by `message_id` and linking replies via `in_reply_to`.
+    pub fn deliver_inbound_mail(
+        &mut self,
+        input: InboundMailInput,
+    ) -> Result<Vec<MailMessage>, WorkdeckError> {
+        self.mail.deliver_inbound_mail(input, &self.users)
     }
 
     /// Delivers a system-generated email (verification code, reset notice, or `.ics` invite).

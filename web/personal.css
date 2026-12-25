@@ -159,6 +159,47 @@
   background: var(--l2-bg);
   color: var(--l2-fg);
 }
+.pd-tag.danger {
+  background: var(--l3-bg);
+  color: var(--l3-fg);
+  border: 1px solid var(--l3-border);
+}
+.pd-anchor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: -0.9rem 1rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+.pd-anchor-pill {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+.pd-anchor-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  padding: 0.8rem 1rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--l3-border);
+  background: var(--l3-bg);
+  color: var(--l3-fg);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.pd-anchor-alert .pd-info {
+  color: inherit;
+  opacity: 0.92;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
 .pd-warning,
 .pd-note,
 .pd-trial {
@@ -460,7 +501,7 @@ body:has(#view-today:not([hidden])) .topbar :is(#online-users-pill, #ws-realtime
   }
   body:has(#view-today:not([hidden]))
     .topbar
-    :is(.theme-switcher, #notify-toggle-btn, #pending-approvals-jump) {
+    :is(.theme-switcher, #notify-toggle-btn, #pending-approvals-jump, #shortcuts-open-btn) {
     display: none;
   }
   body:has(#view-today:not([hidden])) .topbar-right {

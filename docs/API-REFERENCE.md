@@ -1,0 +1,259 @@
+# Workdeck `1.0.0` GA — HTTP & WebSocket API Reference
+
+This document provides a concise, operator- and integrator-oriented reference for Workdeck `1.0.0` GA's REST and WebSocket endpoints. For a live machine-readable contract (schemas, methods, and parameters), fetch **`GET /api/openapi.json`** directly from a running `workdeck-server`.
+
+---
+
+## General Conventions & Security
+
+- **Base URL**: `http://127.0.0.1:8787` (local) or `https://workdeck.example.com` (production TLS).
+- **Session Authentication**: Authenticated browser and API calls use the signed HMAC-SHA256 `HttpOnly; SameSite=Lax` session cookie (`Secure` when behind HTTPS / `X-Forwarded-Proto: https`).
+- **RBAC & `Cordon` Risk Tiers**:
+  - `L0ReadOnly`: read-only queries, diagnostics, and previews.
+  - `L1ReversibleDraft`: reversible collaboration writes or staged drafts.
+  - `L2HumanConsent`: sensitive technical, infrastructure, or personal governance actions requiring explicit Ed25519-signed human confirmation (`202 Accepted` with a consent ticket until approved).
+  - `L3Forbidden`: unconditionally hard-denied actions (e.g., `panel.factory.reset`, `infra.domain.delete_zone`); never exposed to AI Copilot or MCP `tools/list`.
+- **Rate Limiting & Browser Isolation**:
+  - Auth endpoints enforce a bounded sliding-window rate limiter returning `429 Too Many Requests` + `Retry-After`.
+  - HTML responses include per-request 128-bit CSP nonces; responses set `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`.
+  - WebSocket endpoints enforce CSWSH `Origin` allowlisting (`--allowed-origin`).
+  - Personal & OPC V4 endpoints always return `Cache-Control: private, no-store` and never project into MCP or organization-wide channels.
+
+---
+
+## 1. Discovery, Health & PWA Assets
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/health` | Public | Liveness and readiness probe (`200 OK`). |
+| `GET /api/version` | Public | Returns server version (`1.0.0`), active web asset source (`disk` / `embedded`), and runtime diagnostics. |
+| `GET /api/openapi.json` | Public | Serves the machine-readable **OpenAPI 3.1** specification for Workdeck's REST API surface. |
+| `GET /metrics` | Monitoring | Exposes Prometheus text-format runtime, WebSocket, and storage metrics. |
+| `GET /sw.js` | Public | Serves the installable PWA Service Worker script (also paired with `GET /manifest.webmanifest` and `GET /icon.svg`). |
+
+---
+
+## 2. Authentication, 2FA, OIDC & Registration
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/auth/status` | Public / Session | Returns initialization state, active session user (if signed in), registration policy, OIDC SSO status, and demo mode flag. |
+| `POST /api/auth/setup` | Uninitialized Only | Completes the First-Run Setup Wizard, creating the organization and initial `Owner` account (PBKDF2-SHA256). |
+| `POST /api/auth/login` | Public (Rate-Limited) | Authenticates email + password (plus TOTP/recovery code when 2FA is enabled) and sets the signed `HttpOnly` session cookie. |
+| `POST /api/auth/logout` | Session | Revokes the server-side HMAC session token immediately, clears the session cookie, and sends **`Clear-Site-Data: "cookies", "storage"`** so shared browsers retain zero cached credentials or workspace state. |
+| `POST /api/auth/register/request-code` | Public (Rate-Limited) | Sends a time-limited 6-digit email verification code under the active `RegistrationPolicyConfig` (`InviteOnly` / `DomainAllowlist` / `Open`). |
+| `POST /api/auth/register` | Public (Rate-Limited) | Registers a new member account using an invite token, domain-allowlist verification code, or open signup policy. |
+| `POST /api/auth/password/request-reset` | Public (Rate-Limited) | Issues a time-limited password reset code over the configured mail transport. |
+| `POST /api/auth/password/reset` | Public (Rate-Limited) | Verifies the reset code, updates the password hash, and immediately revokes all active sessions for the account. |
+| `POST /api/auth/password/change` | Session | Changes the authenticated user's password after verifying the current password. |
+| `POST /api/auth/totp/setup` | Session | Generates a new RFC 6238 TOTP secret (`otpauth://` URI) and single-use recovery codes. |
+| `POST /api/auth/totp/enable` | Session | Verifies a TOTP code (±1 step clock skew) and activates 2FA on the account. |
+| `POST /api/auth/totp/disable` | Session | Disables 2FA after re-verifying credentials/code. |
+| `GET /api/auth/oidc/start` | Public | Initiates Enterprise OIDC SSO flow with RFC 7636 PKCE (`S256`) and CSRF `state`/`nonce` cookie binding. |
+| `GET /api/auth/oidc/callback` | Public | Completes OIDC token exchange, links/auto-provisions the user, maps `admin_groups`, and issues a session cookie. |
+| `POST /api/auth/demo-switch` | Demo Mode Only | Switches between seeded demo personas (`Alice · Admin`, `Bob · Member`, `Carol · IT Ops`) when started with `--demo`. |
+
+---
+
+## 3. Team Collaboration
+
+### Workspace Overview, Search & Organization Directory
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/workspace/summary` | Session | Workspace overview counts, modules, and active user context. |
+| `GET /api/search` | Session | CJK + English full-text global search (`?q=`) across channels, messages, mail, drive, docs, tasks, and approvals. |
+| `GET /api/graph/backlinks` | Session | Queries `WorkspaceGraph` entity cross-references (`workgraph://...`). |
+| `GET /api/org/departments` · `POST /api/org/departments` | Session / Admin | Lists or creates organizational departments. |
+| `GET /api/org/members` | Session | Lists workspace directory members and roles. |
+| `PATCH /api/org/members/{id}/role` | Admin / Owner | Updates a member's RBAC role. |
+| `PATCH /api/org/members/{id}/active` | Admin / Owner | Activates or suspends a member account. |
+| `GET /api/org/invites` · `POST /api/org/invites` | Admin / Owner | Lists or generates invite tokens for team onboarding. |
+
+### Messenger & Webhook Bots
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/channels` · `POST /api/channels` | Session | Lists visible channels or creates a public/private channel. |
+| `POST /api/channels/dm` | Session | Creates or opens a 1:1 direct message channel. |
+| `PATCH /api/channels/{id}` | Session | Renames a channel or updates its topic (broadcast over `/ws/workspace`). |
+| `GET /api/messages` · `POST /api/messages` | Session | Fetches channel messages with cursor pagination (`?channel_id=&before=&limit=`) or posts a message/thread reply/card. |
+| `GET /api/messages/{id}/replies` | Session | Lists threaded replies under a parent message. |
+| `POST /api/messages/{id}/reactions` | Session | Toggles an emoji reaction on a message. |
+| `POST /api/messages/{id}/read` | Session | Records a per-message read receipt and broadcasts `message_read` over `/ws/workspace`. |
+| `PATCH /api/messages/{id}` · `DELETE /api/messages/{id}` | Session | Edits or soft-deletes a message. |
+| `GET /api/webhooks/incoming` · `POST /api/webhooks/incoming` · `DELETE /api/webhooks/incoming/{id}` | Admin / Owner | Manages Workdeck / Feishu / DingTalk-compatible incoming bot webhooks. |
+| `POST /api/hooks/in/{token}` | Token (+ Optional HMAC) | External incoming webhook bot delivery into a target channel. |
+| `GET /api/webhooks/outgoing` · `POST /api/webhooks/outgoing` · `DELETE /api/webhooks/outgoing/{id}` | Admin / Owner | Manages SSRF-hardened signed outgoing webhooks (`X-Workdeck-Signature-256`). |
+| `POST /api/webhooks/outgoing/{id}/test` | Admin / Owner | Sends a signed test ping and records delivery status. |
+
+### Enterprise Mail (Webmail, SMTP & Inbound Webhook)
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/mail` | Session | Lists mailbox messages by folder (`inbox`, `sent`, `drafts`, `starred`, `archive`, `trash`). |
+| `POST /api/mail/send` | Session | Sends workspace-internal mail and/or dispatches external recipients via async SMTP (`STARTTLS`/`SMTPS`). |
+| `POST /api/mail/drafts` | Session | Saves or updates a mail draft. |
+| `PATCH /api/mail/{id}` · `DELETE /api/mail/{id}` | Session | Updates read/starred/folder flags or deletes a mail message. |
+| `POST /api/mail/{id}/to-task` | Session | Converts an email into a linked Kanban task (`workgraph://mail/<id>`). |
+| `POST /api/mail/{id}/forward-channel` | Session | Forwards an email summary into a Messenger channel. |
+| `POST /api/mail/inbound` | Inbound Token or HMAC-SHA256 | **Inbound Enterprise Mail Webhook**: authenticates via constant-time `X-Workdeck-Inbound-Token` or HMAC-SHA256 body signature, validates strict bounds (1 MiB body, 998-byte subject, 100 recipients, 32 attachments, no CRLF/NUL), deduplicates per recipient by RFC 5322 `message_id`, links threads via `in_reply_to`, delivers into active local mailboxes, audits into the SHA-256 chain, and pushes real-time notifications over `/ws/workspace`. |
+
+### Shared Team Drive & Safe Content-Addressed Blobs
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/drive/folders` · `POST /api/drive/folders` | Session | Lists or creates `Company`, `Department`, or `Personal` shared Drive folders. |
+| `DELETE /api/drive/folders/{id}` | Session | Deletes an empty or permitted Drive folder. |
+| `GET /api/drive/files` · `POST /api/drive/files` | Session | Lists Drive files or registers an uploaded blob in a Drive folder. |
+| `PATCH /api/drive/files/{id}` · `DELETE /api/drive/files/{id}` | Session | Moves/renames or removes a Drive file entry. |
+| `POST /api/files` | Session | Uploads a JSON-encoded file attachment into the content-addressed blob store. |
+| `POST /api/files/stream` | Session | Streams raw binary uploads up to **64 MiB** with incremental SHA-256 deduplication. |
+| `GET /api/files/{blob_id}` | Session | Downloads a blob with RFC 9110 `Range` / `206 Partial Content` support and forced `Content-Disposition: attachment` for active MIME types. |
+
+### Collaborative Docs & Wiki
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/docs/spaces` · `POST /api/docs/spaces` | Session | Lists or creates documentation spaces. |
+| `GET /api/docs` | Session | Lists documents across spaces. |
+| `POST /api/docs/import-markdown` | Session | Imports a Markdown document into structured Workdeck blocks. |
+| `GET /api/docs/{id}` | Session | Reads a document's structured blocks, metadata, and revision number. |
+| `POST /api/docs/{id}/patch` | Session | Applies atomic optimistic-concurrency block edits (`Heading`, `Paragraph`, `Checklist`, `CodeFence`, `Callout`, `EntityEmbed`). |
+| `GET /api/docs/{id}/comments` · `POST /api/docs/{id}/comments` | Session | Lists or adds document review comments. |
+| `GET /api/docs/{id}/history` | Session | Retrieves document revision history. |
+
+### Kanban Tasks
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/tasks` · `POST /api/tasks` | Session | Lists tasks (filterable by status/assignee/priority) or creates a Kanban task. |
+| `PATCH /api/tasks/{id}` · `DELETE /api/tasks/{id}` | Session | Updates column (`Backlog`, `In Progress`, `In Review`, `Done`), assignee, due date, priority, links, or deletes a task. |
+
+### Unified Approvals (Multi-Stage OA + `Cordon` L2 HITL)
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/approvals/templates` | Session | Lists multi-stage OA approval templates (Leave, Expense, Procurement, System Access). |
+| `GET /api/approvals` · `POST /api/approvals` | Session | Lists OA requests or submits a new multi-stage approval workflow. |
+| `POST /api/approvals/{id}/decide` | Approver | Records a stage approval or rejection (chained into the SHA-256 audit log). |
+| `POST /api/approvals/{id}/cancel` | Requester / Admin | Cancels an in-flight OA approval request. |
+| `GET /api/consents` | Session | Lists pending `Cordon` `L2HumanConsent` Ed25519 HITL approval tickets. |
+| `POST /api/consents/{request_id}/resolve` | Approver | Approves (issuing a single-use Ed25519 consent token) or rejects a pending `L2` technical action. |
+
+### Calendar, Smart Room Booking & `.ics` Invites
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/calendar/events` · `POST /api/calendar/events` | Session | Lists or schedules meetings with optional conference-room panel booking (`409 Conflict` double-booking defense) and email `.ics` invites. |
+| `PATCH /api/calendar/events/{id}` · `DELETE /api/calendar/events/{id}` | Session | Reschedules (re-checking room conflicts) or cancels an event. |
+| `POST /api/calendar/events/{id}/rsvp` | Session | Records attendee RSVP (`accepted` / `tentative` / `declined`). |
+| `GET /api/calendar/events/{id}/ics` | Session | Exports an RFC 5545 `.ics` calendar invitation. |
+
+---
+
+## 4. Real-Time WebSockets, Conference Panels & LAN Drop
+
+### WebSocket Endpoints (CSWSH `Origin`-Checked)
+
+| Endpoint | Auth | Purpose |
+| --- | --- | --- |
+| `GET /ws/workspace` | Session Cookie | Real-time workspace bus: messages, edits/deletes, read receipts (`message_read`), reactions, typing indicators, online presence, channel updates, inbound mail notifications, and OA/HITL approval alerts. |
+| `GET /ws/meeting/{meeting_id}` | Session Cookie | Multi-party **WebRTC** signaling relay (SDP offer/answer, ICE candidates, audio/video/screen-share mute state, room join/leave). |
+| `GET /ws/agent/{panel_id}` | First-Frame `agent_hello` | Android Conference Panel Agent (`org.workdeck.panelagent`) persistent control plane + 40-byte big-endian `TPVF` binary video frames (H.264/VP8/JPEG, max 512 KiB). Zero tokens in URL query strings. |
+| `GET /ws/console/{panel_id}` | Session Cookie | Operator browser/desktop console stream for wireless screen/slide casting and consent-first `Telepane` touch/hardware remote control. |
+
+### Conference Panel, OTA & LAN Drop REST Endpoints
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/panels` | Session | Lists connected/registered Android conference panels, health telemetry, and `connection_degraded` / reconnect watchdog counters. |
+| `POST /api/panels/provisioning-bundle` | Admin / IT Ops | Generates a `workdeck-panel-provision-v1` JSON/QR provisioning bundle (with optional Ed25519 OTA public key and signing-cert SHA-256 pin). |
+| `GET /api/actions` | Session | Lists registered `Cordon` capability descriptors and risk tiers (`L3Forbidden` excluded from agent views). |
+| `POST /api/panels/{id}/invoke` | Session (`Cordon`) | Invokes a panel action (`L0` health inspect, `L2` reboot/OTA/cache clear/app restart → returns `202 Accepted` consent ticket). |
+| `GET /api/ota/demo-manifest` · `POST /api/ota/verify` | Session / IT Ops | Inspects a sample manifest or verifies a signed `Weir` Ed25519 OTA manifest (monotonic `versionCode`, signing-cert pin, SHA-256 digest). |
+| `GET /api/lan-drop/info` · `POST /api/lan-drop/peers` | Session | `Ferry` LocalSend v2 compatible LAN Drop discovery hub metadata and peer registration. |
+
+---
+
+## 5. AI Copilot, Living SOPs, Infrastructure Ops & MCP
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/copilot/status` | Session | Reports active Copilot engine (deterministic bilingual engine vs. pluggable OpenAI-compatible / Ollama / vLLM backend). |
+| `POST /api/copilot/chat` | Session (`Cordon`) | Sends a bilingual (EN / 中文) Copilot turn; any tool call executes strictly through `Cordon` `L0–L2` (`L2` emits Ed25519 approval cards; `L3` never exposed). |
+| `POST /api/mcp` | Session (`Cordon`) | External JSON-RPC 2.0 **Model Context Protocol (MCP)** gateway inheriting `principal ∩ agent` RBAC scopes (`L3Forbidden` actions omitted from `tools/list` and hard-denied). |
+| `GET /api/sops` | Session | Lists executable `Waybook` Markdown+YAML Living SOPs (including `infra-domain-mail-setup`, `infra-mail-dkim-rotation`, panel triage, and OTA). |
+| `POST /api/sops/run` · `POST /api/panels/{id}/sop/run` | Session | Starts a global or panel-scoped `Waybook` SOP run (pausing cleanly at durable `human_gate` checkpoints). |
+| `GET /api/sop/pending` · `POST /api/sop/runs/{run_id}/resume` | Session / Approver | Lists paused SOP runs awaiting human gate review and resumes or aborts a run. |
+| `GET /api/infra/domains` · `POST /api/infra/domains` · `DELETE /api/infra/domains/{id}` | Admin / Owner | Manages corporate domains (`A`/`MX`/`SPF`/`DKIM`/`DMARC` auto-generation and DNS provider settings). |
+| `POST /api/infra/domains/{id}/audit` | Admin / Owner (`L0`) | Audits live DNS health (0–100 score across `MX`, `SPF`, `DKIM`, `DMARC`). |
+| `POST /api/infra/domains/{id}/apply-dns` | Admin / Owner (`L2`) | Reconciles drifted/missing DNS records via Cloudflare or signed webhook behind an Ed25519 approval card. |
+| `POST /api/infra/domains/{id}/rotate-dkim` | Admin / Owner (`L2`) | Orchestrates staged DKIM key rotation behind an Ed25519 approval card. |
+| `GET /api/infra/servers` · `POST /api/infra/servers` · `DELETE /api/infra/servers/{id}` | Admin / Owner | Registers or removes managed application/mail hosts. |
+| `POST /api/infra/servers/{id}/probe` | Admin / Owner (`L0`) | Runs live TCP/TLS/HTTP reachability probes on a managed server. |
+| `POST /api/infra/servers/{id}/restart-service` | Admin / Owner (`L2`) | Triggers a signed remote service restart webhook behind an Ed25519 approval card. |
+| `POST /api/infra/invoke` | Admin / Owner (`Cordon`) | Invokes any `infra.*` `Cordon` action (`infra.domain.delete_zone` is hard-denied at `L3Forbidden`). |
+| `GET /api/ops/overview` · `POST /api/ops/bom/import-csv` · `POST /api/ops/bom/plan-shortages` · `POST /api/ops/stock/receive` · `POST /api/ops/ledger/entries` · `GET /api/ops/projects/{project_id}/pnl` | Session | OPC Hardware & Algorithm Operations powered by `Tallier` (CSV BOM import, MRP shortage planning, stock receipts, double-entry ledger, and project P&L). |
+
+---
+
+## 6. Personal & OPC Agent-Native Workspace (V2–V4)
+
+All `/api/personal*` endpoints are **principal-local** (never accessible to external agents/MCP), require an authenticated user session, and return `Cache-Control: private, no-store`. `L2HumanConsent` mutations return `202 Accepted` with a consent prompt that must be confirmed via `POST /api/personal/confirm`.
+
+| Method & Path | Risk Tier | Purpose |
+| --- | --- | --- |
+| `GET /api/personal` | `L0` | Loads the signed-in principal's private desk, inbox notes/rules, OPC rounds, expectations, goal declarations, dated preview capability, and local loopback model options. |
+| `GET /api/personal/workflows` | `L0` (`office:admin`) | Reviews admin workflow outcome observations without running tools. |
+| `POST /api/personal/commands` | `L1` / `L2` | Submits typed personal/OPC mutations: inbox notes (`capture`, `resolve`, `label`, `forget` [L2], `enable`/`rollback` [L2]), OPC rounds (`open`, `govern` [L2], `account` [L2] with optional RFC 3339 `deadline`, `verify` [L2], `close` [L2]), and full **`G0–G5` owner goals** (`kind: "goal"` → `propose` [L1], `approve` [L2], `withdraw` [L2]). |
+| `POST /api/personal/confirm` | `L2` | Approves or declines a pending principal-local `L2HumanConsent` prompt returned by `/api/personal/commands`. |
+| `POST /api/personal/goal-review` | `L0` | Read-only **`G0–G5` goal chain inspection** (`{ "id": "<uuid>", "version": 1 }` or `{}`). Always returns `read_only: true` and **`execution_authorization_issued: false`**. When `--authority-dir` is configured, verifies the Ed25519-signed detached authority log and returns `trust_state: "detached_authority_verified"` (or `"rollback_detected"` on rewound snapshots); when unanchored, returns `trust_state: "independent_head_unavailable"` and `report: "currentness_unknown"`. |
+| `POST /api/personal/source-impact` | `L0` | Metadata-only **source withdrawal impact preview** (`{ "mode": "actual", "note_id": "<uuid>" }` or `{ "mode": "fixture" }`). Never leaks note bodies or mutates state (`read_only: true`, `action_taken: false`). With `--authority-dir`, audits the live `RevocationGraph` and detects rolled-back snapshots (`detached_authority_verified` / `rollback_detected`); without `--authority-dir`, fails closed (`independent_head_unavailable`, `can_resolve: false`). |
+| `POST /api/personal/plan-preview` | `L0` | Previews intent candidates for a private note (`note_id`, optional `expected_source_revision` optimistic check) without modifying notes. |
+| `POST /api/personal/compare-rounds` | `L0` | Compares recorded observations across two settled governed rounds (`before_id`, `after_id`). |
+| `POST /api/personal/improvement-preview` | `L0` | Read-only governed improvement replay preview (`{ "mode": "actual", "round_id": "<uuid>" }` or `{ "mode": "fixture" }`); never activates rules or claims causal savings. |
+| `POST /api/personal/dated-preview` | `L0` | Evaluates internal round signoffs at an explicit RFC 3339 timestamp (`{ "round_id": "<uuid>", "as_of": "2027-01-10T17:00:00+08:00" }`); never reads machine clock to guess intent or create reminders. |
+| `POST /api/personal/suggest` | `L0` | Requests a single-note next-step suggestion from the configured single-owner loopback inference service (optional; inbox works without any model). |
+| `POST /api/personal/magpie` | `L0` | Lists models advertised by the configured local loopback inference gateway. |
+| `POST /api/personal/batch` | `L0` | Estimates material batch shortages without committing spend. |
+
+---
+
+## 7. Admin Configuration, Backup & Cryptographic Audit
+
+| Method & Path | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/admin/backup` *(alias: `GET /api/admin/export`)* | Admin / Owner | Exports a SHA-256 verified portable workspace backup JSON (excludes `model-bindings/`, raw file blobs, and `--authority-dir`). |
+| `POST /api/admin/restore` | Admin / Owner | Restores a verified workspace backup JSON via atomic hot-swap. *(Never overwrite `--authority-dir` when restoring an older `--data-dir` backup.)* |
+| `POST /api/admin/compact` | Admin / Owner | Compacts the crash-safe WAL journal into a fresh atomic snapshot. |
+| `GET /api/admin/storage` | Admin / Owner | Returns embedded storage, WAL, and blob store diagnostics (`StorageStats`). |
+| `GET /api/admin/audit/verify` *(legacy: `GET /api/audit/verify`)* | Admin / Owner | Recomputes and cryptographically verifies the entire tamper-evident SHA-256 `Cordon` audit hash chain (plus detached authority anchor verification when `--authority-dir` is active), returning `valid`, `total_entries`, `head_hash`, `broken_at_index`, and optional `error`. |
+| `GET /api/admin/audit/export` *(plus `GET /api/audit`)* | Admin / Owner | Exports the complete verified audit log for external SIEM ingestion, compliance archival, and offline chain verification. |
+| `GET /api/admin/sso` · `PUT /api/admin/sso` | Admin / Owner | Reads or updates Enterprise OIDC SSO configuration (PKCE `S256`, issuer, client credentials, `admin_groups`). |
+| `GET /api/admin/registration` · `PUT /api/admin/registration` | Admin / Owner | Reads or updates `RegistrationPolicyConfig` (`InviteOnly`, `DomainAllowlist`, `Open`, allowed domains, email verification toggle). |
+| `GET /api/admin/mail-server` · `PUT /api/admin/mail-server` · `POST /api/admin/mail-server/test` | Admin / Owner | Configures `InternalOnly`, `ExternalSmtp`, or `ManagedMox` mail transport (and inbound mail relay credentials) and runs a live SMTP probe. |
+| `GET /api/admin/llm` · `PUT /api/admin/llm` · `POST /api/admin/llm/test` | Admin / Owner | Configures and tests the pluggable OpenAI-compatible / Ollama / vLLM Copilot backend. |
+
+---
+
+## Quick Verification Examples
+
+```bash
+# 1. Check health, version, and OpenAPI 3.1 discovery
+curl -fsS http://127.0.0.1:8787/api/health
+curl -fsS http://127.0.0.1:8787/api/version
+curl -fsS http://127.0.0.1:8787/api/openapi.json | head -c 256
+
+# 2. Deliver an authenticated inbound enterprise email (RFC 2606 placeholders)
+curl -fsS -X POST "https://workdeck.example.com/api/mail/inbound" \
+  -H "Content-Type: application/json" \
+  -H "X-Workdeck-Inbound-Token: replace-with-high-entropy-token" \
+  -d '{
+    "from": "partner@example.org",
+    "to": ["alice@example.com"],
+    "subject": "Quarterly Review",
+    "body": "Please review the attached agenda before Monday.",
+    "message_id": "<review-2026-q4@example.org>"
+  }'
+```

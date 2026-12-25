@@ -5,9 +5,14 @@
 //! - Bundled `workdeck-server` sidecar discovery, lifecycle management, and `/api/health` readiness probe
 //! - Pure-std remote server TCP reachability probe
 //! - Persistent multi-profile server configuration (`profiles.json`)
+//! - Native LocalSend v2 LAN Drop streaming receiver (`ferry-lan` / `ferry-proto`)
+//! - Cryptographic Ed25519 signed desktop release manifest verification (`weir-manifest`)
+//! - Attended Remote Assistance capability reporting & invite validation (`telepane-desktop`)
 //! - Native system tray menu (`Open Workdeck`, `Switch Server / Launcher`, `Quit Workdeck`)
 
 pub mod lan_drop;
+pub mod remote_assist;
+pub mod updater;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -86,6 +91,10 @@ pub struct LauncherInfo {
     pub profiles: Vec<ServerProfile>,
     /// Suggested OS app data directory path used for persistent local server mode.
     pub data_dir_hint: Option<String>,
+    /// Target CPU architecture label (`aarch64`, `x86_64`, etc.) for release verification defaults.
+    pub target_arch: String,
+    /// Attended Remote Assistance (Telepane) capabilities on the current host OS.
+    pub remote_assist: remote_assist::RemoteAssistCapabilities,
 }
 
 /// Result of probing a remote or loopback server endpoint.
@@ -728,6 +737,8 @@ fn get_launcher_info(app: AppHandle, state: State<'_, AppState>) -> Result<Launc
         local_server,
         profiles,
         data_dir_hint,
+        target_arch: updater::current_target_arch().to_string(),
+        remote_assist: remote_assist::remote_assist_capabilities(),
     })
 }
 
@@ -888,6 +899,27 @@ async fn list_lan_drop_received_files(
     Ok(guard.received_files().await)
 }
 
+#[tauri::command]
+fn verify_release_manifest(
+    request: updater::DesktopUpdateCheckRequest,
+) -> updater::DesktopUpdateCheckResult {
+    updater::verify_desktop_release_manifest(&request)
+}
+
+#[tauri::command]
+fn get_remote_assist_capabilities() -> remote_assist::RemoteAssistCapabilities {
+    remote_assist::remote_assist_capabilities()
+}
+
+#[tauri::command]
+fn validate_remote_assist_invite(
+    invite_text: String,
+    allowed_overlay_peers: Option<Vec<String>>,
+) -> remote_assist::RemoteAssistInviteCheck {
+    let peers = allowed_overlay_peers.unwrap_or_default();
+    remote_assist::validate_remote_assist_invite(&invite_text, &peers)
+}
+
 fn focus_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
@@ -986,6 +1018,9 @@ pub fn run() {
             start_lan_drop_receiver,
             stop_lan_drop_receiver,
             list_lan_drop_received_files,
+            verify_release_manifest,
+            get_remote_assist_capabilities,
+            validate_remote_assist_invite,
         ]);
 
     let app = match builder.build(tauri::generate_context!()) {

@@ -1610,3 +1610,275 @@ fn explicit_deadline_uses_only_admitted_internal_confirmation_at_as_of() -> Resu
     assert_eq!(s.export_snapshot()?, snapshot);
     Ok(())
 }
+
+struct DetachedTempDirs {
+    root: std::path::PathBuf,
+    workspace: std::path::PathBuf,
+    authority: std::path::PathBuf,
+}
+
+impl DetachedTempDirs {
+    fn new(label: &str) -> Result<Self> {
+        let root = std::env::temp_dir().join(format!("workdeck-ga-{label}-{}", Uuid::new_v4()));
+        let workspace = root.join("workspace");
+        let authority = root.join("authority");
+        std::fs::create_dir_all(&workspace)?;
+        Ok(Self {
+            root,
+            workspace,
+            authority,
+        })
+    }
+}
+
+impl Drop for DetachedTempDirs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn full_g0_to_g5_goal_chain_with_detached_authority_anchor_and_withdrawal_rejection() -> Result {
+    use workdeck_core::AuthorityAnchorManager;
+    use workgraph_schema::authority_log::GoalDecisionKind;
+    use workgraph_schema::goal_chain::{BlockReason, ChainReport, GoalKey, GoalLevel::*};
+
+    let dirs = DetachedTempDirs::new("g0-g5")?;
+    let anchor = AuthorityAnchorManager::open(&dirs.authority, Some(&dirs.workspace))?;
+
+    let s = WorkdeckState::with_demo_seed()?;
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+
+    // Register OPC project origin in the detached RevocationGraph so current_visible_data verifies.
+    let opc_origin = s.personal_desk(OWNER)?.opc_project_origin(OWNER)?;
+    let head = anchor.record_source_register(OWNER, opc_origin.clone(), vec![], None)?;
+    s.record_personal_anchor_seq(OWNER, head.sequence, |_| Ok(()))?;
+
+    // Build and confirm the complete 6-level G0 -> G1 -> G2 -> G3 -> G4 -> G5 chain.
+    let g0 = draft_goal(&s, G0, None, None, 20)?;
+    approve_goal(&s, g0)?;
+    let g1 = draft_goal(&s, G1, Some(g0), None, 15)?;
+    approve_goal(&s, g1)?;
+    let g2 = draft_goal(&s, G2, Some(g1), None, 10)?;
+    approve_goal(&s, g2)?;
+    let g3 = draft_goal(&s, G3, Some(g2), None, 8)?;
+    approve_goal(&s, g3)?;
+    let g4 = draft_goal(&s, G4, Some(g3), None, 5)?;
+    approve_goal(&s, g4)?;
+    let g5 = draft_goal(&s, G5, Some(g4), None, 3)?;
+    approve_goal(&s, g5)?;
+
+    let to_goal_key = |k: LocalGoalKey| GoalKey {
+        scope: OWNER.into(),
+        id: k.id.to_string(),
+        revision: k.version,
+    };
+
+    let mut last_seq = head.sequence;
+    for level_key in [g0, g1, g2, g3, g4, g5] {
+        let decision_head = anchor.record_goal_decision(
+            OWNER,
+            to_goal_key(level_key),
+            GoalDecisionKind::Approved,
+            OWNER,
+        )?;
+        last_seq = decision_head.sequence;
+    }
+    s.record_personal_anchor_seq(OWNER, last_seq, |_| Ok(()))?;
+
+    // Without anchor, goal_review stays 100% backward compatible (currentness_unknown).
+    let desk = s.personal_desk(OWNER)?;
+    let unanchored = desk.goal_review(OWNER, Some(g5))?;
+    assert_eq!(unanchored.trust_state, "independent_head_unavailable");
+    assert_eq!(unanchored.report, ChainReport::CurrentnessUnknown);
+    assert!(!unanchored.execution_authorization_issued);
+
+    // With detached cryptographic authority anchor, full G0..G5 chain verifies!
+    let verified = desk.goal_review_with_anchor(OWNER, Some(g5), &anchor, Some(last_seq))?;
+    assert_eq!(verified.trust_state, "detached_authority_verified");
+    assert!(!verified.execution_authorization_issued);
+    assert_eq!(
+        verified.observed_state,
+        LoadedGoalState::RecordedConfirmation
+    );
+    match &verified.report {
+        ChainReport::ReviewedReadOnly { path } => {
+            assert_eq!(path.len(), 6);
+            assert_eq!(path[0].level, G0);
+            assert_eq!(path[1].level, G1);
+            assert_eq!(path[2].level, G2);
+            assert_eq!(path[3].level, G3);
+            assert_eq!(path[4].level, G4);
+            assert_eq!(path[5].level, G5);
+        }
+        other => return Err(format!("expected ReviewedReadOnly, got {other:?}").into()),
+    }
+
+    // Save snapshot before ancestor withdrawal to test rollback detection later.
+    let pre_withdrawal_snapshot = s.export_snapshot()?;
+
+    // Withdraw ancestor G2 in the detached authority log -> chain is blocked!
+    let withdraw_head =
+        anchor.record_goal_decision(OWNER, to_goal_key(g2), GoalDecisionKind::Withdrawn, OWNER)?;
+    // Reviewing with the older snapshot's stale anchor sequence detects rollback immediately!
+    let rollback_review = desk.goal_review_with_anchor(OWNER, Some(g5), &anchor, None)?;
+    assert_eq!(rollback_review.trust_state, "rollback_detected");
+    assert_eq!(rollback_review.report, ChainReport::CurrentnessUnknown);
+    assert!(!rollback_review.execution_authorization_issued);
+
+    // Reviewing with the current anchor sequence blocks on the withdrawn ancestor!
+    let blocked_review =
+        desk.goal_review_with_anchor(OWNER, Some(g5), &anchor, Some(withdraw_head.sequence))?;
+    assert_eq!(blocked_review.trust_state, "detached_authority_verified");
+    assert_eq!(
+        blocked_review.report,
+        ChainReport::Blocked {
+            reason: BlockReason::WithdrawnGoal
+        }
+    );
+    assert!(!blocked_review.execution_authorization_issued);
+
+    // Restoring the pre-withdrawal snapshot into a fresh engine still catches rollback!
+    let restored = WorkdeckState::new(WorkdeckConfig::default())?;
+    restored.restore_snapshot(pre_withdrawal_snapshot)?;
+    let restored_review =
+        restored
+            .personal_desk(OWNER)?
+            .goal_review_with_anchor(OWNER, Some(g5), &anchor, None)?;
+    assert_eq!(restored_review.trust_state, "rollback_detected");
+    assert_eq!(restored_review.report, ChainReport::CurrentnessUnknown);
+
+    // Also verify withdrawing the OPC data source in RevocationGraph blocks data visibility.
+    let dirs2 = DetachedTempDirs::new("g0-g5-data-withdraw")?;
+    let anchor2 = AuthorityAnchorManager::open(&dirs2.authority, Some(&dirs2.workspace))?;
+    let _ = anchor2.record_source_register(OWNER, opc_origin.clone(), vec![], None)?;
+    for level_key in [g0, g1, g2, g3, g4, g5] {
+        let _ = anchor2.record_goal_decision(
+            OWNER,
+            to_goal_key(level_key),
+            GoalDecisionKind::Approved,
+            OWNER,
+        )?;
+    }
+    let withdraw_src = anchor2.record_source_withdraw(OWNER, opc_origin)?;
+    let data_blocked =
+        desk.goal_review_with_anchor(OWNER, Some(g5), &anchor2, Some(withdraw_src.sequence))?;
+    assert_eq!(data_blocked.trust_state, "detached_authority_verified");
+    assert_eq!(
+        data_blocked.report,
+        ChainReport::Blocked {
+            reason: BlockReason::UnavailableData
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn source_impact_with_anchor_detects_resurrected_withdrawn_note_and_sequence_rollback() -> Result {
+    use workdeck_core::AuthorityAnchorManager;
+
+    let dirs = DetachedTempDirs::new("source-rollback")?;
+    let anchor = AuthorityAnchorManager::open(&dirs.authority, Some(&dirs.workspace))?;
+
+    let s = WorkdeckState::with_demo_seed()?;
+    let _ = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::OpenOpc,
+        },
+    )?;
+    let note = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Capture {
+                text: "Sensitive private note never exposed".into(),
+                opc: true,
+            },
+        },
+    )?;
+
+    let note_ref = s.personal_desk(OWNER)?.note_source_origin(OWNER, note)?;
+    let reg_head = anchor.record_source_register(OWNER, note_ref.clone(), vec![], None)?;
+    s.record_personal_anchor_seq(OWNER, reg_head.sequence, |_| Ok(()))?;
+
+    // Live note verified against detached authority anchor -> detached_authority_verified!
+    let live_impact = s.personal_desk(OWNER)?.source_impact_with_anchor(
+        OWNER,
+        note,
+        &anchor,
+        Some(reg_head.sequence),
+    )?;
+    assert!(live_impact.read_only);
+    assert!(!live_impact.action_taken);
+    assert_eq!(live_impact.trust_state, "detached_authority_verified");
+    assert!(live_impact.can_resolve);
+    assert_eq!(live_impact.observed_note_status, NoteStatus::Present);
+
+    // Save an older snapshot BEFORE forgetting the note.
+    let stale_snapshot = s.export_snapshot()?;
+
+    // Forget note on desk AND withdraw in the detached authority anchor.
+    submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Forget { id: note },
+        },
+    )?;
+    let withdraw_head = anchor.record_source_withdraw(OWNER, note_ref)?;
+    s.record_personal_anchor_seq(OWNER, withdraw_head.sequence, |_| Ok(()))?;
+
+    // Current desk agrees note is withdrawn.
+    let current_withdrawn = s.personal_desk(OWNER)?.source_impact_with_anchor(
+        OWNER,
+        note,
+        &anchor,
+        Some(withdraw_head.sequence),
+    )?;
+    assert_eq!(current_withdrawn.trust_state, "detached_authority_verified");
+    assert_eq!(
+        current_withdrawn.observed_note_status,
+        NoteStatus::Withdrawn
+    );
+    assert!(!current_withdrawn.can_resolve);
+
+    // Now restore the OLDER snapshot that still resurrects the withdrawn note!
+    let rolled_back = WorkdeckState::new(WorkdeckConfig::default())?;
+    rolled_back.restore_snapshot(stale_snapshot)?;
+    let resurrected_desk = rolled_back.personal_desk(OWNER)?;
+    assert!(resurrected_desk.inbox.notes.iter().any(|n| n.id == note));
+
+    // Detached authority catches the resurrection even if snapshot_anchor_seq is None!
+    let caught = resurrected_desk.source_impact_with_anchor(OWNER, note, &anchor, None)?;
+    assert_eq!(caught.trust_state, "rollback_detected");
+    assert_eq!(caught.observed_note_status, NoteStatus::Withdrawn);
+    assert!(!caught.can_resolve);
+    assert!(caught.current_revision.is_none());
+
+    // Also test pure sequence-lag rollback on a still-live note.
+    let note2 = submit(
+        &s,
+        Command::Inbox {
+            input: InboxCommand::Capture {
+                text: "Second live note".into(),
+                opc: true,
+            },
+        },
+    )?;
+    let note2_ref = s.personal_desk(OWNER)?.note_source_origin(OWNER, note2)?;
+    let reg2 = anchor.record_source_register(OWNER, note2_ref, vec![], None)?;
+    let lagged = s.personal_desk(OWNER)?.source_impact_with_anchor(
+        OWNER,
+        note2,
+        &anchor,
+        Some(reg2.sequence - 1),
+    )?;
+    assert_eq!(lagged.trust_state, "rollback_detected");
+    assert!(!lagged.can_resolve);
+
+    Ok(())
+}

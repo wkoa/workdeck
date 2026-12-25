@@ -1,13 +1,24 @@
-//! Owner-local goal declarations and historical direct confirmations. The
-//! existing local snapshot cannot establish a rollback-resistant authority
-//! watermark. The review never yields execution or current data permission.
+//! Owner-local G0–G5 goal declarations, historical direct confirmations, and
+//! detached cryptographic authority anchor verification.
+//!
+//! Without a detached [`crate::authority::AuthorityAnchorManager`], local
+//! snapshots cannot establish a rollback-resistant watermark and review fails
+//! closed with `currentness_unknown`. With a verified detached anchor,
+//! [`Desk::goal_review_with_anchor`] drives `workgraph_schema::goal_chain::inspect_chain`
+//! against the verified Ed25519-signed authority log while never issuing execution
+//! authorization.
 use super::*;
+use crate::authority::AuthorityAnchorManager;
 use workgraph_schema::{
+    authority_log::{AuthorityPayload, GoalDecisionKind, LatestGoalDecision, SignedAuthorityHead},
     goal_chain::{
-        self as chain, ChainReport, CurrentGoal, GoalBoundary, GoalChainHost, GoalCriterion,
-        GoalEffect, GoalKey, GoalLevel, GoalSpec, HostLookup, OwnerGoalDecision, OwnerGoalHead,
+        self as chain, ApprovalValidity, ChainReport, ConfirmationActor, ConfirmationChannel,
+        CurrentGoal, DefinitionOrigin, GoalBoundary, GoalChainHost, GoalCriterion, GoalDecision,
+        GoalEffect, GoalKey, GoalLevel, GoalRecordState, GoalSpec, HostLookup, Observed,
+        OwnerGoalDecision, OwnerGoalHead,
     },
     provenance::ScopedReference,
+    revocation_graph::{JournalHead, RevocationGraph, SourceState},
     EntityKind, EntityRef,
 };
 
@@ -103,15 +114,146 @@ impl GoalChainHost for NoIndependentGoalHead {
         HostLookup::Unavailable
     }
 }
+#[derive(Debug)]
+struct AnchoredGoalChainHost<'a> {
+    desk: &'a Desk,
+    owner: &'a str,
+    anchor: &'a AuthorityAnchorManager,
+    signed_head: SignedAuthorityHead,
+    head: OwnerGoalHead,
+    latest_decisions: BTreeMap<GoalKey, LatestGoalDecision>,
+    first_goal_sequences: BTreeMap<GoalKey, u64>,
+    revocation_graph: RevocationGraph,
+    journal_head: JournalHead,
+}
+
+impl GoalChainHost for AnchoredGoalChainHost<'_> {
+    fn head(&self) -> Option<OwnerGoalHead> {
+        let Ok(Some((_, live_head))) = self.anchor.load_verified_log(self.owner) else {
+            return None;
+        };
+        if live_head != self.signed_head {
+            return None;
+        }
+        Some(self.head.clone())
+    }
+
+    fn current_goal(&self, head: &OwnerGoalHead, id: &str) -> HostLookup<CurrentGoal> {
+        let Some(record) = self.desk.latest_goal_at(id, self.desk.revision) else {
+            return HostLookup::Absent;
+        };
+        let authority_withdrawn = self
+            .latest_decisions
+            .get(&record.spec.key)
+            .is_some_and(|d| d.decision == GoalDecisionKind::Withdrawn);
+        let state = if record.withdrawn_revision.is_some() || authority_withdrawn {
+            GoalRecordState::Withdrawn
+        } else {
+            GoalRecordState::Current
+        };
+        let published_sequence = self
+            .first_goal_sequences
+            .get(&record.spec.key)
+            .copied()
+            .unwrap_or(1);
+        HostLookup::Found(Observed {
+            watermark: head.watermark.clone(),
+            value: CurrentGoal {
+                spec: record.spec.clone(),
+                state,
+                origin: DefinitionOrigin::OwnerDefined {
+                    principal: record.defined_by.clone(),
+                },
+                published_sequence,
+            },
+        })
+    }
+
+    fn latest_decision(
+        &self,
+        head: &OwnerGoalHead,
+        key: &GoalKey,
+    ) -> HostLookup<OwnerGoalDecision> {
+        let Some(latest) = self.latest_decisions.get(key) else {
+            return HostLookup::Absent;
+        };
+        let Ok(record) = self.desk.goal_record(key) else {
+            return HostLookup::Absent;
+        };
+        let Ok(event_entity) = EntityRef::new(
+            EntityKind::Approval,
+            format!("authority-seq-{}", latest.sequence),
+        ) else {
+            return HostLookup::Unavailable;
+        };
+        let event = ScopedReference {
+            entity: event_entity,
+            scope: head.scope.clone(),
+            revision: latest.sequence,
+            deleted: false,
+        };
+        let decision = match latest.decision {
+            GoalDecisionKind::Approved => GoalDecision::Approved(ApprovalValidity::UntilWithdrawn),
+            GoalDecisionKind::Withdrawn => GoalDecision::Withdrawn,
+        };
+        HostLookup::Found(Observed {
+            watermark: head.watermark.clone(),
+            value: OwnerGoalDecision {
+                event,
+                event_sequence: latest.sequence,
+                confirmed_at: latest.recorded_at,
+                actor: ConfirmationActor::AuthenticatedDirectHuman {
+                    principal: latest.actor.clone(),
+                },
+                channel: ConfirmationChannel::GoalReviewL2,
+                decision,
+                frozen_spec: record.spec.clone(),
+                frozen_ancestors: record.confirmed_ancestors.clone(),
+            },
+        })
+    }
+
+    fn current_visible_data(
+        &self,
+        head: &OwnerGoalHead,
+        entity: &EntityRef,
+    ) -> HostLookup<ScopedReference> {
+        let candidate = match entity.kind {
+            EntityKind::Project => self
+                .desk
+                .project_origin_for_goal(self.owner)
+                .ok()
+                .filter(|r| r.entity == *entity),
+            EntityKind::Note => Uuid::parse_str(&entity.id)
+                .ok()
+                .and_then(|id| self.desk.note_origin(self.owner, id).ok())
+                .filter(|r| r.entity == *entity),
+            _ => None,
+        };
+        let Some(candidate) = candidate else {
+            return HostLookup::Absent;
+        };
+        match self
+            .revocation_graph
+            .audit(&self.journal_head, &candidate, |r| r.scope == head.scope)
+        {
+            Some(audit) if audit.state == SourceState::Current => HostLookup::Found(Observed {
+                watermark: head.watermark.clone(),
+                value: audit.reference,
+            }),
+            _ => HostLookup::Absent,
+        }
+    }
+}
+
 fn preceding(level: GoalLevel) -> Result<Option<GoalLevel>> {
     match level {
         GoalLevel::G0 => Ok(None),
         GoalLevel::G1 => Ok(Some(GoalLevel::G0)),
         GoalLevel::G2 => Ok(Some(GoalLevel::G1)),
         GoalLevel::G3 => Ok(Some(GoalLevel::G2)),
-        _ => Err(invalid(
-            "task and action goals are not configured in this pilot",
-        )),
+        GoalLevel::G4 => Ok(Some(GoalLevel::G3)),
+        GoalLevel::G5 => Ok(Some(GoalLevel::G4)),
     }
 }
 fn local_key(owner: &str, id: LocalGoalKey) -> GoalKey {
@@ -149,6 +291,11 @@ impl GoalRecord {
     }
 }
 impl Desk {
+    /// Returns the owner-scoped OPC [`ScopedReference`] used as the root data boundary for goals.
+    pub fn opc_project_origin(&self, owner: &str) -> Result<ScopedReference> {
+        self.project_origin_for_goal(owner)
+    }
+
     fn project_origin_for_goal(&self, owner: &str) -> Result<ScopedReference> {
         let p = self.business().ok_or_else(absent)?;
         let e = self
@@ -196,7 +343,7 @@ impl Desk {
             }
             path.push(key.clone());
             current = &parent.spec;
-            if path.len() > 3 {
+            if path.len() > 5 {
                 return Err(invalid("goal hierarchy cycle"));
             }
         }
@@ -361,7 +508,140 @@ impl Desk {
         let record = selection
             .map(|v| self.goal_record(&local_key(owner, v)))
             .transpose()?;
-        let observed_state = if let Some(r) = record {
+        let observed_state = self.observed_goal_state(record);
+        let report = chain::inspect_chain(record.map(|x| &x.spec.key), &NoIndependentGoalHead);
+        Ok(GoalReview {
+            read_only: true,
+            execution_authorization_issued: report.execution_authorization_issued(),
+            trust_state: "independent_head_unavailable",
+            observed_state,
+            report,
+            record: record.cloned(),
+        })
+    }
+
+    /// Reviews a G0–G5 goal chain against a physically detached [`AuthorityAnchorManager`].
+    ///
+    /// Re-verifies the Ed25519-signed authority head and SHA-256 record chain, checks
+    /// anti-rollback against `snapshot_anchor_seq` (or `self.authority_anchor_seq`), and
+    /// drives `workgraph_schema::goal_chain::inspect_chain` with live goal decisions and
+    /// `RevocationGraph`-backed data visibility. Never issues execution authorization.
+    pub fn goal_review_with_anchor(
+        &self,
+        owner: &str,
+        selection: Option<LocalGoalKey>,
+        anchor: &AuthorityAnchorManager,
+        snapshot_anchor_seq: Option<u64>,
+    ) -> Result<GoalReview> {
+        let record = selection
+            .map(|v| self.goal_record(&local_key(owner, v)))
+            .transpose()?;
+        let mut observed_state = self.observed_goal_state(record);
+        let effective_snap_seq = snapshot_anchor_seq.or(self.authority_anchor_seq);
+
+        let loaded = anchor.load_verified_log(owner)?;
+        let Some((log, signed_head)) = loaded else {
+            if effective_snap_seq.is_some_and(|seq| seq > 0) {
+                return Ok(GoalReview {
+                    read_only: true,
+                    execution_authorization_issued: false,
+                    trust_state: "rollback_detected",
+                    observed_state,
+                    report: ChainReport::CurrentnessUnknown,
+                    record: record.cloned(),
+                });
+            }
+            let report = chain::inspect_chain(record.map(|x| &x.spec.key), &NoIndependentGoalHead);
+            return Ok(GoalReview {
+                read_only: true,
+                execution_authorization_issued: report.execution_authorization_issued(),
+                trust_state: "independent_head_unavailable",
+                observed_state,
+                report,
+                record: record.cloned(),
+            });
+        };
+
+        if let Some(snap_seq) = effective_snap_seq {
+            if log.check_anti_rollback(log.generation(), snap_seq).is_err() {
+                return Ok(GoalReview {
+                    read_only: true,
+                    execution_authorization_issued: false,
+                    trust_state: "rollback_detected",
+                    observed_state,
+                    report: ChainReport::CurrentnessUnknown,
+                    record: record.cloned(),
+                });
+            }
+        }
+
+        let revocation_graph = log.build_revocation_graph()?;
+        let journal_head = log.journal_head();
+        let latest_decisions = log.latest_goal_decisions();
+        let watermark = log.goal_watermark()?;
+
+        let mut first_goal_sequences = BTreeMap::new();
+        for entry in log.records() {
+            if let AuthorityPayload::GoalDecision { key, .. } = &entry.payload {
+                first_goal_sequences
+                    .entry(key.clone())
+                    .or_insert(entry.sequence);
+            }
+        }
+
+        if let Some(r) = record {
+            if latest_decisions
+                .get(&r.spec.key)
+                .is_some_and(|d| d.decision == GoalDecisionKind::Withdrawn)
+            {
+                observed_state = LoadedGoalState::Withdrawn;
+            } else if r.confirmed_ancestors.iter().any(|ancestor| {
+                latest_decisions
+                    .get(ancestor)
+                    .is_some_and(|d| d.decision == GoalDecisionKind::Withdrawn)
+            }) {
+                observed_state = LoadedGoalState::StaleParent;
+            }
+        }
+
+        let mut as_of = Utc::now().max(signed_head.signed_at);
+        for decision in latest_decisions.values() {
+            if decision.recorded_at > as_of {
+                as_of = decision.recorded_at;
+            }
+        }
+
+        let head = OwnerGoalHead {
+            scope: owner.to_owned(),
+            owner: owner.to_owned(),
+            watermark,
+            as_of,
+        };
+        let host = AnchoredGoalChainHost {
+            desk: self,
+            owner,
+            anchor,
+            signed_head,
+            head,
+            latest_decisions,
+            first_goal_sequences,
+            revocation_graph,
+            journal_head,
+        };
+
+        let report = chain::inspect_chain(record.map(|x| &x.spec.key), &host);
+        Ok(GoalReview {
+            read_only: true,
+            execution_authorization_issued: report.execution_authorization_issued(),
+            trust_state: "detached_authority_verified",
+            observed_state,
+            report,
+            record: record.cloned(),
+        })
+    }
+
+    fn observed_goal_state(&self, record: Option<&GoalRecord>) -> LoadedGoalState {
+        if let Some(r) = record {
             if r.withdrawn_revision.is_some() {
                 LoadedGoalState::Withdrawn
             } else if self
@@ -378,16 +658,7 @@ impl Desk {
             }
         } else {
             LoadedGoalState::Unmodeled
-        };
-        let report = chain::inspect_chain(record.map(|x| &x.spec.key), &NoIndependentGoalHead);
-        Ok(GoalReview {
-            read_only: true,
-            execution_authorization_issued: report.execution_authorization_issued(),
-            trust_state: "independent_head_unavailable",
-            observed_state,
-            report,
-            record: record.cloned(),
-        })
+        }
     }
     pub(super) fn validate_goals(&self, owner: &str, ids: &mut BTreeSet<Uuid>) -> Result<()> {
         if self.goals.len() > 256 {

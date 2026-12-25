@@ -7,7 +7,7 @@ pub use evidence::{fixture_improvement_preview, ImprovementPreview, RoundCompari
 mod expectations;
 pub use expectations::{Expectation, ExpectationReport, ExpectationStatus, ExpectedTask};
 mod goals;
-pub use goals::{GoalCommand, GoalRecord, GoalReview, LocalGoalKey};
+pub use goals::{GoalCommand, GoalRecord, GoalReview, LoadedGoalState, LocalGoalKey};
 mod governed;
 mod planner;
 pub use governed::{Assessment, Attestation, Contract, FrozenTask};
@@ -20,7 +20,9 @@ mod source_impact;
 pub use improvement::{Outcomes, Proposal, ProposalState, Version};
 pub use release::{Brief, Change, Draft, Entry, Group, Language, Rule, Rules, Verification};
 pub use rounds::{Review, Round, RoundCommand};
-pub use source_impact::{fixture_source_impact, FixtureImpact, SourceImpact};
+pub use source_impact::{
+    fixture_source_impact, FixtureImpact, NoteStatus, RoundSourceImpact, SourceImpact, SourceStatus,
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -222,6 +224,9 @@ pub struct Desk {
     pub preferred: bool,
     pub projects: Vec<Project>,
     pub events: Vec<Event>,
+    /// Last committed detached authority log sequence observed by this desk snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_anchor_seq: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -867,6 +872,26 @@ impl WorkdeckState {
         save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
     ) -> Result<(Receipt, bool)> {
         self.personal_commit(|state| state.submit(owner, request), save)
+    }
+
+    /// Records the latest committed detached authority anchor sequence observed by `owner`'s desk.
+    pub fn record_personal_anchor_seq(
+        &self,
+        owner: &str,
+        sequence: u64,
+        save: impl FnOnce(&PersistedWorkspaceSnapshot) -> Result<()>,
+    ) -> Result<()> {
+        self.personal_commit(
+            |state| {
+                let desk = state.owners.entry(owner.to_owned()).or_default();
+                let next = desk
+                    .authority_anchor_seq
+                    .map_or(sequence, |prev| prev.max(sequence));
+                desk.authority_anchor_seq = Some(next);
+                Ok(())
+            },
+            save,
+        )
     }
 
     /// For a trusted host only. No HTTP endpoint accepts a model-supplied status.

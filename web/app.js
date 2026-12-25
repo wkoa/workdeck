@@ -81,11 +81,14 @@ const I18N = {
     'topbar.notifyTooltip': 'Toggle browser notifications for background messages & L2 approvals',
     'topbar.totpBtn': '2FA',
     'topbar.totpActive': '2FA ✓',
+    'topbar.shortcutsTitle': 'Keyboard shortcuts (?)',
     'status.connecting': 'Connecting...',
     'status.demoMode': 'Demo Mode',
     'status.persistentMode': 'Persistent Mode',
     'status.unreachable': 'Server Unreachable',
     'status.onlineSuffix': 'online',
+    'status.offlineBanner': 'Offline mode — showing cached Workdeck shell. Reconnect to sync workspace changes.',
+    'status.backOnline': 'Network connection restored.',
     'theme.auto': 'Auto',
     'theme.light': 'Light',
     'theme.dark': 'Dark',
@@ -334,7 +337,8 @@ const I18N = {
     'audit.heading': 'Tamper-Evident SHA-256 Audit Chain',
     'audit.desc': 'Every L0–L3 action invocation, consent challenge, approval, and denial is cryptographically hash-chained.',
     'audit.verifyBtn': 'Verify SHA-256 Chain',
-    'audit.exportBtn': 'Export JSONL',
+    'audit.exportBtn': 'Export Audit NDJSON',
+    'audit.openApiLink': 'OpenAPI 3.1 Spec',
     'audit.caption': 'Cordon SHA-256 hash-chained audit trail',
     'audit.colSeq': 'Seq',
     'audit.colTime': 'Timestamp',
@@ -474,6 +478,24 @@ const I18N = {
     'storage.restoreBtn': 'Restore Verified Backup (.json)',
     'storage.modePersistent': 'Persistent (Snapshot + WAL)',
     'storage.modeInMemory': 'In-Memory / Demo',
+    'adminAudit.heading': 'Security Audit Chain & OpenAPI 3.1',
+    'adminAudit.desc': 'Verify Cordon SHA-256 hash chain integrity and detached anti-rollback authority anchors, export NDJSON logs, or inspect the OpenAPI 3.1 specification.',
+    'adminAudit.unverified': 'Not Verified',
+    'adminAudit.cordonStatus': 'Cordon SHA-256 Chain',
+    'adminAudit.cordonHead': 'Chain Head Hash',
+    'adminAudit.anchorStatus': 'Authority Anchor',
+    'adminAudit.anchorStats': 'Anchor Scopes & Records',
+    'adminAudit.verifiedAt': 'Last Verified',
+    'adminAudit.verifyBtn': 'Verify Audit Chain',
+    'adminAudit.exportBtn': 'Export Audit NDJSON',
+    'shortcuts.badge': 'Keyboard Navigation',
+    'shortcuts.title': 'Keyboard Shortcuts',
+    'shortcuts.subtitle': 'Navigate Workdeck faster with keyboard shortcuts across workspace views and native dialogs.',
+    'shortcuts.globalSearch': 'Open Global Bilingual Search',
+    'shortcuts.openShortcuts': 'Show Keyboard Shortcuts',
+    'shortcuts.closeDialog': 'Close active dialog or navigation drawer',
+    'shortcuts.sendMessage': 'Send message, thread reply, or Copilot prompt',
+    'shortcuts.moveFocus': 'Move focus across controls and landmark regions',
     'restore.badge': 'Destructive Admin Operation',
     'restore.title': 'Restore Verified Workspace Backup?',
     'restore.summary': 'This replaces the entire live workspace state with the verified JSON snapshot and notifies all connected users.',
@@ -700,11 +722,14 @@ const I18N = {
     'topbar.notifyTooltip': '切换后台消息与 L2 签批的浏览器桌面通知',
     'topbar.totpBtn': '两步验证',
     'topbar.totpActive': '两步验证 ✓',
+    'topbar.shortcutsTitle': '快捷键说明 (?)',
     'status.connecting': '连接中...',
     'status.demoMode': '演示模式',
     'status.persistentMode': '持久化模式',
     'status.unreachable': '服务器不可达',
     'status.onlineSuffix': '人在线',
+    'status.offlineBanner': '离线模式 — 当前展示已缓存的 Workdeck 界面外壳，恢复网络连接后将自动同步。',
+    'status.backOnline': '网络连接已恢复。',
     'theme.auto': '自动',
     'theme.light': '浅色',
     'theme.dark': '深色',
@@ -953,7 +978,8 @@ const I18N = {
     'audit.heading': 'SHA-256 防篡改审计哈希链',
     'audit.desc': '每次 L0–L3 动作调用、签批请求、同意与拒绝均按顺序串联 SHA-256 哈希。',
     'audit.verifyBtn': '校验 SHA-256 哈希链',
-    'audit.exportBtn': '导出 JSONL',
+    'audit.exportBtn': '导出审计日志',
+    'audit.openApiLink': 'OpenAPI 3.1 规范',
     'audit.caption': 'Cordon SHA-256 哈希链审计日志',
     'audit.colSeq': '序号',
     'audit.colTime': '时间',
@@ -1093,6 +1119,24 @@ const I18N = {
     'storage.restoreBtn': '恢复校验备份 (.json)',
     'storage.modePersistent': '磁盘持久化 (快照 + WAL)',
     'storage.modeInMemory': '内存 / 演示模式',
+    'adminAudit.heading': '安全审计链与 OpenAPI 3.1 规范',
+    'adminAudit.desc': '校验 Cordon SHA-256 哈希链与独立防回滚锚点完整性，导出 NDJSON 审计日志，或查阅 OpenAPI 3.1 接口规范。',
+    'adminAudit.unverified': '尚未校验',
+    'adminAudit.cordonStatus': 'Cordon SHA-256 链',
+    'adminAudit.cordonHead': '链头哈希摘要',
+    'adminAudit.anchorStatus': '独立防回滚锚点',
+    'adminAudit.anchorStats': '锚点作用域与记录',
+    'adminAudit.verifiedAt': '最近校验时间',
+    'adminAudit.verifyBtn': '校验审计链',
+    'adminAudit.exportBtn': '导出审计日志',
+    'shortcuts.badge': '键盘快捷键',
+    'shortcuts.title': '键盘快捷键',
+    'shortcuts.subtitle': '使用键盘快捷键在工作区模块与原生弹窗间快速导航。',
+    'shortcuts.globalSearch': '打开全局双语快速搜索',
+    'shortcuts.openShortcuts': '打开快捷键说明窗口',
+    'shortcuts.closeDialog': '关闭当前弹窗或移动端导航抽屉',
+    'shortcuts.sendMessage': '发送消息、线程回复或 Copilot 指令',
+    'shortcuts.moveFocus': '在界面控件与无障碍区域之间切换焦点',
     'restore.badge': '高危管理员操作',
     'restore.title': '确认恢复校验工作区备份？',
     'restore.summary': '此操作将使用该经 SHA-256 校验的 JSON 快照完整替换当前实时工作区数据，并通知所有在线成员同步刷新。',
@@ -1599,6 +1643,7 @@ const state = {
   lastCreatedOutgoingWebhook: null,
   adminSso: null,
   adminStorage: null,
+  adminAuditReport: null,
   pendingRestoreBundle: null,
   pendingRestoreFilename: '',
 
@@ -1752,6 +1797,12 @@ function applyI18n() {
   if (navCloseBtn) {
     navCloseBtn.setAttribute('aria-label', t('topbar.menuClose'));
   }
+  const shortcutsBtn = byId('shortcuts-open-btn');
+  if (shortcutsBtn) {
+    shortcutsBtn.setAttribute('aria-label', t('topbar.shortcutsTitle'));
+    shortcutsBtn.title = t('topbar.shortcutsTitle');
+  }
+  renderOfflineBanner();
   renderNotifyToggle();
 
   renderHeaderAndRail();
@@ -3844,20 +3895,111 @@ function initSearchDialog() {
     dialog.returnValue = '';
     flushDeferredToasts();
   });
+}
 
-  // Progressive fallback for closedby="any" on browsers without HTMLDialogElement.closedBy
-  if (!('closedBy' in HTMLDialogElement.prototype)) {
-    const isOutside = (e) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
+// ============================================================================
+// Accessible Keyboard Shortcuts Dialog (#shortcuts-dialog) & Safari closedby Fallback
+// ============================================================================
+
+function isEditableTarget(target) {
+  if (!(target instanceof Element)) return false;
+  if (target.closest('input, textarea, select, [contenteditable]')) return true;
+  return Boolean(target.isContentEditable);
+}
+
+function openShortcutsDialog() {
+  const dialog = byId('shortcuts-dialog');
+  if (!dialog) return;
+  dialog.returnValue = '';
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+function initShortcutsDialog() {
+  const dialog = byId('shortcuts-dialog');
+  if (!dialog) return;
+
+  const trigger = byId('shortcuts-open-btn');
+  if (trigger) {
+    trigger.addEventListener('click', openShortcutsDialog);
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== '?' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (isEditableTarget(e.target)) return;
+    if (anyModalDialogOpen()) {
+      if (dialog.open) {
+        e.preventDefault();
+        dialog.close();
+      }
+      return;
+    }
+    e.preventDefault();
+    openShortcutsDialog();
+  });
+
+  dialog.addEventListener('close', () => {
+    dialog.returnValue = '';
+    flushDeferredToasts();
+  });
+}
+
+// Modern Web Guidance Safari fallback for <dialog closedby="any">
+function initDialogLightDismissFallback() {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
     let pressedOutside = false;
     dialog.addEventListener('pointerdown', (e) => {
-      pressedOutside = isOutside(e);
+      pressedOutside = outside(e, dialog);
     });
     dialog.addEventListener('pointerup', (e) => {
-      if (pressedOutside && isOutside(e)) dialog.close();
+      if (pressedOutside && outside(e, dialog)) dialog.close();
+      pressedOutside = false;
     });
+  }
+}
+
+// ============================================================================
+// Installable PWA Service Worker & Offline Status Banner
+// ============================================================================
+
+function renderOfflineBanner() {
+  const banner = byId('offline-status-banner');
+  if (!banner) return;
+  const offline = navigator.onLine === false;
+  banner.hidden = !offline;
+  banner.textContent = offline ? t('status.offlineBanner') : '';
+}
+
+function initPwaAndOfflineBanner() {
+  renderOfflineBanner();
+  window.addEventListener('online', () => {
+    renderOfflineBanner();
+    showToast(t('status.backOnline'), 'ok');
+  });
+  window.addEventListener('offline', renderOfflineBanner);
+
+  const isEligibleOrigin =
+    window.location.protocol === 'https:' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === 'localhost';
+  if ('serviceWorker' in navigator && isEligibleOrigin) {
+    const registerSw = () => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+        // Gracefully ignore when /sw.js is unavailable or blocked by webview policy
+      });
+    };
+    if (document.readyState === 'complete') {
+      registerSw();
+    } else {
+      window.addEventListener('load', registerSw, { once: true });
+    }
   }
 }
 
@@ -8603,7 +8745,201 @@ async function loadAudit() {
   }
 }
 
+function formatAdminAuditSummary(data) {
+  const cordon = (data && data.cordon_audit) || {};
+  const anchor = (data && data.authority_anchor) || {};
+  const cordonValid = Boolean(cordon.valid);
+  const totalEntries = cordon.total_entries ?? 0;
+  const headPart = cordon.head_hash ? ` · ${shortHash(cordon.head_hash, 14)}` : '';
+  const anchorSummary = !anchor.configured
+    ? state.lang === 'zh'
+      ? '独立锚点未配置'
+      : 'Detached anchor unconfigured'
+    : anchor.all_valid
+      ? state.lang === 'zh'
+        ? `独立锚点全部有效（${anchor.scope_count ?? 0} 作用域 / ${anchor.total_records ?? 0} 条记录）`
+        : `Detached anchor valid (${anchor.scope_count ?? 0} scopes / ${anchor.total_records ?? 0} records)`
+      : state.lang === 'zh'
+        ? `独立锚点校验异常（${anchor.scope_count ?? 0} 作用域）`
+        : `Detached anchor verification FAILED (${anchor.scope_count ?? 0} scopes)`;
+
+  const allOk = cordonValid && (!anchor.configured || Boolean(anchor.all_valid));
+  const cordonMsg = cordonValid
+    ? state.lang === 'zh'
+      ? `✓ Cordon SHA-256 哈希链通过（${totalEntries} 条${headPart}）· ${anchorSummary}`
+      : `✓ Cordon SHA-256 chain valid (${totalEntries} entries${headPart}) · ${anchorSummary}`
+    : state.lang === 'zh'
+      ? `✕ Cordon SHA-256 哈希链校验失败${cordon.broken_at_index != null ? `（位置 #${cordon.broken_at_index}）` : ''}${cordon.error ? `：${cordon.error}` : ''} · ${anchorSummary}`
+      : `✕ Cordon SHA-256 chain FAILED${cordon.broken_at_index != null ? ` (at #${cordon.broken_at_index})` : ''}${cordon.error ? `: ${cordon.error}` : ''} · ${anchorSummary}`;
+  return { allOk, cordonValid, cordonMsg };
+}
+
+function renderAdminAuditSection() {
+  const badge = byId('admin-audit-badge');
+  const cordonEl = byId('admin-audit-cordon-status');
+  const headEl = byId('admin-audit-cordon-head');
+  const anchorEl = byId('admin-audit-anchor-status');
+  const statsEl = byId('admin-audit-anchor-stats');
+  const verifiedAtEl = byId('admin-audit-verified-at');
+  const scopesWrap = byId('admin-audit-scopes');
+  if (!badge || !cordonEl || !headEl || !anchorEl || !statsEl || !verifiedAtEl || !scopesWrap) {
+    return;
+  }
+
+  const report = state.adminAuditReport;
+  if (!report) {
+    badge.className = 'badge-neutral';
+    badge.textContent = t('adminAudit.unverified');
+    cordonEl.textContent = '—';
+    headEl.textContent = '—';
+    headEl.title = '';
+    anchorEl.textContent = '—';
+    statsEl.textContent = '—';
+    verifiedAtEl.textContent = '—';
+    scopesWrap.replaceChildren();
+    scopesWrap.hidden = true;
+    return;
+  }
+
+  const cordon = report.cordon_audit || {};
+  const anchor = report.authority_anchor || {};
+  const cordonValid = Boolean(cordon.valid);
+  const anchorConfigured = Boolean(anchor.configured);
+  const anchorOk = !anchorConfigured || Boolean(anchor.all_valid);
+  const allOk = cordonValid && anchorOk;
+
+  badge.className = allOk ? 'status-pill status-ok' : 'status-pill status-danger';
+  badge.textContent = allOk
+    ? state.lang === 'zh'
+      ? '校验通过'
+      : 'Verified'
+    : state.lang === 'zh'
+      ? '校验异常'
+      : 'Failed';
+
+  const cordonDetail = cordonValid
+    ? state.lang === 'zh'
+      ? `有效 · 共 ${cordon.total_entries ?? 0} 条记录`
+      : `Valid · ${cordon.total_entries ?? 0} entries`
+    : state.lang === 'zh'
+      ? `失败${cordon.broken_at_index != null ? ` · 断裂点 #${cordon.broken_at_index}` : ''}${cordon.error ? ` · ${cordon.error}` : ''}`
+      : `Invalid${cordon.broken_at_index != null ? ` · broken at #${cordon.broken_at_index}` : ''}${cordon.error ? ` · ${cordon.error}` : ''}`;
+  cordonEl.replaceChildren(
+    el('span', {
+      className: `status-pill ${cordonValid ? 'status-ok' : 'status-danger'}`,
+      text: cordonDetail,
+    }),
+  );
+
+  const headHash = cordon.head_hash ? String(cordon.head_hash) : '';
+  headEl.textContent = headHash ? shortHash(headHash, 20) : '—';
+  headEl.title = headHash;
+
+  if (!anchorConfigured) {
+    anchorEl.replaceChildren(
+      el('span', {
+        className: 'badge-neutral',
+        text: state.lang === 'zh' ? '未配置独立锚点' : 'Not configured',
+      }),
+    );
+    statsEl.textContent = '0 / 0';
+  } else {
+    const keyPart = anchor.key_id ? ` · ${anchor.key_id}` : '';
+    anchorEl.replaceChildren(
+      el('span', {
+        className: `status-pill ${anchor.all_valid ? 'status-ok' : 'status-danger'}`,
+        text: anchor.all_valid
+          ? state.lang === 'zh'
+            ? `全部有效${keyPart}`
+            : `All valid${keyPart}`
+          : state.lang === 'zh'
+            ? `校验失败${keyPart}`
+            : `Verification failed${keyPart}`,
+      }),
+    );
+    statsEl.textContent =
+      state.lang === 'zh'
+        ? `${anchor.scope_count ?? 0} 个作用域 · ${anchor.total_records ?? 0} 条记录`
+        : `${anchor.scope_count ?? 0} scope(s) · ${anchor.total_records ?? 0} record(s)`;
+  }
+
+  const verParts = [];
+  if (report.verified_at) verParts.push(formatTimestamp(report.verified_at));
+  if (report.server_version) verParts.push(`v${String(report.server_version).replace(/^v/, '')}`);
+  verifiedAtEl.textContent = verParts.length ? verParts.join(' · ') : '—';
+
+  const scopes = Array.isArray(anchor.scopes) ? anchor.scopes : [];
+  if (scopes.length > 0) {
+    scopesWrap.hidden = false;
+    scopesWrap.replaceChildren(
+      ...scopes.map((sc) => {
+        const scValid = sc.valid !== false && !sc.rollback_detected;
+        const scName = sc.scope || sc.id || 'default';
+        const scMeta = `g${sc.generation ?? 0}#${sc.sequence ?? 0}${sc.head_hash ? ` · ${shortHash(sc.head_hash, 12)}` : ''}`;
+        return el(
+          'div',
+          { className: 'admin-audit-scope-item' },
+          el('span', { className: 'mono', text: scName }),
+          el(
+            'span',
+            {
+              className: `status-pill ${scValid ? 'status-ok' : 'status-danger'} mono`,
+              title: sc.error || sc.head_hash || '',
+              text: scValid
+                ? scMeta
+                : `${scMeta}${sc.error ? ` · ${sc.error}` : ''}`,
+            },
+          ),
+        );
+      }),
+    );
+  } else {
+    scopesWrap.replaceChildren();
+    scopesWrap.hidden = true;
+  }
+}
+
+async function verifyAdminAuditChain() {
+  const btn = byId('admin-audit-verify-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await apiRequest('/api/admin/audit/verify');
+    state.adminAuditReport = data;
+    const { allOk, cordonValid, cordonMsg } = formatAdminAuditSummary(data);
+    state.auditVerified = cordonValid;
+    renderAdminAuditSection();
+    renderHeaderAndRail();
+    setBanner('admin-audit-verify-banner', cordonMsg, allOk ? 'ok' : 'danger');
+    setBanner('audit-verify-banner', cordonMsg, allOk ? 'ok' : 'danger');
+    showToast(cordonMsg, allOk ? 'ok' : 'danger');
+  } catch (err) {
+    setBanner('admin-audit-verify-banner', `✕ ${err.message}`, 'danger');
+    showToast(`Audit verification failed: ${err.message}`, 'danger');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function verifyAuditChain() {
+  if (isAdminOrOwner()) {
+    try {
+      const data = await apiRequest('/api/admin/audit/verify');
+      state.adminAuditReport = data;
+      const { allOk, cordonValid, cordonMsg } = formatAdminAuditSummary(data);
+      state.auditVerified = cordonValid;
+      renderAdminAuditSection();
+      renderHeaderAndRail();
+      setBanner('audit-verify-banner', cordonMsg, allOk ? 'ok' : 'danger');
+      setBanner('admin-audit-verify-banner', cordonMsg, allOk ? 'ok' : 'danger');
+      showToast(cordonMsg, allOk ? 'ok' : 'danger');
+      return;
+    } catch (err) {
+      if (err.status !== 403 && err.status !== 404) {
+        showToast(`Audit verification failed: ${err.message}`, 'danger');
+        return;
+      }
+    }
+  }
   try {
     const data = await apiRequest('/api/audit/verify');
     const valid =
@@ -8909,15 +9245,58 @@ function renderAuditTable() {
   );
 }
 
-function exportAuditJsonl() {
+function exportAuditJsonlLocal() {
   const lines = state.auditEntries.map((entry) => JSON.stringify(entry)).join('\n');
   const blob = new Blob([lines ? `${lines}\n` : ''], { type: 'application/x-ndjson' });
   const url = URL.createObjectURL(blob);
-  const link = el('a', { href: url, download: 'workdeck-audit-chain.jsonl' });
+  const link = el('a', { href: url, download: 'workdeck-audit.ndjson' });
   document.body.appendChild(link);
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+async function exportAdminAuditNdjson({ fallbackLocal = false } = {}) {
+  try {
+    const resp = await fetch(`${window.location.origin}/api/admin/audit/export`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/x-ndjson, text/plain' },
+    });
+    if (!resp.ok) {
+      if (fallbackLocal && (resp.status === 403 || resp.status === 404)) {
+        exportAuditJsonlLocal();
+        return;
+      }
+      throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const link = el('a', { href: url, download: 'workdeck-audit.ndjson' });
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast(
+      state.lang === 'zh' ? '已导出 workdeck-audit.ndjson' : 'Exported workdeck-audit.ndjson.',
+      'ok',
+    );
+  } catch (err) {
+    if (fallbackLocal) {
+      exportAuditJsonlLocal();
+      return;
+    }
+    setBanner('admin-audit-verify-banner', `✕ ${err.message}`, 'danger');
+    showToast(`Audit export failed: ${err.message}`, 'danger');
+  }
+}
+
+function exportAuditJsonl() {
+  if (isAdminOrOwner()) {
+    exportAdminAuditNdjson({ fallbackLocal: true });
+    return;
+  }
+  exportAuditJsonlLocal();
 }
 
 function initCopilotAndSopsHandlers() {
@@ -8987,6 +9366,7 @@ async function loadDirectory() {
       state.webhookDeliveries = [];
       state.adminSso = null;
       state.adminStorage = null;
+      state.adminAuditReport = null;
     }
 
     renderDirectoryView();
@@ -9283,6 +9663,9 @@ function renderEnterpriseAdminSection(syncFormInputs = false) {
     byId('storage-journal-bytes').textContent = formatBytes(st.journal_bytes || 0);
     byId('storage-journal-entries').textContent = String(st.journal_entries ?? 0);
   }
+
+  // Card E: Security Audit Verification & OpenAPI 3.1
+  renderAdminAuditSection();
 }
 
 function renderDirectoryView() {
@@ -9635,7 +10018,7 @@ function initEnterpriseAdminHandlers() {
       byId('wh-in-signing').checked = false;
 
       const fullUrl = `${window.location.origin}${res.invoke_url || ''}`;
-      const payloadJson = '{"msg_type":"text","content":{"text":"Release v0.4.0 deployed cleanly"}}';
+      const payloadJson = '{"msg_type":"text","content":{"text":"Release v1.0.0 deployed cleanly"}}';
       const curlLines = res.raw_signing_secret
         ? [
             '# Feishu / DingTalk / Workdeck JSON (HMAC-SHA256 signed)',
@@ -9777,6 +10160,16 @@ function initEnterpriseAdminHandlers() {
 
   // Card D: Storage Maintenance & Verified Backup Restore
   byId('storage-export-btn').addEventListener('click', downloadVerifiedBackup);
+
+  // Card E: Security Audit Verification & NDJSON Export
+  const adminVerifyBtn = byId('admin-audit-verify-btn');
+  if (adminVerifyBtn) {
+    adminVerifyBtn.addEventListener('click', verifyAdminAuditChain);
+  }
+  const adminExportBtn = byId('admin-audit-export-btn');
+  if (adminExportBtn) {
+    adminExportBtn.addEventListener('click', () => exportAdminAuditNdjson({ fallbackLocal: false }));
+  }
 
   byId('storage-refresh-btn').addEventListener('click', async () => {
     try {
@@ -11771,6 +12164,9 @@ function bootstrap() {
   initAuthHandlers();
   initTotpHandlers();
   initSearchDialog();
+  initShortcutsDialog();
+  initDialogLightDismissFallback();
+  initPwaAndOfflineBanner();
   initConsentDialog();
   initMessengerHandlers();
   initMailHandlers();

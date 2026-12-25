@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.workdeck.panelagent.capture.CastPinPolicy
 import org.workdeck.panelagent.protocol.CastReceiverMode
 import org.workdeck.panelagent.protocol.CastStateReport
 import org.workdeck.panelagent.protocol.ConsentDecision
@@ -25,6 +26,8 @@ data class ConnectionStatusSnapshot(
     val detail: String = "Idle",
     val activeUrl: String? = null,
     val lastHeartbeatMs: Long = 0L,
+    val consecutiveFailures: Int = 0,
+    val isDegraded: Boolean = false,
 )
 
 data class CastReceiverState(
@@ -70,6 +73,9 @@ object AgentRuntimeState {
             onConsentRevokedListener?.invoke(sessionId, reason)
         },
     )
+
+    // Shared wireless cast PIN lifecycle & brute-force lockout policy.
+    val castPinPolicy: CastPinPolicy = CastPinPolicy()
 
     fun setOnConsentRevokedListener(listener: ((sessionId: String, reason: String) -> Unit)?) {
         onConsentRevokedListener = listener

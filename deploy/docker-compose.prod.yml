@@ -4,17 +4,22 @@ services:
       context: ..
       dockerfile: Dockerfile
     restart: unless-stopped
+    environment:
+      WORKDECK_AUTHORITY_DIR: "/var/lib/workdeck-authority"
     command:
       - "--bind"
       - "0.0.0.0:8787"
       - "--web-dir"
       - "/app/web"
       - "--data-dir"
-      - "/data"
+      - "/var/lib/workdeck-data"
+      - "--authority-dir"
+      - "/var/lib/workdeck-authority"
       - "--allowed-origin"
       - "https://${WORKDECK_DOMAIN:-workdeck.example.com}"
     volumes:
-      - workdeck_data:/data
+      - workdeck_data:/var/lib/workdeck-data
+      - workdeck_authority:/var/lib/workdeck-authority
     expose:
       - "8787"
 
@@ -69,6 +74,9 @@ services:
 
 volumes:
   workdeck_data:
+  # Physically separate Ed25519 anti-rollback authority anchor volume.
+  # Bind to an independent disk/volume in production and NEVER overwrite when restoring `workdeck_data`.
+  workdeck_authority:
   caddy_data:
   caddy_config:
   mox_data:

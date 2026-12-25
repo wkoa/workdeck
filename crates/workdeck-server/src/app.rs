@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod openapi;
 mod personal;
 
 use axum::body::{Body, Bytes};
@@ -38,9 +39,10 @@ use workdeck_core::{
     check_email_allowed_for_self_registration, generate_ics_invite,
     generate_recommended_dns_records, normalize_incoming_webhook_payload, paginate_messages,
     parse_panel_semver, validate_email_address, validate_oidc_config, AddDriveFileInput,
-    ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput, AttachmentRef, BlobMetadata,
-    CalendarEventUpdate, ChannelKind, CopilotReply, CreateCalendarEventInput, CreateTaskInput,
-    DnsRecordSpec, DriveScope, LlmProviderConfig, MailDeliveryMode, MailFolder, MailServerConfig,
+    ApprovalCategory, ApprovalOverallStatus, ApprovalStageInput, AttachmentRef,
+    AuthorityAnchorManager, AuthorityAuditSummary, BlobMetadata, CalendarEventUpdate, ChannelKind,
+    CopilotReply, CreateCalendarEventInput, CreateTaskInput, DnsRecordSpec, DriveScope,
+    InboundMailInput, LlmProviderConfig, MailDeliveryMode, MailFolder, MailServerConfig,
     MailServerMode, OidcProviderConfig, PanelInvokeOutcome, PersistedWorkspaceSnapshot,
     PostMessageInput, PublicUserView, ReceiveStockInput, RegistrationMode,
     RegistrationPolicyConfig, RsvpStatus, SendMailInput, SmtpTlsMode, SubmitApprovalInput,
@@ -48,6 +50,7 @@ use workdeck_core::{
     UpsertManagedServerInput, UserRole, WorkdeckConfig, WorkdeckError, WorkdeckState,
     ALLOWED_MANAGED_SERVICES, DEFAULT_OPS_CHANNEL, DEMO_ANDROID_ARCH, DEMO_ANDROID_CHANNEL,
     DEMO_ANDROID_PACKAGE, MAX_WEBHOOK_PAYLOAD_BYTES, WIRE_PROTOCOL_VERSION,
+    WORKSPACE_SCHEMA_VERSION,
 };
 use workdeck_storage::{
     build_otpauth_uri, content_disposition_for, generate_recovery_codes, normalize_content_type,
@@ -94,6 +97,7 @@ const TOTP_RECOVERY_CODE_COUNT: usize = 8;
 const EMBEDDED_INDEX_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/web/index.html"));
 const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/styles.css"));
 const EMBEDDED_APP_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/app.js"));
+const EMBEDDED_SW_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/sw.js"));
 const EMBEDDED_MANIFEST_WEBMANIFEST: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/web/manifest.webmanifest"));
 const EMBEDDED_ICON_SVG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web/icon.svg"));
@@ -109,6 +113,8 @@ pub struct ServerConfig {
     pub demo: bool,
     /// Optional durable storage directory for workspace snapshots, blobs, session key, and Waybook traces.
     pub data_dir: Option<PathBuf>,
+    /// Optional physically detached directory for Ed25519-signed authority anchors and SHA-256 logs.
+    pub authority_dir: Option<PathBuf>,
     /// Additional explicitly trusted browser WebSocket `Origin` values.
     pub allowed_origins: Vec<String>,
     /// Permit outgoing webhook targets on `http://127.0.0.1` / `localhost` for local dev/testing (default `false`).
@@ -122,6 +128,7 @@ impl Default for ServerConfig {
             web_dir: PathBuf::from("web"),
             demo: true,
             data_dir: None,
+            authority_dir: None,
             allowed_origins: Vec::new(),
             allow_local_webhooks: false,
         }
@@ -142,6 +149,8 @@ pub struct ServerState {
     /// External Model Context Protocol (MCP) JSON-RPC 2.0 server (`POST /api/mcp`).
     pub mcp: Arc<McpServer>,
     personal: personal::PersonalService,
+    /// Optional physically detached cryptographic authority anchor (`--authority-dir`).
+    pub authority_anchor: Option<AuthorityAnchorManager>,
     /// Optional crash-safe atomic JSON snapshot store (`--data-dir`).
     pub snapshot_store: Option<Arc<AtomicJsonStore>>,
     /// Content-addressed attachment blob store (disk-backed or in-memory).
@@ -247,10 +256,23 @@ impl ServerState {
             ensure_demo_password_hashes(&core)?;
         }
 
+        let authority_anchor = if !config.demo {
+            match &config.authority_dir {
+                Some(dir) => Some(AuthorityAnchorManager::open(
+                    dir,
+                    config.data_dir.as_deref(),
+                )?),
+                None => None,
+            }
+        } else {
+            None
+        };
+
         let mcp = Arc::new(build_mcp_server(Arc::clone(&core))?);
         let personal = personal::PersonalService::new(
             core.clone(),
             snapshot_store.clone(),
+            authority_anchor.clone(),
             config.bind_addr.ip().is_loopback() && !config.demo,
         )?;
 
@@ -261,6 +283,7 @@ impl ServerState {
             meetings: Arc::new(MeetingSignalingHub::new()),
             mcp,
             personal,
+            authority_anchor,
             snapshot_store,
             blobs,
             sessions,
@@ -325,14 +348,16 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/index.html", get(serve_index))
         .route("/styles.css", get(serve_styles))
         .route("/app.js", get(serve_app_js))
+        .route("/sw.js", get(serve_sw_js))
         .route("/personal.js", get(serve_personal_js))
         .route("/personal.css", get(serve_personal_css))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/icon.svg", get(serve_icon_svg))
         .route("/favicon.ico", get(serve_favicon))
-        // Health, Version, Prometheus Metrics & Authentication (Session + TOTP 2FA + OIDC SSO)
+        // Health, Version, OpenAPI 3.1, Prometheus Metrics & Authentication (Session + TOTP 2FA + OIDC SSO)
         .route("/api/health", get(api_health))
         .route("/api/version", get(api_version))
+        .route("/api/openapi.json", get(api_openapi_json))
         .route("/metrics", get(api_metrics))
         .route("/api/auth/status", get(api_auth_status))
         .route("/api/auth/setup", post(api_auth_setup))
@@ -377,6 +402,8 @@ pub fn build_router(state: ServerState) -> Router {
         .merge(restore_route)
         .route("/api/admin/compact", post(api_admin_compact))
         .route("/api/admin/storage", get(api_admin_storage))
+        .route("/api/admin/audit/verify", get(api_admin_audit_verify))
+        .route("/api/admin/audit/export", get(api_admin_audit_export))
         .route(
             "/api/admin/sso",
             get(api_admin_get_sso).put(api_admin_put_sso),
@@ -441,10 +468,11 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/messages/{id}",
             patch(api_edit_message).delete(api_delete_message),
         )
-        // Enterprise Mail (Webmail, Drafts, Mail-to-Task & Channel Forward)
+        // Enterprise Mail (Webmail, Drafts, Inbound Webhook, Mail-to-Task & Channel Forward)
         .route("/api/mail", get(api_list_mail))
         .route("/api/mail/send", post(api_send_mail))
         .route("/api/mail/drafts", post(api_save_mail_draft))
+        .route("/api/mail/inbound", post(api_inbound_mail))
         .route(
             "/api/mail/{id}",
             patch(api_update_mail).delete(api_delete_mail),
@@ -633,19 +661,48 @@ pub async fn bind_and_prepare(
     Ok((local_addr, router, listener))
 }
 
-/// Runs the Workdeck HTTP + WebSocket server until Ctrl-C shutdown.
+/// Runs the Workdeck HTTP + WebSocket server until `Ctrl-C` or `SIGTERM` graceful shutdown.
 pub async fn serve(config: ServerConfig) -> Result<(), WorkdeckError> {
-    let (local_addr, router, listener) = bind_and_prepare(config).await?;
+    let listener = TcpListener::bind(config.bind_addr).await.map_err(|err| {
+        WorkdeckError::Internal(format!("failed to bind {}: {err}", config.bind_addr))
+    })?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|err| WorkdeckError::Internal(format!("failed to read local_addr: {err}")))?;
+    let state = ServerState::from_config(&config, Some(local_addr.port()))?;
+    let shutdown_state = state.clone();
+    let router = build_router(state);
     eprintln!("Workdeck server listening on http://{local_addr}");
-    axum::serve(listener, router)
+    let result = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .map_err(|err| WorkdeckError::Internal(format!("server error: {err}")))?;
-    Ok(())
+        .map_err(|err| WorkdeckError::Internal(format!("server error: {err}")));
+    shutdown_state.personal.stop_all();
+    result
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut stream) => {
+                let _ = stream.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }
 
 /// Security-header & request-counter middleware applied to EVERY HTTP response
@@ -656,6 +713,7 @@ async fn security_headers_middleware(
     next: Next,
 ) -> Response {
     state.http_requests_total.fetch_add(1, Ordering::Relaxed);
+    let is_https = is_https_request(req.headers());
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     headers.insert(
@@ -669,7 +727,7 @@ async fn security_headers_middleware(
     );
     headers.insert(
         HeaderName::from_static("cross-origin-opener-policy"),
-        HeaderValue::from_static("same-origin"),
+        HeaderValue::from_static("same-origin-allow-popups"),
     );
     headers.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
@@ -681,6 +739,12 @@ async fn security_headers_middleware(
             "camera=(self), microphone=(self), display-capture=(self), geolocation=()",
         ),
     );
+    if is_https {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
     resp
 }
 
@@ -812,6 +876,38 @@ async fn serve_app_js(State(state): State<ServerState>, headers: HeaderMap) -> R
         EMBEDDED_APP_JS,
     )
     .await
+}
+
+async fn serve_sw_js(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let bytes = resolve_static_bytes(&state, "sw.js", EMBEDDED_SW_JS).await;
+    let etag = compute_asset_etag(&bytes);
+    let cache_control = HeaderValue::from_static("no-cache");
+    let sw_allowed = HeaderName::from_static("service-worker-allowed");
+    let sw_scope = HeaderValue::from_static("/");
+
+    if if_none_match_matches(&headers, &etag) {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        let resp_headers = resp.headers_mut();
+        resp_headers.insert(header::CACHE_CONTROL, cache_control);
+        resp_headers.insert(sw_allowed, sw_scope);
+        if let Ok(val) = HeaderValue::from_str(&etag) {
+            resp_headers.insert(header::ETAG, val);
+        }
+        return resp;
+    }
+
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/javascript; charset=utf-8"),
+    );
+    resp_headers.insert(header::CACHE_CONTROL, cache_control);
+    resp_headers.insert(sw_allowed, sw_scope);
+    if let Ok(val) = HeaderValue::from_str(&etag) {
+        resp_headers.insert(header::ETAG, val);
+    }
+    resp
 }
 
 async fn serve_personal_js(State(state): State<ServerState>, headers: HeaderMap) -> Response {
@@ -1134,15 +1230,26 @@ async fn api_version(State(state): State<ServerState>) -> Response {
     let mut resp = Json(json!({
         "name": "workdeck-server",
         "version": env!("CARGO_PKG_VERSION"),
+        "schema_version": WORKSPACE_SCHEMA_VERSION,
         "wire_protocol_version": WIRE_PROTOCOL_VERSION,
         "demo": state.core.is_demo(),
         "persistent": state.snapshot_store.is_some(),
+        "authority_anchor_configured": state.authority_anchor.is_some(),
         "web_asset_source": web_asset_source,
         "uptime_secs": state.started_at.elapsed().as_secs(),
     }))
     .into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn api_openapi_json() -> Response {
+    let mut resp = Json(openapi::openapi_document()).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
     resp
 }
 
@@ -4456,6 +4563,129 @@ async fn api_save_mail_draft(
     }
 }
 
+async fn api_inbound_mail(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(input): Json<InboundMailInput>,
+) -> Response {
+    if let Err(resp) = check_auth_rate_limit(&state, &headers, "mail_inbound") {
+        return resp;
+    }
+
+    let expected_token = std::env::var("WORKDECK_INBOUND_MAIL_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+
+    let provided_token = headers
+        .get("x-workdeck-inbound-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+
+    let explicit_session = if extract_session_cookie(&headers).is_some() {
+        Some(resolve_auth_with_registry(
+            &state.core,
+            &state.sessions,
+            Some(&state.user_sessions),
+            &headers,
+        ))
+    } else {
+        None
+    };
+
+    let authorized_by_admin = matches!(
+        &explicit_session,
+        Some(Ok(auth)) if !auth.via_demo_fallback && auth.is_admin_or_owner()
+    );
+
+    let authorized = if let Some(provided) = provided_token {
+        match expected_token.as_deref() {
+            Some(expected) if constant_time_str_eq(provided, expected) => true,
+            Some(_) => {
+                return api_error(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_inbound_token",
+                    "invalid X-Workdeck-Inbound-Token header",
+                );
+            }
+            None if authorized_by_admin => true,
+            None => {
+                return api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "inbound_mail_unconfigured",
+                    "WORKDECK_INBOUND_MAIL_TOKEN is not configured",
+                );
+            }
+        }
+    } else if authorized_by_admin {
+        true
+    } else if let Some(Ok(_non_admin)) = &explicit_session {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "administrator or owner role or valid X-Workdeck-Inbound-Token is required",
+        );
+    } else if explicit_session.is_some() {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid or expired session cookie",
+        );
+    } else if expected_token.is_some() {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "missing X-Workdeck-Inbound-Token header",
+        );
+    } else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "inbound_mail_unconfigured",
+            "WORKDECK_INBOUND_MAIL_TOKEN is not configured and no admin session was provided",
+        );
+    };
+
+    if !authorized {
+        return api_error(StatusCode::UNAUTHORIZED, "unauthorized", "unauthorized");
+    }
+
+    let delivered = match state.core.deliver_inbound_mail(input) {
+        Ok(msgs) => msgs,
+        Err(err) => return map_workdeck_error(err),
+    };
+
+    if !delivered.is_empty() {
+        if let Err(err) = state.persist_snapshot() {
+            return map_workdeck_error(err);
+        }
+        if let Some(first) = delivered.first() {
+            let recipient_user_ids: Vec<String> =
+                delivered.iter().map(|m| m.owner_user_id.clone()).collect();
+            state.realtime.broadcast_event(&json!({
+                "type": "mail_received",
+                "thread_id": first.thread_id,
+                "from": first.from_address,
+                "from_name": first.from_name,
+                "subject": first.subject,
+                "recipient_user_ids": recipient_user_ids,
+            }));
+        }
+    }
+
+    let mut resp = (
+        StatusCode::CREATED,
+        Json(json!({
+            "delivered": delivered.len(),
+            "messages": delivered,
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 #[derive(Debug, Deserialize)]
 struct UpdateMailFlagsRequest {
     #[serde(default)]
@@ -7274,6 +7504,103 @@ async fn api_verify_audit(State(state): State<ServerState>, headers: HeaderMap) 
         }
         (Err(err), _) | (_, Err(err)) => map_workdeck_error(err),
     }
+}
+
+async fn api_admin_audit_verify(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+    let cordon_audit = state.core.verify_audit_chain_detailed();
+    let authority_anchor = state
+        .authority_anchor
+        .as_ref()
+        .map(AuthorityAnchorManager::verify_all)
+        .unwrap_or_else(AuthorityAuditSummary::unconfigured);
+    let mut resp = Json(json!({
+        "server_version": env!("CARGO_PKG_VERSION"),
+        "verified_at": Utc::now(),
+        "cordon_audit": cordon_audit,
+        "authority_anchor": authority_anchor,
+    }))
+    .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn api_admin_audit_export(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&auth) {
+        return resp;
+    }
+    let entries = match state.core.audit_entries() {
+        Ok(e) => e,
+        Err(err) => return map_workdeck_error(err),
+    };
+    let cordon_audit = state.core.verify_audit_chain_detailed();
+    let authority_anchor = state
+        .authority_anchor
+        .as_ref()
+        .map(AuthorityAnchorManager::verify_all)
+        .unwrap_or_else(AuthorityAuditSummary::unconfigured);
+
+    let mut ndjson = String::new();
+    for entry in &entries {
+        match serde_json::to_string(entry) {
+            Ok(line) => {
+                ndjson.push_str(&line);
+                ndjson.push('\n');
+            }
+            Err(err) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "audit_export_error",
+                    format!("failed to serialize audit entry: {err}"),
+                );
+            }
+        }
+    }
+    let summary = json!({
+        "record_type": "verification_summary",
+        "server_version": env!("CARGO_PKG_VERSION"),
+        "exported_at": Utc::now(),
+        "entry_count": entries.len(),
+        "cordon_audit": cordon_audit,
+        "authority_anchor": authority_anchor,
+    });
+    match serde_json::to_string(&summary) {
+        Ok(line) => {
+            ndjson.push_str(&line);
+            ndjson.push('\n');
+        }
+        Err(err) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "audit_export_error",
+                format!("failed to serialize audit verification summary: {err}"),
+            );
+        }
+    }
+
+    let mut resp = (StatusCode::OK, ndjson).into_response();
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-ndjson; charset=utf-8"),
+    );
+    resp_headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"workdeck-audit.ndjson\""),
+    );
+    resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 async fn api_list_sops(State(state): State<ServerState>, headers: HeaderMap) -> Response {

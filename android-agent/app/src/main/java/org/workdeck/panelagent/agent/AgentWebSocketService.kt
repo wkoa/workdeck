@@ -30,6 +30,7 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.workdeck.panelagent.BuildConfig
 import org.workdeck.panelagent.R
+import org.workdeck.panelagent.capture.CastPinVerificationResult
 import org.workdeck.panelagent.capture.ScreenCaptureService
 import org.workdeck.panelagent.input.PanelAccessibilityService
 import org.workdeck.panelagent.mdm.DeviceOwnerManager
@@ -59,9 +60,9 @@ import org.workdeck.panelagent.protocol.TextSequenceEvent
 import org.workdeck.panelagent.protocol.TouchEvent
 import org.workdeck.panelagent.protocol.WireJson
 import org.workdeck.panelagent.ui.MainActivity
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.random.Random
 
 /**
  * Persistent OkHttp WebSocket foreground service connecting the Android conference panel to
@@ -97,7 +98,7 @@ class AgentWebSocketService : Service() {
 
     private var reconnectJob: Job? = null
     private var heartbeatJob: Job? = null
-    private var reconnectAttempt: Int = 0
+    private val reconnectBackoff = ReconnectBackoffPolicy()
 
     override fun onCreate() {
         super.onCreate()
@@ -150,6 +151,7 @@ class AgentWebSocketService : Service() {
         when (intent?.action) {
             ACTION_DISCONNECT -> {
                 shouldReconnect.set(false)
+                reconnectBackoff.recordConnected()
                 disconnectInternal("Disconnected by operator")
                 stopSelf()
                 return START_NOT_STICKY
@@ -158,7 +160,7 @@ class AgentWebSocketService : Service() {
             ACTION_CONNECT, null -> {
                 promoteToForeground("Connecting to Workdeck control plane...")
                 shouldReconnect.set(true)
-                reconnectAttempt = 0
+                reconnectBackoff.recordConnected()
                 connectNow()
                 return START_STICKY
             }
@@ -181,6 +183,7 @@ class AgentWebSocketService : Service() {
     private fun reconnectNow() {
         disconnectInternal("Reconnecting")
         if (shouldReconnect.get()) {
+            reconnectBackoff.recordConnected()
             connectNow()
         }
     }
@@ -210,14 +213,19 @@ class AgentWebSocketService : Service() {
 
         val allowed = policyResult as UrlPolicyResult.Allowed
         activeEndpointIsTls = allowed.isTls
+        val failures = reconnectBackoff.consecutiveFailures
+        val degraded = reconnectBackoff.isDegraded
+        val watchdogPrefix = if (degraded) "[DEGRADED #$failures] " else ""
         AgentRuntimeState.updateConnection(
             ConnectionStatusSnapshot(
                 state = ConnectionState.CONNECTING,
-                detail = "Connecting to ${allowed.normalizedUrl}",
+                detail = "${watchdogPrefix}Connecting to ${allowed.normalizedUrl}",
                 activeUrl = allowed.normalizedUrl,
+                consecutiveFailures = failures,
+                isDegraded = degraded,
             ),
         )
-        updateForegroundNotification("Connecting to ${allowed.normalizedUrl}")
+        updateForegroundNotification("${watchdogPrefix}Connecting to ${allowed.normalizedUrl}")
 
         val request = Request.Builder()
             .url(allowed.normalizedUrl)
@@ -246,21 +254,26 @@ class AgentWebSocketService : Service() {
     private fun scheduleReconnect(errorDetail: String) {
         if (!shouldReconnect.get()) return
         reconnectJob?.cancel()
+        val delayMs = reconnectBackoff.recordFailure()
+        val failures = reconnectBackoff.consecutiveFailures
+        val degraded = reconnectBackoff.isDegraded
+        val delaySeconds = String.format(Locale.US, "%.1f", delayMs / 1000.0)
+        val watchdogPrefix = if (degraded) "[DEGRADED #$failures] " else ""
         reconnectJob = serviceScope.launch {
-            val baseDelay = (INITIAL_BACKOFF_MS shl reconnectAttempt.coerceAtMost(5))
-                .coerceAtMost(MAX_BACKOFF_MS)
-            val jitterRange = (baseDelay / 5L).coerceAtLeast(100L)
-            val jitter = Random.nextLong(-jitterRange, jitterRange + 1L)
-            val delayMs = (baseDelay + jitter).coerceIn(INITIAL_BACKOFF_MS, MAX_BACKOFF_MS)
-            reconnectAttempt += 1
-
             AgentRuntimeState.updateConnection(
                 ConnectionStatusSnapshot(
                     state = ConnectionState.CONNECTING,
-                    detail = "$errorDetail — retrying in ${delayMs / 1000.0}s",
+                    detail = "${watchdogPrefix}$errorDetail — retrying in ${delaySeconds}s",
+                    consecutiveFailures = failures,
+                    isDegraded = degraded,
                 ),
             )
-            updateForegroundNotification("Reconnecting in ${delayMs / 1000}s...")
+            val notifText = if (degraded) {
+                "Degraded ($failures failures) — retrying in ${delayMs / 1000L}s..."
+            } else {
+                "Reconnecting in ${delayMs / 1000L}s (attempt #$failures)..."
+            }
+            updateForegroundNotification(notifText)
             delay(delayMs)
             if (isActive && shouldReconnect.get()) {
                 connectNow()
@@ -418,7 +431,7 @@ class AgentWebSocketService : Service() {
                     )
                     return
                 }
-                reconnectAttempt = 0
+                reconnectBackoff.recordConnected()
                 heartbeatIntervalMs = message.heartbeatIntervalMs.coerceIn(5_000L, 60_000L)
                 if (activeEndpointIsTls) {
                     configStore.bootstrapOtaPinsIfUnset(
@@ -432,18 +445,24 @@ class AgentWebSocketService : Service() {
                         detail = "Registered as ${message.panelId}",
                         activeUrl = AgentRuntimeState.connection.value.activeUrl,
                         lastHeartbeatMs = System.currentTimeMillis(),
+                        consecutiveFailures = 0,
+                        isDegraded = false,
                     ),
                 )
                 updateForegroundNotification("Connected (${message.panelId})")
                 startHeartbeatLoop(message.panelId)
 
-                // Re-publish cast receiver readiness if receiver screen is open.
+                // Re-publish cast receiver readiness with a fresh non-expired PIN if receiver screen is open.
                 val castState = AgentRuntimeState.castReceiverState.value
                 if (castState.mode == CastReceiverMode.RECEIVER_READY && !castState.castCode.isNullOrBlank()) {
+                    val activePin = AgentRuntimeState.castPinPolicy.currentPin()
+                    if (activePin != castState.castCode) {
+                        AgentRuntimeState.updateCastReceiverState(castState.copy(castCode = activePin))
+                    }
                     sendEnvelope(
                         CastStateReport(
                             mode = CastReceiverMode.RECEIVER_READY,
-                            castCode = castState.castCode,
+                            castCode = activePin,
                             roomName = castState.roomName,
                         ),
                     )
@@ -470,37 +489,86 @@ class AgentWebSocketService : Service() {
 
             is CastSessionStart -> {
                 val current = AgentRuntimeState.castReceiverState.value
-                if (current.castCode != null && current.castCode == message.castCode) {
-                    AgentRuntimeState.updateCastReceiverState(
-                        current.copy(
-                            mode = CastReceiverMode.RECEIVING,
-                            sessionId = message.sessionId,
-                            presenterName = message.presenterName,
-                            codec = message.codec,
-                        ),
-                    )
-                    sendEnvelope(
-                        CastStateReport(
-                            mode = CastReceiverMode.RECEIVING,
-                            castCode = current.castCode,
-                            roomName = current.roomName,
-                            sessionId = message.sessionId,
-                            presenterName = message.presenterName,
-                        ),
-                    )
-                } else {
-                    Log.w(TAG, "Ignored cast_session_start with non-matching cast_code.")
+                if (current.mode != CastReceiverMode.RECEIVER_READY || current.castCode == null) {
+                    Log.w(TAG, "Ignored cast_session_start while cast receiver is not ready (mode=${current.mode}).")
+                    return
+                }
+                when (val verdict = AgentRuntimeState.castPinPolicy.verifyPin(message.castCode)) {
+                    CastPinVerificationResult.Matched -> {
+                        AgentRuntimeState.updateCastReceiverState(
+                            current.copy(
+                                mode = CastReceiverMode.RECEIVING,
+                                sessionId = message.sessionId,
+                                presenterName = message.presenterName,
+                                codec = message.codec,
+                            ),
+                        )
+                        sendEnvelope(
+                            CastStateReport(
+                                mode = CastReceiverMode.RECEIVING,
+                                castCode = current.castCode,
+                                roomName = current.roomName,
+                                sessionId = message.sessionId,
+                                presenterName = message.presenterName,
+                            ),
+                        )
+                    }
+
+                    CastPinVerificationResult.Expired -> {
+                        val rotatedPin = AgentRuntimeState.castPinPolicy.currentPin()
+                        Log.w(TAG, "Rejected cast_session_start with expired cast PIN; rotated to fresh PIN.")
+                        AgentRuntimeState.updateCastReceiverState(
+                            current.copy(
+                                mode = CastReceiverMode.RECEIVER_READY,
+                                castCode = rotatedPin,
+                                sessionId = null,
+                                presenterName = null,
+                            ),
+                        )
+                        sendEnvelope(
+                            CastStateReport(
+                                mode = CastReceiverMode.RECEIVER_READY,
+                                castCode = rotatedPin,
+                                roomName = current.roomName,
+                            ),
+                        )
+                    }
+
+                    is CastPinVerificationResult.LockedOut -> {
+                        Log.w(
+                            TAG,
+                            "Blocked cast_session_start during PIN brute-force lockout (retryAfterMs=${verdict.retryAfterMs}).",
+                        )
+                    }
+
+                    is CastPinVerificationResult.Rejected -> {
+                        Log.w(
+                            TAG,
+                            "Rejected cast_session_start with invalid cast PIN (failed=${verdict.failedAttempts}, remaining=${verdict.remainingAttempts}).",
+                        )
+                    }
                 }
             }
 
             is CastSessionStop -> {
                 val current = AgentRuntimeState.castReceiverState.value
-                if (current.sessionId == null || current.sessionId == message.sessionId) {
+                if ((current.mode == CastReceiverMode.RECEIVING || current.mode == CastReceiverMode.RECEIVER_READY) &&
+                    (current.sessionId == null || current.sessionId == message.sessionId)
+                ) {
+                    val activePin = AgentRuntimeState.castPinPolicy.currentPin()
                     AgentRuntimeState.updateCastReceiverState(
                         current.copy(
                             mode = CastReceiverMode.RECEIVER_READY,
+                            castCode = activePin,
                             sessionId = null,
                             presenterName = null,
+                        ),
+                    )
+                    sendEnvelope(
+                        CastStateReport(
+                            mode = CastReceiverMode.RECEIVER_READY,
+                            castCode = activePin,
+                            roomName = current.roomName,
                         ),
                     )
                 }
@@ -673,8 +741,6 @@ class AgentWebSocketService : Service() {
         const val ACTION_CONNECT = "org.workdeck.panelagent.ws.CONNECT"
         const val ACTION_DISCONNECT = "org.workdeck.panelagent.ws.DISCONNECT"
 
-        private const val INITIAL_BACKOFF_MS = 1_000L
-        private const val MAX_BACKOFF_MS = 30_000L
         private const val DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000L
         private const val MAX_WS_QUEUE_BYTES = 2L * 1024L * 1024L // 2 MiB backpressure ceiling
 

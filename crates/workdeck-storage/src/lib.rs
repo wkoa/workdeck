@@ -1,6 +1,6 @@
 //! Pure-Rust, zero-`unsafe` storage and authentication primitives for Workdeck.
 //!
-//! This crate provides six self-contained, clean-room building blocks dual-licensed
+//! This crate provides seven self-contained, clean-room building blocks dual-licensed
 //! under `MIT OR Apache-2.0`:
 //!
 //! - [`error`]: Unified [`StorageError`] and [`StorageResult`] types.
@@ -9,9 +9,13 @@
 //! - [`totp`]: Pure-Rust RFC 4648 Base32 codec, RFC 6238 HMAC-SHA1 TOTP 2FA ([`TotpSecret`],
 //!   [`generate_totp_code`], [`verify_totp_code`], [`build_otpauth_uri`]), and single-use
 //!   SHA-256 recovery codes.
-//! - [`snapshot`]: Cross-platform crash-safe [`AtomicJsonStore`], [`FileLockGuard`],
-//!   append-only JSONL event journal with compaction and [`StorageStats`], and
-//!   [`VerifiedBackupBundle`] export.
+//! - [`snapshot`]: Cross-platform crash-safe [`AtomicJsonStore`], schema version validation
+//!   and forward migration ([`CURRENT_STORAGE_SCHEMA_VERSION`], [`validate_schema_version`]),
+//!   [`FileLockGuard`], append-only JSONL event journal with compaction and [`StorageStats`],
+//!   and [`VerifiedBackupBundle`] export.
+//! - [`detached`]: Physically detached anti-rollback authority anchor primitives
+//!   ([`ensure_detached_from`], [`DetachedAnchorStore`]) for lock-protected keys, atomic
+//!   head state, and append-only NDJSON receipt logs outside the workspace `--data-dir`.
 //! - [`blobs`]: Content-addressed [`BlobStore`] (`blobs/<sha256>`) with streaming uploads,
 //!   RFC 9110 byte-range downloads ([`parse_single_byte_range`]), strict path traversal
 //!   rejection, filename sanitization, and safe MIME / `Content-Disposition` policy.
@@ -49,6 +53,7 @@
 
 pub mod auth;
 pub mod blobs;
+pub mod detached;
 pub mod error;
 mod model_binding;
 pub mod search;
@@ -64,10 +69,12 @@ pub use blobs::{
     parse_single_byte_range, sanitize_filename, BlobStore, StoredBlobMeta, MAX_BLOB_BYTES,
     MAX_STREAM_BLOB_BYTES,
 };
+pub use detached::{ensure_detached_from, DetachedAnchorStore};
 pub use error::{StorageError, StorageResult};
 pub use search::{search_documents, SearchDocument, SearchHit};
 pub use snapshot::{
-    AtomicJsonStore, FileLockGuard, StorageStats, VerifiedBackupBundle, DEFAULT_LOCK_TIMEOUT,
+    validate_schema_version, AtomicJsonStore, FileLockGuard, StorageStats, VerifiedBackupBundle,
+    CURRENT_STORAGE_SCHEMA_VERSION, DEFAULT_LOCK_TIMEOUT,
 };
 pub use totp::{
     base32_decode, base32_encode, build_otpauth_uri, generate_recovery_codes, generate_totp_code,

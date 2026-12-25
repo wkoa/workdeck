@@ -15,6 +15,7 @@ const WEB_FILES: &[(&str, &str)] = &[
     ("personal.css", "/* Optional personal layout */"),
     ("styles.css", "body{font-family:system-ui,sans-serif;margin:2rem}\n"),
     ("app.js", "// Workdeck minimal fallback console.\n"),
+    ("sw.js", "// Workdeck minimal service worker fallback.\n"),
     (
         "manifest.webmanifest",
         "{\"name\":\"Workdeck\",\"short_name\":\"Workdeck\",\"start_url\":\"/\",\"display\":\"standalone\"}\n",
