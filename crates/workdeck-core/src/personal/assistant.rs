@@ -264,9 +264,19 @@ fn validate_omlx_settings_path(path_str: &str) -> Result<()> {
             "oMLX settings_path must be a non-empty path without control characters",
         ));
     }
-    if path_str.contains('\\') || path_str.contains("..") {
+    if path_str.contains("..") {
         return Err(invalid(
-            "oMLX settings_path must not contain backslashes or parent-directory traversal",
+            "oMLX settings_path must not contain parent-directory traversal",
+        ));
+    }
+    #[cfg(not(windows))]
+    if path_str.contains('\\') {
+        return Err(invalid("oMLX settings_path must not contain backslashes"));
+    }
+    #[cfg(windows)]
+    if path_str.starts_with("\\\\") {
+        return Err(invalid(
+            "oMLX settings_path must not use UNC or device paths",
         ));
     }
     let path = Path::new(path_str);
