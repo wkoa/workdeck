@@ -82,6 +82,8 @@ Supported action kinds inside proposed_actions[].action:
 3. {"kind":"create_mail_draft","to":["user@example.com"],"subject":"...","body":"...","in_reply_to":null}
 4. {"kind":"create_kanban_task","title":"...","description":"...","priority":"low|medium|high|urgent","due_date":null}
 5. {"kind":"record_opc_cashflow","entry_kind":"revenue|expense","category":"client_payment|hardware_bom|cloud_compute|software|travel|tax|other","amount_minor":10000,"currency":"CNY","deal_id":null,"memo":"..."}
+6. {"kind":"create_calendar_event","title":"...","start_at":"RFC3339","end_at":"RFC3339","location":"...","room":null,"description":"..."}
+7. {"kind":"post_channel_message","channel_id":"...","content":"..."}
 If no actions are warranted, return an empty array for "proposed_actions"."##;
 
 const BRIEFING_SYSTEM_PROMPT: &str = r#"You are the owner's private Personal Assistant running inside Workdeck.
@@ -1071,6 +1073,12 @@ pub(super) fn default_action_summary(action: &ProposedActionKind) -> String {
             } else {
                 format!("{label} ({amt}): {}", memo.trim())
             }
+        }
+        ProposedActionKind::CreateCalendarEvent { title, .. } => {
+            format!("Create calendar event: {title}")
+        }
+        ProposedActionKind::PostChannelMessage { channel_id, .. } => {
+            format!("Post message to channel: {channel_id}")
         }
     }
 }

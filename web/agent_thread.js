@@ -560,6 +560,11 @@ const L0_TOOL_META = {
     zh: 'V4.0 试点状态',
     en: 'V4.0 Pilot Status',
   },
+  'workspace.list_channels': {
+    icon: '#',
+    zh: '团队频道与消息',
+    en: 'Team Channels',
+  },
 };
 
 export function normalizeToolName(rawName) {
@@ -573,6 +578,13 @@ export function normalizeToolName(rawName) {
 
 export function getToolDisplayMeta(rawName, currentLang = 'en') {
   const key = normalizeToolName(rawName);
+  if (key === 'propose_action') {
+    return {
+      key: 'propose_action',
+      icon: '⚡',
+      label: currentLang === 'zh' ? '提交待审动作' : 'Stage Action',
+    };
+  }
   const meta = L0_TOOL_META[key];
   if (!meta) {
     return {
@@ -1015,7 +1027,35 @@ export function createAgentThreadWorkbench({
       const dir = a.entry_kind === 'expense' ? tr('支出', 'Expense') : tr('收入', 'Revenue');
       return `${dir} · ${a.currency || 'CNY'} ${major}${a.memo ? ` · ${a.memo}` : ''}`;
     }
-    return String(a.kind);
+    if (a.kind === 'create_calendar_event') {
+      const start = a.start_at ? formatDateTime(a.start_at) : '—';
+      const end = a.end_at ? formatDateTime(a.end_at) : '—';
+      const room = a.room ? ` · ${a.room}` : '';
+      const loc = a.location ? ` · ${a.location}` : '';
+      return tr(
+        `创建日程「${a.title || ''}」· ${start} → ${end}${room}${loc}`,
+        `Create event "${a.title || ''}" · ${start} → ${end}${room}${loc}`,
+      );
+    }
+    if (a.kind === 'post_channel_message') {
+      const content = String(a.content || '');
+      const snippet = content.length > 90 ? `${content.slice(0, 90)}…` : content;
+      const ch = a.channel_id || '—';
+      return tr(
+        `发送频道消息 → #${ch}：「${snippet}」`,
+        `Post to channel #${ch}: "${snippet}"`,
+      );
+    }
+    const kindLabel = String(a.kind || 'unknown');
+    const summaryKeys = Object.keys(a)
+      .filter((k) => k !== 'kind' && a[k] !== null && a[k] !== undefined && a[k] !== '')
+      .slice(0, 3)
+      .map((k) => {
+        const v = typeof a[k] === 'object' ? JSON.stringify(a[k]) : String(a[k]);
+        return `${k}=${v.length > 40 ? `${v.slice(0, 40)}…` : v}`;
+      })
+      .join(' · ');
+    return summaryKeys ? `${kindLabel} · ${summaryKeys}` : kindLabel;
   }
 
   function quickPrompts() {
@@ -1405,6 +1445,14 @@ export function createAgentThreadWorkbench({
         ) {
           liveStream.consents.push(item);
         }
+        const matchedCall = item.call_id ? liveStream.toolCallMap.get(item.call_id) : null;
+        if (matchedCall) {
+          matchedCall.pending = false;
+          matchedCall.ok = true;
+          matchedCall.staged = true;
+          matchedCall.summary = item.title || item.summary || matchedCall.summary || '';
+          if (item.risk_tier) matchedCall.risk_tier = item.risk_tier;
+        }
         announce(
           tr(
             `助理提出 ${item.risk_tier} 待审批提案：${item.title}`,
@@ -1572,6 +1620,10 @@ export function createAgentThreadWorkbench({
   async function decideConsent(threadId, actionId, decision) {
     if (!threadId || !actionId || decidingActions.has(actionId)) return;
     const token = generation;
+    const prevPendingKind =
+      pendingActions.find((a) => a?.id === actionId)?.action?.kind ||
+      (liveStream?.consents || []).find((c) => c?.action_id === actionId)?.action?.kind ||
+      null;
     decidingActions.add(actionId);
     statusError = '';
     render();
@@ -1598,7 +1650,7 @@ export function createAgentThreadWorkbench({
       // Reload canonical thread & pending_actions list.
       await loadThreadDetail(threadId, { silent: true });
       if (decision === 'approve') {
-        const kind = res?.action?.action?.kind || null;
+        const kind = res?.action?.action?.kind || prevPendingKind || null;
         onWorkspaceMutated?.(kind);
         notify?.(
           tr('已批准并执行助理提案。', 'Assistant action approved and executed.'),
@@ -2110,16 +2162,19 @@ export function createAgentThreadWorkbench({
     summary,
     resultDigest,
     itemCount,
+    statusLabelOverride = '',
   }) {
     const risk = formatRiskBadge(riskTier);
     const toolMeta = getToolDisplayMeta(toolName, lang());
-    const statusText = pending
-      ? tr('调用中…', 'Running…')
-      : ok === false
-        ? tr('调用失败', 'Failed')
-        : typeof itemCount === 'number'
-          ? tr(`→ ${itemCount} 项`, `→ ${itemCount} item(s)`)
-          : tr('→ 已完成', '→ Done');
+    const statusText = statusLabelOverride
+      ? statusLabelOverride
+      : pending
+        ? tr('调用中…', 'Running…')
+        : ok === false
+          ? tr('调用失败', 'Failed')
+          : typeof itemCount === 'number'
+            ? tr(`→ ${itemCount} 项`, `→ ${itemCount} item(s)`)
+            : tr('→ 已完成', '→ Done');
 
     const digestPreview = resultDigest
       ? `sha256:${shortHash(resultDigest, 10)}`
@@ -2127,6 +2182,7 @@ export function createAgentThreadWorkbench({
         ? `sha256:${shortHash(argsDigest, 10)}`
         : '';
 
+    const rawToolCode = toolName || toolMeta.key;
     const summaryEl = el(
       'summary',
       { className: 'pd-ag-tool-summary' },
@@ -2134,7 +2190,9 @@ export function createAgentThreadWorkbench({
       el('span', { className: `pd-ag-risk-pill is-${risk.tone}`, text: risk.text }),
       el('span', { className: 'pd-ag-tool-sep', 'aria-hidden': 'true', text: '·' }),
       el('span', { className: 'pd-ag-tool-label', text: toolMeta.label }),
-      el('span', { className: 'pd-ag-tool-name mono', text: toolName || toolMeta.key }),
+      rawToolCode && rawToolCode !== toolMeta.label
+        ? el('span', { className: 'pd-ag-tool-name mono', text: rawToolCode })
+        : null,
       el('span', {
         className: `pd-ag-tool-count pd-tabular${pending ? ' is-running' : ok === false ? ' is-err' : ''}`,
         text: statusText,
@@ -2424,16 +2482,22 @@ export function createAgentThreadWorkbench({
     const events = Array.isArray(thread?.events) ? thread.events : [];
     const nodes = [];
 
-    // Pre-index tool results by call_id & latest consent status by action_id.
+    // Pre-index tool results & consent challenges by call_id & latest consent status by action_id.
     const toolResultByCallId = new Map();
+    const consentByCallId = new Map();
     const latestConsentByActionId = new Map();
     for (const ev of events) {
       const k = ev?.kind;
       if (!k) continue;
       if (k.type === 'tool_result' && k.call_id) {
         toolResultByCallId.set(k.call_id, k);
-      } else if (k.type === 'consent_challenge' && k.action_id) {
-        latestConsentByActionId.set(k.action_id, k);
+      } else if (k.type === 'consent_challenge') {
+        if (k.call_id && !consentByCallId.has(k.call_id)) {
+          consentByCallId.set(k.call_id, k);
+        }
+        if (k.action_id) {
+          latestConsentByActionId.set(k.action_id, k);
+        }
       }
     }
 
@@ -2461,19 +2525,21 @@ export function createAgentThreadWorkbench({
 
       if (k.type === 'tool_call_requested') {
         const res = k.call_id ? toolResultByCallId.get(k.call_id) : null;
+        const stagedConsent = !res && k.call_id ? consentByCallId.get(k.call_id) : null;
         if (res && k.call_id) renderedToolResults.add(k.call_id);
         nodes.push(
           buildToolCallCard({
             callId: k.call_id,
             toolName: k.tool_name,
-            riskTier: res?.risk_tier || k.risk_tier,
+            riskTier: res?.risk_tier || stagedConsent?.risk_tier || k.risk_tier,
             argumentsVal: k.arguments,
             argsDigest: k.args_digest,
-            pending: !res,
-            ok: res ? Boolean(res.ok) : null,
-            summary: res?.summary || '',
+            pending: !res && !stagedConsent,
+            ok: res ? Boolean(res.ok) : stagedConsent ? true : null,
+            summary: res?.summary || (stagedConsent ? stagedConsent.title || stagedConsent.summary || tr('已提交人工审批提案', 'Staged for human approval') : ''),
             resultDigest: res?.result_digest || '',
             itemCount: res ? res.item_count : null,
+            statusLabelOverride: stagedConsent ? tr('→ 已提交审批', '→ Staged') : '',
           }),
         );
         continue;
@@ -2528,14 +2594,17 @@ export function createAgentThreadWorkbench({
       }
 
       if (k.type === 'turn_completed') {
+        const turnIdx = k.turn_index ?? 0;
+        const toolUsed = k.tool_calls_used ?? 0;
+        const latMs = k.latency_ms ?? '—';
         nodes.push(
           el(
             'div',
             { className: 'pd-ag-turn-divider pd-tabular' },
             el('span', {
               text: tr(
-                `第 ${k.turn_index} 轮完成 · 工具 ${k.tool_calls_used} 次 · ${k.latency_ms} ms`,
-                `Turn ${k.turn_index} complete · ${k.tool_calls_used} tool call(s) · ${k.latency_ms} ms`,
+                `第 ${turnIdx} 轮完成 · 工具 ${toolUsed} 次 · ${latMs} ms`,
+                `Turn ${turnIdx} complete · ${toolUsed} tool call(s) · ${latMs} ms`,
               ),
             }),
             k.fallback_deterministic
@@ -2575,6 +2644,7 @@ export function createAgentThreadWorkbench({
           summary: tc.summary,
           resultDigest: tc.result_digest,
           itemCount: tc.item_count,
+          statusLabelOverride: tc.staged ? tr('→ 已提交审批', '→ Staged') : '',
         }),
       );
     }

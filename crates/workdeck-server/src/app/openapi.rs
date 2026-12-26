@@ -60,6 +60,11 @@ pub(super) fn openapi_document() -> Value {
 }
 
 fn openapi_components() -> Value {
+    let mut schemas = Map::new();
+    add_core_and_audit_schemas(&mut schemas);
+    add_personal_and_agent_schemas(&mut schemas);
+    add_office_and_pilot_schemas(&mut schemas);
+
     json!({
         "securitySchemes": {
             "sessionCookie": {
@@ -75,216 +80,349 @@ fn openapi_components() -> Value {
                 "description": "Shared secret token matching WORKDECK_INBOUND_MAIL_TOKEN compared in constant time."
             }
         },
-        "schemas": {
-            "ApiError": {
-                "type": "object",
-                "required": ["code", "error"],
-                "properties": {
-                    "code": { "type": "string" },
-                    "error": { "type": "string" }
-                }
-            },
-            "InboundMailInput": {
-                "type": "object",
-                "required": ["from_address", "to_addresses", "subject", "body"],
-                "properties": {
-                    "from_address": { "type": "string", "format": "email" },
-                    "to_addresses": { "type": "array", "items": { "type": "string", "format": "email" } },
-                    "cc_addresses": { "type": "array", "items": { "type": "string", "format": "email" } },
-                    "subject": { "type": "string" },
-                    "body": { "type": "string" },
-                    "message_id": { "type": ["string", "null"] },
-                    "in_reply_to": { "type": ["string", "null"] },
-                    "attachments": { "type": "array", "items": { "type": "object" } }
-                }
-            },
-            "AuditVerifyResponse": {
-                "type": "object",
-                "required": ["server_version", "verified_at", "cordon_audit", "authority_anchor"],
-                "properties": {
-                    "server_version": { "type": "string" },
-                    "verified_at": { "type": "string", "format": "date-time" },
-                    "cordon_audit": {
-                        "type": "object",
-                        "required": ["valid", "total_entries"],
-                        "properties": {
-                            "valid": { "type": "boolean" },
-                            "total_entries": { "type": "integer", "minimum": 0 },
-                            "head_hash": { "type": ["string", "null"] },
-                            "broken_at_index": { "type": ["integer", "null"] },
-                            "error": { "type": ["string", "null"] }
-                        }
-                    },
-                    "authority_anchor": {
-                        "type": "object",
-                        "required": ["configured", "all_valid", "scope_count", "total_records", "scopes"],
-                        "properties": {
-                            "configured": { "type": "boolean" },
-                            "all_valid": { "type": "boolean" },
-                            "key_id": { "type": "string" },
-                            "public_key_hex": { "type": "string" },
-                            "scope_count": { "type": "integer", "minimum": 0 },
-                            "total_records": { "type": "integer", "minimum": 0 },
-                            "scopes": { "type": "array", "items": { "type": "object" } }
-                        }
+        "schemas": Value::Object(schemas)
+    })
+}
+
+fn add_core_and_audit_schemas(schemas: &mut Map<String, Value>) {
+    schemas.insert(
+        "ApiError".into(),
+        json!({
+            "type": "object",
+            "required": ["code", "error"],
+            "properties": {
+                "code": { "type": "string" },
+                "error": { "type": "string" }
+            }
+        }),
+    );
+    schemas.insert(
+        "InboundMailInput".into(),
+        json!({
+            "type": "object",
+            "required": ["from_address", "to_addresses", "subject", "body"],
+            "properties": {
+                "from_address": { "type": "string", "format": "email" },
+                "to_addresses": { "type": "array", "items": { "type": "string", "format": "email" } },
+                "cc_addresses": { "type": "array", "items": { "type": "string", "format": "email" } },
+                "subject": { "type": "string" },
+                "body": { "type": "string" },
+                "message_id": { "type": ["string", "null"] },
+                "in_reply_to": { "type": ["string", "null"] },
+                "attachments": { "type": "array", "items": { "type": "object" } }
+            }
+        }),
+    );
+    schemas.insert(
+        "AuditVerifyResponse".into(),
+        json!({
+            "type": "object",
+            "required": ["server_version", "verified_at", "cordon_audit", "authority_anchor"],
+            "properties": {
+                "server_version": { "type": "string" },
+                "verified_at": { "type": "string", "format": "date-time" },
+                "cordon_audit": {
+                    "type": "object",
+                    "required": ["valid", "total_entries"],
+                    "properties": {
+                        "valid": { "type": "boolean" },
+                        "total_entries": { "type": "integer", "minimum": 0 },
+                        "head_hash": { "type": ["string", "null"] },
+                        "broken_at_index": { "type": ["integer", "null"] },
+                        "error": { "type": ["string", "null"] }
+                    }
+                },
+                "authority_anchor": {
+                    "type": "object",
+                    "required": ["configured", "all_valid", "scope_count", "total_records", "scopes"],
+                    "properties": {
+                        "configured": { "type": "boolean" },
+                        "all_valid": { "type": "boolean" },
+                        "key_id": { "type": "string" },
+                        "public_key_hex": { "type": "string" },
+                        "scope_count": { "type": "integer", "minimum": 0 },
+                        "total_records": { "type": "integer", "minimum": 0 },
+                        "scopes": { "type": "array", "items": { "type": "object" } }
                     }
                 }
-            },
-            "PersonalMutation": {
-                "type": "object",
-                "required": ["request_id", "expected_revision", "command"],
-                "properties": {
-                    "request_id": { "type": "string", "format": "uuid" },
-                    "expected_revision": { "type": "integer", "minimum": 0 },
-                    "command": { "type": "object" }
-                }
-            },
-            "SourceImpactSelection": {
-                "type": "object",
-                "required": ["mode"],
-                "properties": {
-                    "mode": { "type": "string", "enum": ["actual", "fixture"] },
-                    "note_id": { "type": "string", "format": "uuid" }
-                }
-            },
-            "GoalReviewSelection": {
-                "type": "object",
-                "properties": {
-                    "id": { "type": ["string", "null"], "format": "uuid" },
-                    "version": { "type": ["integer", "null"], "minimum": 1 }
-                }
-            },
-            "OmlxConfig": {
-                "type": "object",
-                "properties": {
-                    "provider_mode": { "type": "string", "enum": ["local_omlx", "open_ai_compatible", "company_default"], "description": "Provider mode (also accepts alias 'openai_compatible')." },
-                    "enabled": { "type": "boolean" },
-                    "provider_name": { "type": "string" },
-                    "base_url": { "type": "string", "description": "Loopback http:// for local_omlx, or SSRF-protected https:// (or loopback http://) for open_ai_compatible." },
-                    "model": { "type": "string" },
-                    "max_tokens": { "type": ["integer", "null"], "minimum": 128, "maximum": 131072, "description": "Optional token limit override (null follows provider default)." },
-                    "temperature_pct": { "type": ["integer", "null"], "minimum": 0, "maximum": 200, "description": "Optional temperature override in integer percent 0..=200 (null follows provider default)." },
-                    "settings_path": { "type": ["string", "null"] },
-                    "api_key": { "type": ["string", "null"], "writeOnly": true, "description": "Optional Bearer API key stored server-side and never returned." },
-                    "clear_api_key": { "type": "boolean", "description": "Set true to clear any stored server-side API key." }
-                }
-            },
-            "PersonalPreferences": {
-                "type": "object",
-                "properties": {
-                    "onboarding_completed": { "type": "boolean" },
-                    "default_currency": { "type": "string", "description": "3-letter uppercase ISO currency code (e.g. CNY, USD)." },
-                    "default_language": { "type": "string", "enum": ["", "zh", "en"] },
-                    "landing_view": { "type": "string", "enum": ["today", "messenger", "mail", "docs", "tasks", "settings"] },
-                    "desktop_notifications": { "type": "boolean" },
-                    "briefing_hour_local": { "type": "integer", "minimum": 0, "maximum": 23 }
-                }
-            },
-            "PersonalSettingsUpdateRequest": {
-                "type": "object",
-                "properties": {
-                    "preferences": { "$ref": "#/components/schemas/PersonalPreferences" },
-                    "model": { "$ref": "#/components/schemas/OmlxConfig" }
-                }
-            },
-            "OrgDefaultsUpdate": {
-                "type": "object",
-                "properties": {
-                    "default_language": { "type": "string", "enum": ["zh", "en"] },
-                    "default_currency": { "type": "string" },
-                    "default_landing_view": { "type": "string", "enum": ["today", "messenger"] },
-                    "allow_personal_model_override": { "type": "boolean" },
-                    "default_model": { "$ref": "#/components/schemas/OmlxConfig" }
-                }
-            },
-            "AssistantRunRequest": {
-                "type": "object",
-                "required": ["kind", "instruction"],
-                "properties": {
-                    "kind": { "type": "string", "enum": ["daily_briefing", "draft_doc", "email_reply", "meeting_followup", "research_memo", "opc_deal_proposal", "custom"] },
-                    "instruction": { "type": "string" },
-                    "context_refs": { "type": "object" },
-                    "goal_key": { "$ref": "#/components/schemas/GoalReviewSelection" }
-                }
-            },
-            "AssistantActionDecisionRequest": {
-                "type": "object",
-                "required": ["run_id", "action_id", "approve"],
-                "properties": {
-                    "run_id": { "type": "string", "format": "uuid" },
-                    "action_id": { "type": "string", "format": "uuid" },
-                    "approve": { "type": "boolean" }
-                }
-            },
-            "CreateAgentThreadRequest": {
-                "type": "object",
-                "properties": {
-                    "title": { "type": ["string", "null"] },
-                    "goal_key": { "$ref": "#/components/schemas/GoalReviewSelection" },
-                    "max_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
-                    "max_tool_calls": { "type": ["integer", "null"], "minimum": 1, "maximum": 120 }
-                }
-            },
-            "UpdateAgentThreadRequest": {
-                "type": "object",
-                "properties": {
-                    "title": { "type": ["string", "null"], "description": "Updated thread title (1..=200 printable characters)." },
-                    "status": { "type": ["string", "null"], "enum": ["active", "completed", "halted", null], "description": "Updated thread lifecycle status." }
-                }
-            },
-            "AgentThreadTurnRequest": {
-                "type": "object",
-                "required": ["message"],
-                "properties": {
-                    "message": { "type": "string" },
-                    "max_tool_steps": { "type": ["integer", "null"], "minimum": 0, "maximum": 6 }
-                }
-            },
-            "ThreadActionDecisionRequest": {
-                "type": "object",
-                "required": ["decision"],
-                "properties": {
-                    "decision": { "type": "string", "enum": ["approve", "reject"] },
-                    "note": { "type": ["string", "null"] }
-                }
-            },
-            "PilotEvidencePack": {
-                "type": "object",
-                "required": [
-                    "schema_version",
-                    "owner",
-                    "exported_at",
-                    "pack_digest",
-                    "track_b_signoff_count",
-                    "track_b_total_nodes",
-                    "blocking_gates",
-                    "goals",
-                    "rounds",
-                    "threads",
-                    "authority_anchor",
-                    "cost_honesty_notice",
-                    "ledger_honesty_notice",
-                    "human_signoff_status"
-                ],
-                "properties": {
-                    "schema_version": { "type": "integer", "const": 1 },
-                    "owner": { "type": "string" },
-                    "exported_at": { "type": "string", "format": "date-time" },
-                    "pack_digest": { "type": "string", "description": "Deterministic SHA-256 hex digest over evidence fields." },
-                    "track_b_signoff_count": { "type": "integer", "const": 0 },
-                    "track_b_total_nodes": { "type": "integer", "const": 217 },
-                    "blocking_gates": { "type": "array", "items": { "type": "string" } },
-                    "goals": { "type": "object" },
-                    "rounds": { "type": "object" },
-                    "threads": { "type": "object" },
-                    "authority_anchor": { "type": "object" },
-                    "cost_honesty_notice": { "type": "string" },
-                    "ledger_honesty_notice": { "type": "string" },
-                    "human_signoff_status": { "type": "string", "const": "unverified_engineering_evidence_pack_not_track_b_signoff" }
+            }
+        }),
+    );
+}
+
+fn add_personal_and_agent_schemas(schemas: &mut Map<String, Value>) {
+    schemas.insert(
+        "PersonalMutation".into(),
+        json!({
+            "type": "object",
+            "required": ["request_id", "expected_revision", "command"],
+            "properties": {
+                "request_id": { "type": "string", "format": "uuid" },
+                "expected_revision": { "type": "integer", "minimum": 0 },
+                "command": { "type": "object" }
+            }
+        }),
+    );
+    schemas.insert(
+        "SourceImpactSelection".into(),
+        json!({
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+                "mode": { "type": "string", "enum": ["actual", "fixture"] },
+                "note_id": { "type": "string", "format": "uuid" }
+            }
+        }),
+    );
+    schemas.insert(
+        "GoalReviewSelection".into(),
+        json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": ["string", "null"], "format": "uuid" },
+                "version": { "type": ["integer", "null"], "minimum": 1 }
+            }
+        }),
+    );
+    schemas.insert(
+        "OmlxConfig".into(),
+        json!({
+            "type": "object",
+            "properties": {
+                "provider_mode": { "type": "string", "enum": ["local_omlx", "open_ai_compatible", "company_default"], "description": "Provider mode (also accepts alias 'openai_compatible')." },
+                "enabled": { "type": "boolean" },
+                "provider_name": { "type": "string" },
+                "base_url": { "type": "string", "description": "Loopback http:// for local_omlx, or SSRF-protected https:// (or loopback http://) for open_ai_compatible." },
+                "model": { "type": "string" },
+                "max_tokens": { "type": ["integer", "null"], "minimum": 128, "maximum": 131072, "description": "Optional token limit override (null follows provider default)." },
+                "temperature_pct": { "type": ["integer", "null"], "minimum": 0, "maximum": 200, "description": "Optional temperature override in integer percent 0..=200 (null follows provider default)." },
+                "settings_path": { "type": ["string", "null"] },
+                "api_key": { "type": ["string", "null"], "writeOnly": true, "description": "Optional Bearer API key stored server-side and never returned." },
+                "clear_api_key": { "type": "boolean", "description": "Set true to clear any stored server-side API key." }
+            }
+        }),
+    );
+    schemas.insert(
+        "PersonalPreferences".into(),
+        json!({
+            "type": "object",
+            "properties": {
+                "onboarding_completed": { "type": "boolean" },
+                "default_currency": { "type": "string", "description": "3-letter uppercase ISO currency code (e.g. CNY, USD)." },
+                "default_language": { "type": "string", "enum": ["", "zh", "en"] },
+                "landing_view": { "type": "string", "enum": ["today", "messenger", "mail", "docs", "tasks", "settings"] },
+                "desktop_notifications": { "type": "boolean" },
+                "briefing_hour_local": { "type": "integer", "minimum": 0, "maximum": 23 }
+            }
+        }),
+    );
+    schemas.insert(
+        "PersonalSettingsUpdateRequest".into(),
+        json!({
+            "type": "object",
+            "properties": {
+                "preferences": { "$ref": "#/components/schemas/PersonalPreferences" },
+                "model": { "$ref": "#/components/schemas/OmlxConfig" }
+            }
+        }),
+    );
+    schemas.insert(
+        "OrgDefaultsUpdate".into(),
+        json!({
+            "type": "object",
+            "properties": {
+                "default_language": { "type": "string", "enum": ["zh", "en"] },
+                "default_currency": { "type": "string" },
+                "default_landing_view": { "type": "string", "enum": ["today", "messenger"] },
+                "allow_personal_model_override": { "type": "boolean" },
+                "default_model": { "$ref": "#/components/schemas/OmlxConfig" }
+            }
+        }),
+    );
+    schemas.insert(
+        "AssistantRunRequest".into(),
+        json!({
+            "type": "object",
+            "required": ["kind", "instruction"],
+            "properties": {
+                "kind": { "type": "string", "enum": ["daily_briefing", "draft_doc", "email_reply", "meeting_followup", "research_memo", "opc_deal_proposal", "custom"] },
+                "instruction": { "type": "string" },
+                "context_refs": { "type": "object" },
+                "goal_key": { "$ref": "#/components/schemas/GoalReviewSelection" }
+            }
+        }),
+    );
+    schemas.insert(
+        "AssistantActionDecisionRequest".into(),
+        json!({
+            "type": "object",
+            "required": ["run_id", "action_id", "approve"],
+            "properties": {
+                "run_id": { "type": "string", "format": "uuid" },
+                "action_id": { "type": "string", "format": "uuid" },
+                "approve": { "type": "boolean" }
+            }
+        }),
+    );
+    schemas.insert(
+        "CreateAgentThreadRequest".into(),
+        json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": ["string", "null"] },
+                "goal_key": { "$ref": "#/components/schemas/GoalReviewSelection" },
+                "max_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
+                "max_tool_calls": { "type": ["integer", "null"], "minimum": 1, "maximum": 120 }
+            }
+        }),
+    );
+    schemas.insert(
+        "UpdateAgentThreadRequest".into(),
+        json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": ["string", "null"], "description": "Updated thread title (1..=200 printable characters)." },
+                "status": { "type": ["string", "null"], "enum": ["active", "completed", "halted", null], "description": "Updated thread lifecycle status." }
+            }
+        }),
+    );
+    schemas.insert(
+        "AgentThreadTurnRequest".into(),
+        json!({
+            "type": "object",
+            "required": ["message"],
+            "properties": {
+                "message": { "type": "string" },
+                "max_tool_steps": { "type": ["integer", "null"], "minimum": 0, "maximum": 6 }
+            }
+        }),
+    );
+    schemas.insert(
+        "ThreadActionDecisionRequest".into(),
+        json!({
+            "type": "object",
+            "required": ["decision"],
+            "properties": {
+                "decision": { "type": "string", "enum": ["approve", "reject"] },
+                "note": { "type": ["string", "null"] }
+            }
+        }),
+    );
+}
+
+fn add_office_and_pilot_schemas(schemas: &mut Map<String, Value>) {
+    schemas.insert(
+        "RenameDriveFolderRequest".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+                "name": { "type": "string", "minLength": 1, "maxLength": 120, "description": "Updated printable folder name." }
+            }
+        }),
+    );
+    schemas.insert(
+        "UnifiedNotificationItem".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "id",
+                "kind",
+                "title",
+                "subtitle",
+                "target_view",
+                "target_id",
+                "severity",
+                "created_at",
+                "unread"
+            ],
+            "properties": {
+                "id": { "type": "string" },
+                "kind": {
+                    "type": "string",
+                    "enum": ["approval", "reminder", "agent_consent", "mail", "mention"]
+                },
+                "title": { "type": "string" },
+                "subtitle": { "type": "string" },
+                "target_view": { "type": "string" },
+                "target_id": { "type": "string" },
+                "severity": {
+                    "type": "string",
+                    "enum": ["info", "warn", "urgent"]
+                },
+                "created_at": { "type": "string", "format": "date-time" },
+                "unread": { "type": "boolean" }
+            }
+        }),
+    );
+    schemas.insert(
+        "NotificationFeed".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["total_unread", "counts", "items"],
+            "properties": {
+                "total_unread": { "type": "integer", "minimum": 0 },
+                "counts": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["approvals", "reminders", "agent_consents", "unread_mail", "mentions"],
+                    "properties": {
+                        "approvals": { "type": "integer", "minimum": 0 },
+                        "reminders": { "type": "integer", "minimum": 0 },
+                        "agent_consents": { "type": "integer", "minimum": 0 },
+                        "unread_mail": { "type": "integer", "minimum": 0 },
+                        "mentions": { "type": "integer", "minimum": 0 }
+                    }
+                },
+                "items": {
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": { "$ref": "#/components/schemas/UnifiedNotificationItem" }
                 }
             }
-        }
-    })
+        }),
+    );
+    schemas.insert(
+        "PilotEvidencePack".into(),
+        json!({
+            "type": "object",
+            "required": [
+                "schema_version",
+                "owner",
+                "exported_at",
+                "pack_digest",
+                "track_b_signoff_count",
+                "track_b_total_nodes",
+                "blocking_gates",
+                "goals",
+                "rounds",
+                "threads",
+                "authority_anchor",
+                "cost_honesty_notice",
+                "ledger_honesty_notice",
+                "human_signoff_status"
+            ],
+            "properties": {
+                "schema_version": { "type": "integer", "const": 1 },
+                "owner": { "type": "string" },
+                "exported_at": { "type": "string", "format": "date-time" },
+                "pack_digest": { "type": "string", "description": "Deterministic SHA-256 hex digest over evidence fields." },
+                "track_b_signoff_count": { "type": "integer", "const": 0 },
+                "track_b_total_nodes": { "type": "integer", "const": 217 },
+                "blocking_gates": { "type": "array", "items": { "type": "string" } },
+                "goals": { "type": "object" },
+                "rounds": { "type": "object" },
+                "threads": { "type": "object" },
+                "authority_anchor": { "type": "object" },
+                "cost_honesty_notice": { "type": "string" },
+                "ledger_honesty_notice": { "type": "string" },
+                "human_signoff_status": { "type": "string", "const": "unverified_engineering_evidence_pack_not_track_b_signoff" }
+            }
+        }),
+    );
 }
 
 fn op(tag: &str, summary: &str, secured: bool, status: &str, desc: &str) -> Value {
@@ -408,6 +546,29 @@ fn add_workspace_and_messenger_paths(paths: &mut Map<String, Value>) {
         paths,
         "/api/workspace/summary",
         json!({ "get": op(tag, "Fetch workspace summary metrics and counts", true, "200", "Workspace summary") }),
+    );
+    add_path(
+        paths,
+        "/api/notifications",
+        json!({
+            "get": {
+                "tags": [tag],
+                "summary": "Fetch owner-scoped and channel-membership-isolated unified notification feed (OA approvals, due reminders, pending L1/L2 agent consents, unread mail, and channel mentions)",
+                "security": [{ "sessionCookie": [] }],
+                "responses": {
+                    "200": {
+                        "description": "Read-only owner-isolated NotificationFeed",
+                        "content": {
+                            "application/json": {
+                                "schema": { "$ref": "#/components/schemas/NotificationFeed" }
+                            }
+                        }
+                    },
+                    "401": { "description": "Missing or expired session cookie" },
+                    "403": { "description": "Missing office:read scope" }
+                }
+            }
+        }),
     );
     add_path(
         paths,
@@ -540,7 +701,30 @@ fn add_drive_and_files_paths(paths: &mut Map<String, Value>) {
     add_path(
         paths,
         "/api/drive/folders/{id}",
-        json!({ "delete": op(tag, "Delete a team drive folder", true, "200", "Folder deleted") }),
+        json!({
+            "patch": {
+                "tags": [tag],
+                "summary": "Rename a team or personal Drive folder (1..=120 printable chars, Cordon audited)",
+                "security": [{ "sessionCookie": [] }],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/RenameDriveFolderRequest" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "Renamed DriveFolder" },
+                    "400": { "description": "Invalid folder name" },
+                    "401": { "description": "Missing or expired session cookie" },
+                    "403": { "description": "Insufficient permission or another user's personal folder" },
+                    "404": { "description": "Drive folder not found" },
+                    "409": { "description": "Duplicate sibling folder name" }
+                }
+            },
+            "delete": op(tag, "Delete a team drive folder", true, "200", "Folder deleted")
+        }),
     );
     add_path(
         paths,
@@ -599,6 +783,23 @@ fn add_docs_and_graph_paths(paths: &mut Map<String, Value>) {
         paths,
         "/api/docs/{id}",
         json!({ "get": op(tag, "Get document content and metadata", true, "200", "Document") }),
+    );
+    add_path(
+        paths,
+        "/api/docs/{id}/export",
+        json!({
+            "get": {
+                "tags": [tag],
+                "summary": "Export document as Markdown (.md) attachment with sanitized ASCII fallback and RFC 5987 filename*",
+                "security": [{ "sessionCookie": [] }],
+                "responses": {
+                    "200": { "description": "text/markdown attachment" },
+                    "401": { "description": "Missing or expired session cookie" },
+                    "403": { "description": "Missing office:read scope" },
+                    "404": { "description": "Document not found" }
+                }
+            }
+        }),
     );
     add_path(
         paths,
@@ -664,6 +865,22 @@ fn add_tasks_approvals_calendar_paths(paths: &mut Map<String, Value>) {
         paths,
         "/api/approvals/{id}/cancel",
         json!({ "post": op("OA Approvals", "Cancel a pending OA approval request", true, "200", "Approval cancelled") }),
+    );
+    add_path(
+        paths,
+        "/api/calendar/export.ics",
+        json!({
+            "get": {
+                "tags": ["Calendar"],
+                "summary": "Export all workspace calendar events as a batch RFC 5545 .ics calendar attachment",
+                "security": [{ "sessionCookie": [] }],
+                "responses": {
+                    "200": { "description": "text/calendar RFC 5545 ICS file" },
+                    "401": { "description": "Missing or expired session cookie" },
+                    "403": { "description": "Missing office:read scope" }
+                }
+            }
+        }),
     );
     add_path(
         paths,
@@ -1140,10 +1357,10 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
         json!({
             "get": op(
                 tag,
-                "List owner-local Agent Threads and all nine Cordon L0ReadOnly workspace tools (personal.search_notes, personal.list_tasks, personal.opc_overview, personal.list_reminders, workspace.search_mail, workspace.search_docs, workspace.list_calendar, workspace.list_approvals, personal.pilot_status)",
+                "List owner-local Agent Threads and all ten Cordon L0ReadOnly workspace tools (personal.search_notes, personal.list_tasks, personal.opc_overview, personal.list_reminders, workspace.search_mail, workspace.search_docs, workspace.list_calendar, workspace.list_approvals, personal.pilot_status, workspace.list_channels)",
                 true,
                 "200",
-                "Agent thread summaries and 9-tool L0ReadOnly catalog"
+                "Agent thread summaries and 10-tool L0ReadOnly catalog"
             ),
             "post": {
                 "tags": [tag],
@@ -1207,7 +1424,7 @@ fn add_personal_v4_paths(paths: &mut Map<String, Value>) {
         json!({
             "post": {
                 "tags": [tag],
-                "summary": "Execute one multi-turn streaming Agent Thread turn with live SSE token deltas, iterative L0ReadOnly tools, and inline L1/L2 consent challenges",
+                "summary": "Execute one multi-turn streaming Agent Thread turn with live SSE token deltas, 10 iterative L0ReadOnly tools, and inline L1/L2 consent challenges across all 7 reviewable actions (create_reminder [L1], save_doc, create_mail_draft, create_kanban_task, record_opc_cashflow, create_calendar_event, post_channel_message [L2])",
                 "security": [{ "sessionCookie": [] }],
                 "requestBody": {
                     "required": true,

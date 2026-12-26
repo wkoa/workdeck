@@ -3937,6 +3937,8 @@ export function createPersonalDesk({
       create_mail_draft: tr('生成邮件草稿', 'Create Mail Draft'),
       create_kanban_task: tr('新建看板任务', 'Create Kanban Task'),
       record_opc_cashflow: tr('记入 OPC 账本', 'Record OPC Cashflow'),
+      create_calendar_event: tr('创建日程会议', 'Create Calendar Event'),
+      post_channel_message: tr('发送频道消息', 'Post Channel Message'),
     })[kind] || String(kind || '');
   const s5ActionStatusMeta = (st) =>
     ({
@@ -5681,6 +5683,7 @@ export function createPersonalDesk({
     prefillContext,
     focusAssistant,
     openTab,
+    openPilotEvidencePack: () => agentWorkbench.openPilotEvidencePack(),
     refreshIfActive,
     syncSettings,
   };

@@ -1,6 +1,6 @@
 //! V4.0 Charter-aligned multi-turn Conversational Agent Thread runtime domain:
 //! append-only SHA-256 hash-chained event logs, hard turn/tool-call ceilings,
-//! nine owner-scoped `Cordon L0ReadOnly` workspace tools, inline `L1/L2` consent
+//! ten owner-scoped `Cordon L0ReadOnly` workspace tools, inline `L1/L2` consent
 //! challenge linkage, thread lifecycle mutations, deterministic exportable
 //! evidence receipts, and Guided V4.0 Pilot Evidence Packs.
 
@@ -314,7 +314,7 @@ pub struct AgentThreadSummary {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Nine owner-scoped `Cordon L0ReadOnly` tools callable iteratively by the Agent Thread runtime.
+/// Ten owner-scoped `Cordon L0ReadOnly` tools callable iteratively by the Agent Thread runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum L0AgentToolKind {
@@ -336,6 +336,8 @@ pub enum L0AgentToolKind {
     WorkspaceListApprovals,
     /// Inspect owner's V4.0 Guided Self-Use Pilot readiness and Charter honesty status (`personal.pilot_status`).
     PersonalPilotStatus,
+    /// List workspace team channels & DMs visible to the owner (`workspace.list_channels`).
+    WorkspaceListChannels,
 }
 
 impl L0AgentToolKind {
@@ -351,6 +353,7 @@ impl L0AgentToolKind {
             Self::WorkspaceListCalendar => "workspace.list_calendar",
             Self::WorkspaceListApprovals => "workspace.list_approvals",
             Self::PersonalPilotStatus => "personal.pilot_status",
+            Self::WorkspaceListChannels => "workspace.list_channels",
         }
     }
 
@@ -366,6 +369,7 @@ impl L0AgentToolKind {
             Self::WorkspaceListCalendar => "workspace__list_calendar",
             Self::WorkspaceListApprovals => "workspace__list_approvals",
             Self::PersonalPilotStatus => "personal__pilot_status",
+            Self::WorkspaceListChannels => "workspace__list_channels",
         }
     }
 
@@ -387,11 +391,14 @@ impl L0AgentToolKind {
                 Some(Self::WorkspaceListApprovals)
             }
             "personal.pilot_status" | "personal__pilot_status" => Some(Self::PersonalPilotStatus),
+            "workspace.list_channels" | "workspace__list_channels" => {
+                Some(Self::WorkspaceListChannels)
+            }
             _ => None,
         }
     }
 
-    /// Returns all nine built-in `L0ReadOnly` agent tools.
+    /// Returns all ten built-in `L0ReadOnly` agent tools.
     pub const fn all() -> &'static [Self] {
         &[
             Self::PersonalSearchNotes,
@@ -403,6 +410,7 @@ impl L0AgentToolKind {
             Self::WorkspaceListCalendar,
             Self::WorkspaceListApprovals,
             Self::PersonalPilotStatus,
+            Self::WorkspaceListChannels,
         ]
     }
 }
@@ -1485,7 +1493,7 @@ impl WorkdeckState {
         )
     }
 
-    /// Executes one of the nine real owner-scoped `Cordon L0ReadOnly` tools against live
+    /// Executes one of the ten real owner-scoped `Cordon L0ReadOnly` tools against live
     /// [`WorkdeckState`] without mutating any state or exposing secrets.
     pub fn execute_l0_agent_tool(
         &self,
@@ -1954,6 +1962,75 @@ impl WorkdeckState {
                     }),
                 )
             }
+            L0AgentToolKind::WorkspaceListChannels => {
+                let include_recent_messages = args
+                    .get("include_recent_messages")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let visible_channels = ws.list_channels_for_user(owner);
+                let all_messages = if include_recent_messages {
+                    ws.list_messages(None)
+                } else {
+                    Vec::new()
+                };
+                let mut items = Vec::new();
+                for ch in visible_channels {
+                    if !query.is_empty()
+                        && !ch.name.to_ascii_lowercase().contains(&query)
+                        && !ch.topic.to_ascii_lowercase().contains(&query)
+                        && !ch.id.to_ascii_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    let mut entry = json!({
+                        "id": ch.id,
+                        "name": ch.name,
+                        "kind": ch.kind,
+                        "topic": ch.topic,
+                        "member_count": ch.member_ids.len(),
+                    });
+                    if include_recent_messages {
+                        let recent: Vec<Value> = all_messages
+                            .iter()
+                            .rev()
+                            .filter(|m| {
+                                !m.deleted
+                                    && ws
+                                        .resolve_message_channel(&m.channel)
+                                        .is_some_and(|resolved| resolved.id == ch.id)
+                            })
+                            .take(3)
+                            .map(|m| {
+                                json!({
+                                    "id": m.id,
+                                    "author": m.author,
+                                    "body": m.body.chars().take(280).collect::<String>(),
+                                    "created_at": m.created_at,
+                                })
+                            })
+                            .collect();
+                        entry["recent_messages"] = Value::Array(recent);
+                    }
+                    items.push(entry);
+                    if items.len() >= limit {
+                        break;
+                    }
+                }
+                let count = items.len();
+                let sum = if include_recent_messages {
+                    format!("Listed {count} visible team channel(s) with recent messages")
+                } else {
+                    format!("Listed {count} visible team channel(s)")
+                };
+                (
+                    sum,
+                    count,
+                    json!({
+                        "include_recent_messages": include_recent_messages,
+                        "channels": items,
+                    }),
+                )
+            }
         };
 
         let result_digest = digest_json_value(&data);
@@ -2357,9 +2434,17 @@ mod tests {
     }
 
     #[test]
-    fn nine_l0_tools_calendar_approvals_and_pilot_status_work_cleanly(
+    fn ten_l0_tools_calendar_approvals_channels_and_pilot_status_work_cleanly(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(L0AgentToolKind::all().len(), 9);
+        assert_eq!(L0AgentToolKind::all().len(), 10);
+        assert_eq!(
+            L0AgentToolKind::parse("workspace.list_channels"),
+            Some(L0AgentToolKind::WorkspaceListChannels)
+        );
+        assert_eq!(
+            L0AgentToolKind::parse("workspace__list_channels"),
+            Some(L0AgentToolKind::WorkspaceListChannels)
+        );
         assert_eq!(
             L0AgentToolKind::parse("workspace.list_calendar"),
             Some(L0AgentToolKind::WorkspaceListCalendar)
@@ -2544,6 +2629,63 @@ mod tests {
             state.execute_l0_agent_tool("bob@example.com", "personal.pilot_status", &json!({}))?;
         assert_eq!(pilot_other.data["goals"]["declared"], 0);
         assert_eq!(pilot_other.data["threads"]["total"], 0);
+
+        // Verify workspace.list_channels strictly enforces private/DM membership isolation.
+        let private_ch = state.create_channel(
+            "exec-private".into(),
+            "Confidential strategy".into(),
+            crate::ChannelKind::Private,
+            vec![owner.into()],
+            owner.into(),
+        )?;
+        let _ = state.post_message(
+            private_ch.name.clone(),
+            owner.into(),
+            "Top-secret private channel update".into(),
+            None,
+        )?;
+        let dm_ch = state.create_or_get_dm(owner, "carol@example.com")?;
+        let _ = state.post_message(
+            dm_ch.id.clone(),
+            owner.into(),
+            "Private DM note for Carol".into(),
+            None,
+        )?;
+
+        let ch_owner = state.execute_l0_agent_tool(
+            owner,
+            "workspace__list_channels",
+            &json!({ "limit": 20, "include_recent_messages": true }),
+        )?;
+        assert_eq!(ch_owner.tool_name, "workspace.list_channels");
+        let owner_ch_ids: Vec<&str> = ch_owner.data["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["id"].as_str())
+            .collect();
+        assert!(owner_ch_ids.contains(&private_ch.id.as_str()));
+        assert!(owner_ch_ids.contains(&dm_ch.id.as_str()));
+        let priv_entry = ch_owner.data["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["id"] == private_ch.id);
+        assert_eq!(
+            priv_entry.and_then(|c| c["recent_messages"][0]["body"].as_str()),
+            Some("Top-secret private channel update")
+        );
+
+        let ch_other = state.execute_l0_agent_tool(
+            "bob@example.com",
+            "workspace.list_channels",
+            &json!({ "limit": 20, "include_recent_messages": true }),
+        )?;
+        let other_serialized = serde_json::to_string(&ch_other.data)?;
+        assert!(!other_serialized.contains(&private_ch.id));
+        assert!(!other_serialized.contains("Top-secret private channel update"));
+        assert!(!other_serialized.contains(&dm_ch.id));
+        assert!(!other_serialized.contains("Private DM note for Carol"));
         Ok(())
     }
 

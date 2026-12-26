@@ -282,6 +282,59 @@ impl DriveStore {
             .ok_or_else(|| WorkdeckError::NotFound(format!("drive folder '{folder_id}' not found")))
     }
 
+    /// Renames an existing [`DriveFolder`], validating `1..=120` printable characters and
+    /// preventing duplicate sibling names within the same parent & scope.
+    pub fn rename_folder(
+        &mut self,
+        folder_id: &str,
+        new_name: String,
+    ) -> Result<DriveFolder, WorkdeckError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().count() > 120
+            || new_name.chars().any(char::is_control)
+        {
+            return Err(WorkdeckError::InvalidInput(
+                "drive folder name must be 1..=120 printable characters".into(),
+            ));
+        }
+
+        let idx = self
+            .folders
+            .iter()
+            .position(|f| f.id == folder_id)
+            .ok_or_else(|| {
+                WorkdeckError::NotFound(format!("drive folder '{folder_id}' not found"))
+            })?;
+
+        let parent_id = self.folders[idx].parent_id.clone();
+        let scope = self.folders[idx].scope;
+        let owner_id = self.folders[idx].owner_id.clone();
+
+        let duplicate = self.folders.iter().enumerate().any(|(i, f)| {
+            i != idx
+                && f.parent_id == parent_id
+                && f.scope == scope
+                && f.name.eq_ignore_ascii_case(trimmed)
+                && (scope != DriveScope::Personal || f.owner_id == owner_id)
+        });
+        if duplicate {
+            return Err(WorkdeckError::Conflict(format!(
+                "drive folder '{trimmed}' already exists in this location"
+            )));
+        }
+
+        self.folders[idx].name = trimmed.to_owned();
+        Ok(self.folders[idx].clone())
+    }
+
+    /// Restores a folder's previous name directly (used for atomic rollback if audit recording fails).
+    pub(crate) fn restore_folder_name(&mut self, folder_id: &str, previous_name: String) {
+        if let Some(folder) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            folder.name = previous_name;
+        }
+    }
+
     /// Deletes an empty [`DriveFolder`], returning [`WorkdeckError::Conflict`] if it still
     /// contains child folders or files.
     pub fn delete_folder(&mut self, folder_id: &str) -> Result<DriveFolder, WorkdeckError> {

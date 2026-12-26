@@ -47,9 +47,14 @@ use crate::messenger::{
     paginate_messages, BlobMetadata, Channel, ChannelKind, PostMessageInput,
     DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL,
 };
+use crate::notifications::{
+    NotificationCounts, NotificationFeed, NotificationKind, NotificationSeverity,
+    UnifiedNotificationItem, MAX_NOTIFICATION_ITEMS,
+};
 use crate::org::{
     generate_invite_code, Department, InviteToken, PublicUserView, UserAccount, UserRole,
 };
+use crate::personal::{AgentEventKind, ProposedActionStatus};
 use crate::snapshot::{PersistedWorkspaceSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use crate::tasks::{CreateTaskInput, TaskFilter, TaskItem, TaskPriority, TaskStatus, TaskUpdate};
 use crate::webhooks::{
@@ -1556,6 +1561,25 @@ impl WorkspaceStore {
             })
             .cloned()
             .collect()
+    }
+
+    /// Resolves the canonical [`Channel`] to which `msg_channel` belongs across ALL
+    /// workspace channels (public, private, and direct).
+    ///
+    /// Exact `channel.id` matches take strict precedence over display-name/slug fallback
+    /// so a message addressed to a private or DM channel ID can never collide with or leak
+    /// into a visible channel sharing a similar name or normalized slug.
+    pub(crate) fn resolve_message_channel(&self, msg_channel: &str) -> Option<&Channel> {
+        if let Some(exact_id) = self.channels.iter().find(|ch| ch.id == msg_channel) {
+            return Some(exact_id);
+        }
+        if let Some(exact_name) = self.channels.iter().find(|ch| ch.name == msg_channel) {
+            return Some(exact_name);
+        }
+        let msg_key = normalize_channel_key(msg_channel);
+        self.channels.iter().find(|ch| {
+            normalize_channel_key(&ch.id) == msg_key || normalize_channel_key(&ch.name) == msg_key
+        })
     }
 
     /// Lists all channels across the workspace (for administrators and snapshots).
@@ -3413,6 +3437,343 @@ impl WorkspaceStore {
         parent_id: Option<&str>,
     ) -> Vec<DriveFolder> {
         self.drive.list_folders(scope, parent_id)
+    }
+
+    /// Renames a Shared Team Drive folder after verifying active member/owner permissions.
+    ///
+    /// Returns `(updated_folder, previous_name, audit_principal_id)`.
+    pub fn rename_drive_folder(
+        &mut self,
+        actor_id: &str,
+        folder_id: &str,
+        new_name: String,
+    ) -> Result<(DriveFolder, String, String), WorkdeckError> {
+        let actor_trimmed = actor_id.trim();
+        if actor_trimmed.is_empty() {
+            return Err(WorkdeckError::InvalidInput(
+                "actor_id must not be empty".into(),
+            ));
+        }
+
+        let existing = self.drive.get_folder(folder_id)?;
+        let previous_name = existing.name.clone();
+        let actor_user = self.get_user(actor_trimmed);
+
+        let principal_id = if !self.users.is_empty() {
+            let Some(user) = actor_user else {
+                return Err(WorkdeckError::Forbidden(
+                    "unknown actor cannot rename drive folders".into(),
+                ));
+            };
+            if !user.active {
+                return Err(WorkdeckError::Forbidden(
+                    "inactive user cannot rename drive folders".into(),
+                ));
+            }
+            if user.role == UserRole::Guest {
+                return Err(WorkdeckError::Forbidden(
+                    "guests cannot rename drive folders".into(),
+                ));
+            }
+            if existing.scope == DriveScope::Personal {
+                let is_owner = existing.owner_id == user.id
+                    || existing.owner_id.eq_ignore_ascii_case(&user.email);
+                if !is_owner {
+                    return Err(WorkdeckError::Forbidden(
+                        "cannot rename another user's personal drive folder".into(),
+                    ));
+                }
+            }
+            user.id
+        } else {
+            if existing.scope == DriveScope::Personal && existing.owner_id != actor_trimmed {
+                return Err(WorkdeckError::Forbidden(
+                    "cannot rename another user's personal drive folder".into(),
+                ));
+            }
+            actor_trimmed.to_owned()
+        };
+
+        let updated = self.drive.rename_folder(folder_id, new_name)?;
+        Ok((updated, previous_name, principal_id))
+    }
+
+    pub(crate) fn rollback_drive_folder_name(&mut self, folder_id: &str, previous_name: String) {
+        self.drive.restore_folder_name(folder_id, previous_name);
+    }
+
+    /// Aggregates owner-scoped actionable unread notifications across OA approvals,
+    /// due personal reminders, pending `L1/L2` agent consent proposals, unread owner
+    /// mailbox messages, and unread `@mentions` in channels visible to `owner`.
+    ///
+    /// Strictly read-only: never mutates read state or approval state, and never
+    /// leaks private channels or other users' personal data.
+    pub fn list_notifications(&self, owner: &str, now: DateTime<Utc>) -> NotificationFeed {
+        let owner_trimmed = owner.trim();
+        if owner_trimmed.is_empty() {
+            return NotificationFeed::default();
+        }
+        let user = self.get_user(owner_trimmed);
+
+        let matches_principal = |candidate: &str| -> bool {
+            candidate == owner_trimmed
+                || user
+                    .as_ref()
+                    .is_some_and(|u| candidate == u.id || candidate.eq_ignore_ascii_case(&u.email))
+        };
+
+        let matches_mention = |handle: &str| -> bool {
+            let h = handle.trim().to_ascii_lowercase();
+            if h.is_empty() {
+                return false;
+            }
+            if h == owner_trimmed.to_ascii_lowercase() {
+                return true;
+            }
+            if owner_trimmed
+                .split_once('@')
+                .is_some_and(|(local, _)| !local.is_empty() && h == local.to_ascii_lowercase())
+            {
+                return true;
+            }
+            if let Some(ref u) = user {
+                if h == u.id.to_ascii_lowercase()
+                    || h == u.email.to_ascii_lowercase()
+                    || u.email.split_once('@').is_some_and(|(local, _)| {
+                        !local.is_empty() && h == local.to_ascii_lowercase()
+                    })
+                    || (!u.display_name.trim().is_empty()
+                        && u.display_name.trim().eq_ignore_ascii_case(&h))
+                {
+                    return true;
+                }
+            }
+            false
+        };
+
+        let mut counts = NotificationCounts::default();
+        let mut items = Vec::new();
+
+        // 1. Pending OA approvals where the owner is the active stage approver.
+        for appr in self.list_approvals(Some(ApprovalOverallStatus::Pending)) {
+            if let Some(stage) = appr.stages.get(appr.current_stage) {
+                if matches_principal(&stage.approver_id) {
+                    counts.approvals += 1;
+                    items.push(UnifiedNotificationItem {
+                        id: format!("notif-approval-{}", appr.id),
+                        kind: NotificationKind::Approval,
+                        title: appr.title.clone(),
+                        subtitle: format!(
+                            "Stage {}/{}: {} · {}",
+                            appr.current_stage + 1,
+                            appr.stages.len(),
+                            stage.label,
+                            appr.requester_id
+                        ),
+                        target_view: "approvals".to_owned(),
+                        target_id: appr.id,
+                        severity: NotificationSeverity::Urgent,
+                        created_at: appr.updated_at,
+                        unread: true,
+                    });
+                }
+            }
+        }
+
+        // 2 & 3. Owner-private personal desk: due reminders and pending L1/L2 agent consents.
+        let personal_desk = self
+            .personal
+            .owner_desk(owner_trimmed)
+            .or_else(|| user.as_ref().and_then(|u| self.personal.owner_desk(&u.id)));
+
+        if let Some(desk) = personal_desk {
+            for rem in &desk.reminders {
+                if rem.is_due_at(now) {
+                    counts.reminders += 1;
+                    let trigger_at = rem.active_due_at().unwrap_or(rem.due_at);
+                    let severity = if trigger_at <= now - Duration::hours(1) {
+                        NotificationSeverity::Urgent
+                    } else {
+                        NotificationSeverity::Warn
+                    };
+                    let subtitle = if rem.notes.trim().is_empty() {
+                        format!("Due {}", trigger_at.format("%Y-%m-%d %H:%M UTC"))
+                    } else {
+                        rem.notes.trim().chars().take(120).collect()
+                    };
+                    items.push(UnifiedNotificationItem {
+                        id: format!("notif-reminder-{}", rem.id),
+                        kind: NotificationKind::Reminder,
+                        title: rem.title.clone(),
+                        subtitle,
+                        target_view: "today".to_owned(),
+                        target_id: rem.id.to_string(),
+                        severity,
+                        created_at: trigger_at,
+                        unread: true,
+                    });
+                }
+            }
+
+            let mut seen_consent_actions = BTreeSet::new();
+            for run in &desk.assistant_runs {
+                for action in &run.proposed_actions {
+                    if action.status == ProposedActionStatus::Pending
+                        && seen_consent_actions.insert(action.id)
+                    {
+                        counts.agent_consents += 1;
+                        let severity = if action.risk_tier.starts_with("L2") {
+                            NotificationSeverity::Urgent
+                        } else {
+                            NotificationSeverity::Warn
+                        };
+                        items.push(UnifiedNotificationItem {
+                            id: format!("notif-consent-{}", action.id),
+                            kind: NotificationKind::AgentConsent,
+                            title: action.summary.clone(),
+                            subtitle: format!(
+                                "{} consent awaiting your approval",
+                                action.risk_tier
+                            ),
+                            target_view: "today".to_owned(),
+                            target_id: action
+                                .thread_id
+                                .clone()
+                                .unwrap_or_else(|| run.id.to_string()),
+                            severity,
+                            created_at: run.created_at,
+                            unread: true,
+                        });
+                    }
+                }
+            }
+
+            // Pick up any pending ConsentChallenge directly on threads not already represented.
+            for thread in &desk.agent_threads {
+                let mut pending_in_thread: BTreeMap<Uuid, (String, String, DateTime<Utc>)> =
+                    BTreeMap::new();
+                for ev in &thread.events {
+                    if let AgentEventKind::ConsentChallenge {
+                        action_id,
+                        title,
+                        risk_tier,
+                        status,
+                        ..
+                    } = &ev.kind
+                    {
+                        if status == "pending" {
+                            pending_in_thread.insert(
+                                *action_id,
+                                (title.clone(), risk_tier.clone(), ev.timestamp),
+                            );
+                        } else {
+                            pending_in_thread.remove(action_id);
+                        }
+                    }
+                }
+                for (action_id, (title, risk_tier, ts)) in pending_in_thread {
+                    if seen_consent_actions.insert(action_id) {
+                        counts.agent_consents += 1;
+                        let severity = if risk_tier.starts_with("L2") {
+                            NotificationSeverity::Urgent
+                        } else {
+                            NotificationSeverity::Warn
+                        };
+                        items.push(UnifiedNotificationItem {
+                            id: format!("notif-consent-{action_id}"),
+                            kind: NotificationKind::AgentConsent,
+                            title,
+                            subtitle: format!("{risk_tier} consent awaiting your approval"),
+                            target_view: "today".to_owned(),
+                            target_id: thread.id.clone(),
+                            severity,
+                            created_at: ts,
+                            unread: true,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 4. Unread mailbox inbox messages owned by `owner`.
+        for msg in self.list_mail(owner_trimmed, Some(MailFolder::Inbox), false, true, None) {
+            counts.unread_mail += 1;
+            items.push(UnifiedNotificationItem {
+                id: format!("notif-mail-{}", msg.id),
+                kind: NotificationKind::Mail,
+                title: msg.subject,
+                subtitle: format!("From {}", msg.from_address),
+                target_view: "mail".to_owned(),
+                target_id: msg.id,
+                severity: NotificationSeverity::Info,
+                created_at: msg.created_at,
+                unread: true,
+            });
+        }
+
+        // 5. Unread @mentions strictly inside channels visible to `owner`.
+        // Resolve each message's canonical owning channel across ALL workspace channels first
+        // (exact `id` match takes strict precedence) so a non-visible private/DM channel can
+        // never collide with or leak into a visible channel sharing a similar name/slug.
+        let visible_channels = self.list_channels_for_user(owner_trimmed);
+        let visible_by_id: BTreeMap<&str, &Channel> = visible_channels
+            .iter()
+            .map(|ch| (ch.id.as_str(), ch))
+            .collect();
+        for msg in &self.messages {
+            if msg.deleted || msg.mentions.is_empty() {
+                continue;
+            }
+            if matches_principal(&msg.author)
+                || msg.author_id.as_deref().is_some_and(&matches_principal)
+            {
+                continue;
+            }
+            if msg.read_by.iter().any(|reader| matches_principal(reader)) {
+                continue;
+            }
+            if !msg.mentions.iter().any(|h| matches_mention(h)) {
+                continue;
+            }
+            let Some(resolved) = self.resolve_message_channel(&msg.channel) else {
+                continue;
+            };
+            let Some(channel) = visible_by_id.get(resolved.id.as_str()) else {
+                // Message belongs to a private/DM channel this owner cannot see: never expose!
+                continue;
+            };
+            counts.mentions += 1;
+            items.push(UnifiedNotificationItem {
+                id: format!("notif-mention-{}", msg.id),
+                kind: NotificationKind::Mention,
+                title: format!("{} mentioned you in {}", msg.author, channel.name),
+                subtitle: msg.body.trim().chars().take(140).collect(),
+                target_view: "messenger".to_owned(),
+                target_id: channel.id.clone(),
+                severity: NotificationSeverity::Warn,
+                created_at: msg.created_at,
+                unread: true,
+            });
+        }
+
+        let total_unread = counts.approvals
+            + counts.reminders
+            + counts.agent_consents
+            + counts.unread_mail
+            + counts.mentions;
+
+        items.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        items.truncate(MAX_NOTIFICATION_ITEMS);
+
+        NotificationFeed {
+            total_unread,
+            counts,
+            items,
+        }
     }
 
     /// Deletes an empty Shared Team Drive folder.

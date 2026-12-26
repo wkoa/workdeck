@@ -1601,10 +1601,18 @@ textarea {
   color: var(--text-secondary);
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .doc-blocks {
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
+}
+
+.doc-blocks[hidden] {
+  display: none;
 }
 
 .doc-block-heading {
@@ -4133,4 +4141,352 @@ dialog::backdrop {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* =========================================================================
+   Wave 2: Unified Notification Center, Upgraded ⌘K Palette, Docs Preview & Drive
+   ========================================================================= */
+
+.notif-center-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.notif-bell-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.notif-badge {
+  background: var(--l3-fg);
+  color: #fff;
+  border-radius: 999px;
+  min-inline-size: 1.2rem;
+  padding: 0 0.35rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.notif-popover {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 0.45rem);
+  inline-size: min(24rem, calc(100vw - 1.5rem));
+  max-block-size: min(30rem, 72dvh);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+
+.notif-popover[hidden] {
+  display: none;
+}
+
+.notif-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.65rem 0.8rem;
+  border-block-end: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.notif-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  padding: 0.45rem 0.75rem 0;
+}
+
+.notif-summary-chips:empty {
+  display: none;
+}
+
+.notif-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 0.45rem 0.45rem 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.notif-popover-footer {
+  padding: 0.45rem 0.8rem;
+  border-block-start: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.notif-popover-footer[hidden] {
+  display: none;
+}
+
+.notif-empty {
+  padding: 1.25rem 0.75rem;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+}
+
+.notif-item {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 0.55rem;
+  align-items: start;
+  inline-size: 100%;
+  padding: 0.6rem 0.65rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.notif-item:hover,
+.notif-item:focus-visible {
+  border-color: var(--l1-border);
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.notif-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  margin-block-start: 0.36rem;
+  background: var(--l1-fg);
+}
+
+.notif-dot.is-approval,
+.notif-dot.is-agent_consent {
+  background: var(--l2-fg);
+}
+
+.notif-dot.is-urgent {
+  background: var(--l3-fg);
+}
+
+.notif-dot.is-mention {
+  background: var(--accent);
+}
+
+.notif-item-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  min-inline-size: 0;
+}
+
+.notif-item-chip {
+  font-size: 0.7rem;
+  padding-block: 0.08rem;
+  padding-inline: 0.42rem;
+}
+
+.notif-item-title {
+  font-weight: 650;
+  font-size: 0.84rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.notif-item-sub {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.notif-item-time {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  align-self: start;
+  padding-block-start: 0.08rem;
+}
+
+/* Upgraded ⌘K Command & Quick-Action Palette */
+#search-dialog {
+  max-inline-size: min(44rem, calc(100vw - 1.5rem));
+}
+
+#search-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+#search-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.palette-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+#search-results-list {
+  max-block-size: min(25rem, 56dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.palette-group-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  padding: 0.35rem 0.25rem 0.12rem;
+  list-style: none;
+}
+
+.search-hit-btn.is-agent-action {
+  border-color: var(--l1-border);
+  background: var(--accent-soft);
+}
+
+#global-search-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.search-hit-btn.is-active,
+.search-hit-btn[aria-selected="true"] {
+  border-color: var(--l1-border);
+  background: var(--accent-soft);
+  outline: none;
+  box-shadow: none;
+}
+
+/* Docs Safe Markdown Preview & Split Pane */
+.docs-split-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.docs-split-pane[hidden] {
+  display: none;
+}
+
+@media (max-width: 64rem) {
+  .docs-split-pane {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.doc-md-preview {
+  padding: 1rem 1.15rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  min-block-size: 14rem;
+  overflow-wrap: anywhere;
+}
+
+.doc-md-preview[hidden] {
+  display: none;
+}
+
+/* Drive Safe Inline Preview & Rename Modals */
+.drive-preview-dialog {
+  max-inline-size: min(52rem, calc(100vw - 1.5rem));
+  max-block-size: 88dvh;
+}
+
+.drive-rename-dialog {
+  max-inline-size: min(26rem, calc(100vw - 1.5rem));
+}
+
+:is(.drive-preview-dialog, .drive-rename-dialog):modal {
+  overscroll-behavior: contain;
+}
+
+:is(.drive-preview-dialog, .drive-rename-dialog)::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.drive-preview-title-row {
+  inline-size: 100%;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.drive-preview-stage {
+  max-block-size: 62dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  background: transparent;
+  padding: 0.25rem 0;
+}
+
+.drive-preview-stage > .doc-md-preview {
+  border: 0;
+  background: transparent;
+  padding: 0.25rem 0.15rem;
+  min-block-size: 0;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+
+.drive-preview-stage .pd-ag-md-body :not(pre) > code {
+  white-space: nowrap;
+  padding-inline: 4px;
+}
+
+.drive-preview-stage pre {
+  overflow-wrap: anywhere;
+}
+
+.drive-preview-img {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: 56dvh;
+  margin-inline: auto;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+
+.drive-preview-blocked {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 2rem 1rem;
+  text-align: center;
+}
+
+.drive-folder-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
 }

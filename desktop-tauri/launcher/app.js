@@ -15,7 +15,7 @@ const STRINGS = {
     activeHeading: 'Local Server Running',
     modePersistent: 'Persistent',
     modeDemo: 'Demo (--demo)',
-    activeAuthorityPill: 'Detached Anti-Rollback Anchor',
+    activeAuthorityPill: 'Detached Anti-Rollback Anchor Active',
     activeAuthorityPrefix: 'Authority anchor: ',
     openActiveToday: 'Personal Assistant (#today)',
     openSettingsBtn: 'Settings',
@@ -27,8 +27,19 @@ const STRINGS = {
     localHeading: 'Built-In Local Team Server',
     localDesc: 'Start the bundled Workdeck server on loopback 127.0.0.1 with crash-safe local storage and an automatically detached anti-rollback authority anchor inside your OS application data directory.',
     localDataDirPrefix: 'Data directory: ',
-    localAuthorityPill: 'Anti-Rollback Anchor Active',
+    localAuthorityPill: 'Detached Authority Anchor',
     localAuthorityDirPrefix: 'Authority anchor: ',
+    prefAutoOpenToday: 'Auto-open #today Personal Assistant when starting local server',
+    localHealthChecking: '/api/health: Probing...',
+    localHealthStopped: '/api/health: Stopped',
+    localHealthOkPrefix: '/api/health: OK (',
+    localHealthFail: '/api/health: Unreachable',
+    localHealthPreview: '/api/health: Desktop Only',
+    omlxHeaderChecking: 'oMLX 127.0.0.1:8000: Checking...',
+    omlxHeaderOnlinePrefix: 'oMLX 127.0.0.1:8000: Online (',
+    omlxHeaderModelsUnit: ' models)',
+    omlxHeaderOffline: 'oMLX 127.0.0.1:8000: Offline',
+    omlxHeaderPreview: 'oMLX 127.0.0.1:8000: Desktop Only',
     personalLaunchBtn: 'Personal & OPC Daily Assistant (#today)',
     personalStartingBtn: 'Launching #today Assistant...',
     localLaunchBtn: 'Launch Local Team Server',
@@ -152,7 +163,7 @@ const STRINGS = {
     activeHeading: '本地服务端运行中',
     modePersistent: '持久化模式',
     modeDemo: '演示模式 (--demo)',
-    activeAuthorityPill: '独立防回滚锚点已启用',
+    activeAuthorityPill: '独立防回滚锚点运行中',
     activeAuthorityPrefix: '防回滚锚点目录：',
     openActiveToday: '直达每日助手 (#today)',
     openSettingsBtn: '设置',
@@ -164,8 +175,19 @@ const STRINGS = {
     localHeading: '启动内置本地团队服务端',
     localDesc: '在本地回环地址 127.0.0.1 启动内置 Workdeck 服务端，数据安全持久化并自动启用物理隔离的防回滚权威锚点目录。',
     localDataDirPrefix: '数据目录：',
-    localAuthorityPill: '防回滚锚点已启用',
+    localAuthorityPill: '独立防回滚锚点',
     localAuthorityDirPrefix: '锚点目录：',
+    prefAutoOpenToday: '启动本地服务后自动进入 #today 个人助理',
+    localHealthChecking: '/api/health：探测中...',
+    localHealthStopped: '/api/health：未运行',
+    localHealthOkPrefix: '/api/health：正常 (',
+    localHealthFail: '/api/health：不可达',
+    localHealthPreview: '/api/health：需桌面端运行',
+    omlxHeaderChecking: 'oMLX 127.0.0.1:8000：探测中...',
+    omlxHeaderOnlinePrefix: 'oMLX 127.0.0.1:8000：在线 (',
+    omlxHeaderModelsUnit: ' 个模型)',
+    omlxHeaderOffline: 'oMLX 127.0.0.1:8000：离线',
+    omlxHeaderPreview: 'oMLX 127.0.0.1:8000：需桌面端运行',
     personalLaunchBtn: '个人与 OPC 每日助手 (#today)',
     personalStartingBtn: '正在进入 #today 助手...',
     localLaunchBtn: '一键启动本地团队工作台',
@@ -286,6 +308,7 @@ const state = {
   lang: detectInitialLanguage(),
   busy: false,
   probingOmlx: false,
+  probingLocalHealth: false,
   sidecarAvailable: false,
   appVersion: '1.0.0',
   targetArch: '',
@@ -293,6 +316,13 @@ const state = {
   dataDirHint: '',
   authorityDirHint: '',
   omlxStatus: null,
+  localHealthProbe: null,
+  localHealthProbeGen: 0,
+  launcherPrefs: {
+    auto_open_today: false,
+  },
+  launcherPrefsGen: 0,
+  inFlightPrefsSaves: 0,
   localServer: {
     running: false,
     url: null,
@@ -421,6 +451,7 @@ function updateBusyUi() {
   dom.btnLaunchSettings.disabled = state.busy || noSidecar;
   dom.btnLaunchLocal.disabled = state.busy || noSidecar;
   dom.btnLaunchDemo.disabled = state.busy || noSidecar;
+  dom.prefAutoOpenToday.disabled = state.busy;
   dom.btnStopLocal.disabled = state.busy;
   dom.btnOpenActiveToday.disabled = state.busy;
   dom.btnOpenActiveSettings.disabled = state.busy;
@@ -435,8 +466,48 @@ function updateBusyUi() {
   dom.btnClearInvite.disabled = state.busy;
 }
 
+function renderLocalHealthBadges() {
+  const srv = state.localServer;
+  const probe = state.localHealthProbe;
+
+  let pillClass = 'pill pill-neutral';
+  let text = t('localHealthStopped');
+
+  if (!getTauriInvoke()) {
+    pillClass = 'pill pill-neutral';
+    text = t('localHealthPreview');
+  } else if (srv && srv.running && srv.url) {
+    if (state.probingLocalHealth && !probe) {
+      pillClass = 'pill pill-info';
+      text = t('localHealthChecking');
+    } else if (probe && probe.ok) {
+      pillClass = 'pill pill-emerald';
+      const ms = typeof probe.latencyMs === 'number' ? String(probe.latencyMs) : '0';
+      text = t('localHealthOkPrefix') + ms + t('probeLatencyUnit') + ')';
+    } else if (probe && probe.ok === false) {
+      pillClass = 'pill pill-warn';
+      text = t('localHealthFail');
+    } else {
+      pillClass = 'pill pill-info';
+      text = t('localHealthChecking');
+    }
+  }
+
+  dom.localHealthBadge.className = pillClass;
+  dom.localHealthBadge.textContent = text;
+  dom.activeHealthPill.className = pillClass;
+  dom.activeHealthPill.textContent = text;
+}
+
+function renderLauncherPrefs() {
+  const enabled = Boolean(state.launcherPrefs && state.launcherPrefs.auto_open_today);
+  dom.prefAutoOpenToday.checked = enabled;
+  dom.prefAutoOpenTodayLabel.textContent = t('prefAutoOpenToday');
+}
+
 function renderActiveServer() {
   const srv = state.localServer;
+  renderLocalHealthBadges();
   if (!srv || !srv.running || !srv.url) {
     dom.activeServerBanner.hidden = true;
     return;
@@ -467,6 +538,8 @@ function renderOmlxStatus() {
   dom.btnProbeOmlx.textContent = state.probingOmlx ? t('omlxRefreshingBtn') : t('omlxRefreshBtn');
 
   if (!res) {
+    dom.omlxHeaderBadge.className = 'pill pill-neutral';
+    dom.omlxHeaderBadge.textContent = t('omlxHeaderChecking');
     dom.omlxStatusPill.className = 'pill pill-neutral';
     dom.omlxStatusPill.textContent = t('omlxChecking');
     dom.omlxEndpointVal.textContent = 'http://127.0.0.1:8000';
@@ -479,6 +552,8 @@ function renderOmlxStatus() {
   }
 
   if (res.previewOnly) {
+    dom.omlxHeaderBadge.className = 'pill pill-neutral';
+    dom.omlxHeaderBadge.textContent = t('omlxHeaderPreview');
     dom.omlxStatusPill.className = 'pill pill-neutral';
     dom.omlxStatusPill.textContent = t('omlxOffline');
     dom.omlxEndpointVal.textContent = 'http://127.0.0.1:8000';
@@ -497,6 +572,9 @@ function renderOmlxStatus() {
 
   const models = Array.isArray(res.models) ? res.models : [];
   if (res.reachable) {
+    dom.omlxHeaderBadge.className = 'pill pill-emerald';
+    dom.omlxHeaderBadge.textContent =
+      t('omlxHeaderOnlinePrefix') + String(models.length) + t('omlxHeaderModelsUnit');
     dom.omlxStatusPill.className = 'pill pill-emerald';
     dom.omlxStatusPill.textContent =
       t('omlxReachablePrefix') + String(res.latency_ms ?? 0) + t('probeLatencyUnit');
@@ -522,6 +600,8 @@ function renderOmlxStatus() {
       dom.omlxDetailNote.textContent = t('omlxNoModelsDetail');
     }
   } else {
+    dom.omlxHeaderBadge.className = 'pill pill-warn';
+    dom.omlxHeaderBadge.textContent = t('omlxHeaderOffline');
     dom.omlxStatusPill.className = 'pill pill-warn';
     dom.omlxStatusPill.textContent = t('omlxOffline');
     dom.omlxModelsCountVal.textContent = t('omlxModelsNone');
@@ -750,6 +830,7 @@ function applyLanguage() {
   dom.dialogConfirmBtn.textContent = t('dialogConfirm');
 
   renderSidecarBadge();
+  renderLauncherPrefs();
   renderActiveServer();
   renderOmlxStatus();
   renderProfiles();
@@ -768,16 +849,105 @@ function setLanguage(lang) {
   applyLanguage();
 }
 
+async function probeLocalServerHealth() {
+  const gen = ++state.localHealthProbeGen;
+  if (!getTauriInvoke()) {
+    state.localHealthProbe = { previewOnly: true };
+    state.probingLocalHealth = false;
+    renderLocalHealthBadges();
+    return;
+  }
+  const targetUrl =
+    state.localServer && state.localServer.running ? state.localServer.url : null;
+  if (!targetUrl) {
+    state.localHealthProbe = null;
+    state.probingLocalHealth = false;
+    renderLocalHealthBadges();
+    return;
+  }
+  state.localHealthProbe = null;
+  state.probingLocalHealth = true;
+  renderLocalHealthBadges();
+  try {
+    const res = await invokeTauri('probe_remote_server', { url: targetUrl });
+    if (
+      gen !== state.localHealthProbeGen ||
+      !state.localServer ||
+      !state.localServer.running ||
+      state.localServer.url !== targetUrl
+    ) {
+      return;
+    }
+    state.localHealthProbe = {
+      ok: Boolean(res && res.health_ok),
+      latencyMs: typeof (res && res.latency_ms) === 'number' ? res.latency_ms : null,
+    };
+  } catch (_err) {
+    if (
+      gen !== state.localHealthProbeGen ||
+      !state.localServer ||
+      !state.localServer.running ||
+      state.localServer.url !== targetUrl
+    ) {
+      return;
+    }
+    state.localHealthProbe = { ok: false, latencyMs: null };
+  } finally {
+    if (gen === state.localHealthProbeGen) {
+      state.probingLocalHealth = false;
+      renderLocalHealthBadges();
+    }
+  }
+}
+
+async function saveAutoOpenTodayPref() {
+  const gen = ++state.launcherPrefsGen;
+  const prev = Boolean(state.launcherPrefs && state.launcherPrefs.auto_open_today);
+  const next = Boolean(dom.prefAutoOpenToday.checked);
+  state.launcherPrefs = { auto_open_today: next };
+  if (!getTauriInvoke()) {
+    return;
+  }
+  state.inFlightPrefsSaves += 1;
+  try {
+    const saved = await invokeTauri('set_launcher_prefs', {
+      prefs: { auto_open_today: next },
+    });
+    if (gen !== state.launcherPrefsGen) {
+      return;
+    }
+    state.launcherPrefs = {
+      auto_open_today: Boolean(saved && saved.auto_open_today),
+    };
+    renderLauncherPrefs();
+  } catch (err) {
+    if (gen !== state.launcherPrefsGen) {
+      return;
+    }
+    state.launcherPrefs = { auto_open_today: prev };
+    renderLauncherPrefs();
+    showStatusBanner(String(err), 'error');
+  } finally {
+    state.inFlightPrefsSaves = Math.max(0, state.inFlightPrefsSaves - 1);
+  }
+}
+
 async function refreshLauncherInfo() {
   if (!getTauriInvoke()) {
     state.sidecarAvailable = false;
+    state.localHealthProbe = { previewOnly: true };
     renderSidecarBadge();
+    renderLauncherPrefs();
     renderActiveServer();
     renderProfiles();
     updateBusyUi();
     showStatusBanner(t('statusNoTauri'), 'warn');
     return;
   }
+
+  const prefsGenAtStart = state.launcherPrefsGen;
+  const prevServerUrl =
+    state.localServer && state.localServer.running ? state.localServer.url : null;
 
   try {
     const info = await invokeTauri('get_launcher_info');
@@ -787,7 +957,12 @@ async function refreshLauncherInfo() {
     state.authorityDirHint = info.authority_dir_hint || '';
     state.targetArch = info.target_arch || '';
     state.remoteAssist = info.remote_assist || null;
-    state.localServer = info.local_server || {
+    if (state.inFlightPrefsSaves === 0 && state.launcherPrefsGen === prefsGenAtStart) {
+      state.launcherPrefs = {
+        auto_open_today: Boolean(info.launcher_prefs && info.launcher_prefs.auto_open_today),
+      };
+    }
+    const nextLocalServer = info.local_server || {
       running: false,
       url: null,
       port: null,
@@ -795,6 +970,12 @@ async function refreshLauncherInfo() {
       data_dir: null,
       authority_dir: null,
     };
+    const nextServerUrl = nextLocalServer.running ? nextLocalServer.url : null;
+    if (nextServerUrl !== prevServerUrl) {
+      state.localHealthProbe = null;
+      state.localHealthProbeGen += 1;
+    }
+    state.localServer = nextLocalServer;
     state.profiles = Array.isArray(info.profiles) ? info.profiles : [];
     if (state.targetArch && !dom.updaterArch.value.trim()) {
       dom.updaterArch.value = state.targetArch;
@@ -803,9 +984,11 @@ async function refreshLauncherInfo() {
       dom.updaterCurrentVersion.placeholder = state.appVersion;
     }
     renderSidecarBadge();
+    renderLauncherPrefs();
     renderActiveServer();
     renderProfiles();
     updateBusyUi();
+    void probeLocalServerHealth();
   } catch (err) {
     showStatusBanner(String(err), 'error');
   }
@@ -1059,9 +1242,13 @@ async function startLocalServer(demo, targetView) {
   );
 
   try {
+    state.localHealthProbe = null;
+    state.localHealthProbeGen += 1;
     const status = await invokeTauri('start_local_server', { demo: Boolean(demo) });
     state.localServer = status;
+    state.localHealthProbe = null;
     renderActiveServer();
+    void probeLocalServerHealth();
     if (status && status.url) {
       if (isPersonal) {
         await invokeTauri('open_personal_workspace', { url: status.url });
@@ -1093,6 +1280,7 @@ async function stopLocalServer() {
   try {
     const status = await invokeTauri('stop_local_server');
     state.localServer = status;
+    state.localHealthProbe = null;
     renderActiveServer();
     showStatusBanner(t('statusStoppedLocal'), 'success');
   } catch (err) {
@@ -1242,6 +1430,8 @@ function bindDom() {
   dom.appSubtitle = document.getElementById('app-subtitle');
   dom.versionBadge = document.getElementById('version-badge');
   dom.sidecarBadge = document.getElementById('sidecar-badge');
+  dom.localHealthBadge = document.getElementById('local-health-badge');
+  dom.omlxHeaderBadge = document.getElementById('omlx-header-badge');
   dom.remoteAssistBadge = document.getElementById('remote-assist-badge');
   dom.langZh = document.getElementById('lang-zh');
   dom.langEn = document.getElementById('lang-en');
@@ -1252,6 +1442,7 @@ function bindDom() {
   dom.activeServerBanner = document.getElementById('active-server-banner');
   dom.activeServerHeading = document.getElementById('active-server-heading');
   dom.activeServerModePill = document.getElementById('active-server-mode-pill');
+  dom.activeHealthPill = document.getElementById('active-health-pill');
   dom.activeAuthorityPill = document.getElementById('active-authority-pill');
   dom.activeServerUrlText = document.getElementById('active-server-url-text');
   dom.activeAuthorityDirText = document.getElementById('active-authority-dir-text');
@@ -1268,6 +1459,8 @@ function bindDom() {
   dom.authorityDirRow = document.getElementById('authority-dir-row');
   dom.authorityAnchorPill = document.getElementById('authority-anchor-pill');
   dom.authorityDirNote = document.getElementById('authority-dir-note');
+  dom.prefAutoOpenToday = document.getElementById('pref-auto-open-today');
+  dom.prefAutoOpenTodayLabel = document.getElementById('pref-auto-open-today-label');
   dom.btnLaunchPersonal = document.getElementById('btn-launch-personal');
   dom.btnLaunchSettings = document.getElementById('btn-launch-settings');
   dom.btnLaunchSettingsLabel = document.getElementById('btn-launch-settings-label');
@@ -1371,7 +1564,13 @@ function attachEvents() {
   });
 
   dom.btnLaunchLocal.addEventListener('click', () => {
-    void startLocalServer(false, 'workspace');
+    const targetView =
+      state.launcherPrefs && state.launcherPrefs.auto_open_today ? 'today' : 'workspace';
+    void startLocalServer(false, targetView);
+  });
+
+  dom.prefAutoOpenToday.addEventListener('change', () => {
+    void saveAutoOpenTodayPref();
   });
 
   dom.btnLaunchDemo.addEventListener('click', () => {
@@ -1470,4 +1669,34 @@ document.addEventListener('DOMContentLoaded', () => {
   applyLanguage();
   void refreshLauncherInfo();
   void probeLocalOmlx();
+
+  if (
+    window.__TAURI__ &&
+    window.__TAURI__.event &&
+    typeof window.__TAURI__.event.listen === 'function'
+  ) {
+    void window.__TAURI__.event.listen('local-server-status', (event) => {
+      if (event && event.payload) {
+        const prevUrl =
+          state.localServer && state.localServer.running ? state.localServer.url : null;
+        state.localServer = event.payload;
+        const nextUrl =
+          state.localServer && state.localServer.running ? state.localServer.url : null;
+        if (!state.localServer.running || nextUrl !== prevUrl) {
+          state.localHealthProbe = null;
+          state.localHealthProbeGen += 1;
+        }
+        renderActiveServer();
+        if (state.localServer.running) {
+          void probeLocalServerHealth();
+        }
+      }
+    });
+  }
+
+  window.addEventListener('focus', () => {
+    if (getTauriInvoke()) {
+      void refreshLauncherInfo();
+    }
+  });
 });

@@ -8,7 +8,9 @@
 //! - Native LocalSend v2 LAN Drop streaming receiver (`ferry-lan` / `ferry-proto`)
 //! - Cryptographic Ed25519 signed desktop release manifest verification (`weir-manifest`)
 //! - Attended Remote Assistance capability reporting & invite validation (`telepane-desktop`)
-//! - Native system tray menu (`Open Workdeck`, `Switch Server / Launcher`, `Quit Workdeck`)
+//! - Native system tray menu (`Open Personal Assistant (#today)`, `Open Settings Center (#settings)`,
+//!   `Open Workspace`, `Return to Launcher`, `Stop Local Server`, `Quit Workdeck`)
+//! - Persisted non-sensitive launcher preferences (`launcher_prefs.json`)
 
 pub mod lan_drop;
 pub mod remote_assist;
@@ -22,6 +24,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSoc
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,18 +32,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
 /// Application version synchronized with Cargo package version.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const MENU_OPEN_WORKDECK: &str = "open_workdeck";
-const MENU_SWITCH_LAUNCHER: &str = "switch_launcher";
+const MENU_OPEN_PERSONAL_ASSISTANT: &str = "open_personal_assistant";
+const MENU_OPEN_SETTINGS_CENTER: &str = "open_settings_center";
+const MENU_OPEN_WORKSPACE: &str = "open_workspace";
+const MENU_RETURN_TO_LAUNCHER: &str = "return_to_launcher";
+const MENU_STOP_LOCAL_SERVER: &str = "stop_local_server";
 const MENU_QUIT: &str = "quit_workdeck";
 const MAIN_WINDOW_LABEL: &str = "main";
 const PROFILES_FILENAME: &str = "profiles.json";
+const LAUNCHER_PREFS_FILENAME: &str = "launcher_prefs.json";
+const LOCAL_SERVER_STATUS_EVENT: &str = "local-server-status";
 const LOCAL_WORKSPACE_DIR_NAME: &str = "workspace-data";
 const LOCAL_AUTHORITY_DIR_NAME: &str = "authority-anchor";
 const LAN_DROP_DIR_NAME: &str = "lan-drop";
@@ -53,6 +61,7 @@ const MAX_OMLX_SETTINGS_BYTES: u64 = 1024 * 1024;
 const MAX_OMLX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_OMLX_MODELS: usize = 128;
 const PERSONAL_TODAY_FRAGMENT: &str = "today";
+const SETTINGS_FRAGMENT: &str = "settings";
 const MAX_PROFILE_NAME_CHARS: usize = 80;
 
 /// Target triple recorded at compile time by `build.rs`.
@@ -89,6 +98,14 @@ pub struct LocalServerStatus {
     pub authority_dir: Option<String>,
 }
 
+/// Non-sensitive desktop launcher preferences persisted in `launcher_prefs.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LauncherPrefs {
+    /// Automatically navigate to `/#today` Personal Assistant when starting the local server.
+    #[serde(default)]
+    pub auto_open_today: bool,
+}
+
 /// Initial state payload returned to the zero-build launcher UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LauncherInfo {
@@ -102,6 +119,9 @@ pub struct LauncherInfo {
     pub local_server: LocalServerStatus,
     /// Saved remote/local server profiles.
     pub profiles: Vec<ServerProfile>,
+    /// Persisted desktop launcher preferences (`launcher_prefs.json`).
+    #[serde(default)]
+    pub launcher_prefs: LauncherPrefs,
     /// Suggested OS app data directory path used for persistent local server mode.
     pub data_dir_hint: Option<String>,
     /// Suggested sibling OS directory path used for the detached anti-rollback authority anchor.
@@ -326,6 +346,15 @@ impl AppState {
             .or_else(default_launcher_url)
     }
 
+    fn stop_managed_local_server_only(&self) -> Option<u16> {
+        if let Ok(mut guard) = self.local_server.lock() {
+            let previous_port = guard.status().port;
+            guard.stop();
+            return previous_port;
+        }
+        None
+    }
+
     fn stop_local_server(&self) {
         if let Ok(mut guard) = self.local_server.lock() {
             guard.stop();
@@ -418,6 +447,42 @@ pub fn build_workspace_url_with_fragment(raw: &str, fragment: Option<&str>) -> R
 /// Builds a validated direct URL to the Personal & OPC Daily Assistant view (`#today`).
 pub fn build_personal_workspace_url(raw: &str) -> Result<Url, String> {
     build_workspace_url_with_fragment(raw, Some(PERSONAL_TODAY_FRAGMENT))
+}
+
+/// Builds a validated direct URL to the Settings Center view (`#settings`).
+pub fn build_settings_workspace_url(raw: &str) -> Result<Url, String> {
+    build_workspace_url_with_fragment(raw, Some(SETTINGS_FRAGMENT))
+}
+
+/// Resolves the destination URL for a tray navigation action.
+///
+/// When `local_server_url` is `Some`, navigates the active local server to the optional
+/// route fragment (`#today`, `#settings`, or `/` when `None`). When `local_server_url` is
+/// `None`, falls back to `launcher_url` if `open_launcher_when_stopped` is `true`.
+pub fn resolve_tray_target_url(
+    local_server_url: Option<&str>,
+    launcher_url: Option<&Url>,
+    fragment: Option<&str>,
+    open_launcher_when_stopped: bool,
+) -> Option<Url> {
+    match local_server_url {
+        Some(raw) => build_workspace_url_with_fragment(raw, fragment)
+            .ok()
+            .or_else(|| launcher_url.cloned()),
+        None if open_launcher_when_stopped => launcher_url.cloned(),
+        None => None,
+    }
+}
+
+/// Returns `true` when `url` targets the loopback `127.0.0.1` server on `port`.
+pub fn url_matches_loopback_port(url: &Url, port: u16) -> bool {
+    let is_loopback_host = match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    url.scheme() == "http" && is_loopback_host && url.port_or_known_default() == Some(port)
 }
 
 /// Resolves the persistent local workspace data directory under `app_data_dir`.
@@ -1087,27 +1152,69 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn write_profiles_atomic(path: &Path, profiles: &[ServerProfile]) -> Result<(), String> {
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn write_json_atomic<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    label: &str,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create config directory: {err}"))?;
     }
 
-    let payload = serde_json::to_string_pretty(profiles)
-        .map_err(|err| format!("failed to serialize server profiles: {err}"))?;
+    let payload = serde_json::to_string_pretty(value)
+        .map_err(|err| format!("failed to serialize {label}: {err}"))?;
+    let bytes = format!("{payload}\n");
 
-    let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, format!("{payload}\n"))
-        .map_err(|err| format!("failed to write temporary profiles file: {err}"))?;
-
-    if fs::rename(&tmp_path, path).is_err() {
-        // Fallback for Windows when replacing an existing destination file.
-        fs::write(path, format!("{payload}\n"))
-            .map_err(|err| format!("failed to persist server profiles: {err}"))?;
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        "{}.tmp.{}.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config"),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    if let Err(err) = fs::write(&tmp_path, &bytes) {
         let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write temporary {label} file: {err}"));
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        #[cfg(windows)]
+        {
+            if fs::write(path, &bytes).is_ok() {
+                let _ = fs::remove_file(&tmp_path);
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to atomically replace {label}: {err}"));
     }
 
     Ok(())
+}
+
+/// Loads persisted launcher preferences from `path`, falling back to defaults if missing or invalid.
+pub fn load_launcher_prefs(path: &Path) -> LauncherPrefs {
+    if !path.is_file() {
+        return LauncherPrefs::default();
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return LauncherPrefs::default();
+    };
+    if raw.trim().is_empty() {
+        return LauncherPrefs::default();
+    }
+    serde_json::from_str::<LauncherPrefs>(&raw).unwrap_or_default()
+}
+
+/// Atomically persists non-sensitive launcher preferences (`launcher_prefs.json`).
+pub fn save_launcher_prefs(path: &Path, prefs: &LauncherPrefs) -> Result<(), String> {
+    write_json_atomic(path, prefs, "launcher preferences")
 }
 
 /// Loads saved server profiles from a JSON file, returning an empty list if none exists yet.
@@ -1162,7 +1269,7 @@ pub fn save_profile(path: &Path, name: &str, raw_url: &str) -> Result<Vec<Server
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    write_profiles_atomic(path, &profiles)?;
+    write_json_atomic(path, &profiles, "server profiles")?;
     Ok(profiles)
 }
 
@@ -1170,16 +1277,24 @@ pub fn save_profile(path: &Path, name: &str, raw_url: &str) -> Result<Vec<Server
 pub fn delete_profile(path: &Path, id: &str) -> Result<Vec<ServerProfile>, String> {
     let mut profiles = load_profiles(path)?;
     profiles.retain(|p| p.id != id);
-    write_profiles_atomic(path, &profiles)?;
+    write_json_atomic(path, &profiles, "server profiles")?;
     Ok(profiles)
 }
 
-fn profiles_path_for(app: &AppHandle) -> Result<PathBuf, String> {
+fn config_file_path_for(app: &AppHandle, filename: &str) -> Result<PathBuf, String> {
     let config_dir = app
         .path()
         .app_config_dir()
         .map_err(|err| format!("failed to resolve app config directory: {err}"))?;
-    Ok(config_dir.join(PROFILES_FILENAME))
+    Ok(config_dir.join(filename))
+}
+
+fn profiles_path_for(app: &AppHandle) -> Result<PathBuf, String> {
+    config_file_path_for(app, PROFILES_FILENAME)
+}
+
+fn launcher_prefs_path_for(app: &AppHandle) -> Result<PathBuf, String> {
+    config_file_path_for(app, LAUNCHER_PREFS_FILENAME)
 }
 
 fn persistent_data_dir_for(app: &AppHandle) -> Option<PathBuf> {
@@ -1209,6 +1324,9 @@ fn get_launcher_info(app: AppHandle, state: State<'_, AppState>) -> Result<Launc
     let profiles = profiles_path_for(&app)
         .and_then(|path| load_profiles(&path))
         .unwrap_or_default();
+    let launcher_prefs = launcher_prefs_path_for(&app)
+        .map(|path| load_launcher_prefs(&path))
+        .unwrap_or_default();
 
     let data_dir_hint = persistent_data_dir_for(&app).map(|dir| dir.to_string_lossy().into_owned());
     let authority_dir_hint =
@@ -1220,11 +1338,25 @@ fn get_launcher_info(app: AppHandle, state: State<'_, AppState>) -> Result<Launc
         sidecar_path: sidecar.map(|p| p.to_string_lossy().into_owned()),
         local_server,
         profiles,
+        launcher_prefs,
         data_dir_hint,
         authority_dir_hint,
         target_arch: updater::current_target_arch().to_string(),
         remote_assist: remote_assist::remote_assist_capabilities(),
     })
+}
+
+#[tauri::command]
+fn get_launcher_prefs(app: AppHandle) -> Result<LauncherPrefs, String> {
+    let path = launcher_prefs_path_for(&app)?;
+    Ok(load_launcher_prefs(&path))
+}
+
+#[tauri::command]
+fn set_launcher_prefs(app: AppHandle, prefs: LauncherPrefs) -> Result<LauncherPrefs, String> {
+    let path = launcher_prefs_path_for(&app)?;
+    save_launcher_prefs(&path, &prefs)?;
+    Ok(prefs)
 }
 
 #[tauri::command]
@@ -1454,19 +1586,73 @@ fn focus_main_window(app: &AppHandle) {
     }
 }
 
+fn navigate_and_focus_main_window(app: &AppHandle, target_url: Option<Url>) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        if let Some(url) = target_url {
+            let _ = window.navigate(url);
+        }
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn active_local_server_url(app: &AppHandle) -> Option<String> {
+    let state = app.state::<AppState>();
+    let mut guard = state.local_server.lock().ok()?;
+    guard.status().url
+}
+
 fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
     match item_id {
-        MENU_OPEN_WORKDECK => focus_main_window(app),
-        MENU_SWITCH_LAUNCHER => {
-            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                let state = app.state::<AppState>();
-                if let Some(url) = state.launcher_url() {
-                    let _ = window.navigate(url);
+        MENU_OPEN_PERSONAL_ASSISTANT => {
+            let local_url = active_local_server_url(app);
+            let launcher_url = app.state::<AppState>().launcher_url();
+            let target = resolve_tray_target_url(
+                local_url.as_deref(),
+                launcher_url.as_ref(),
+                Some(PERSONAL_TODAY_FRAGMENT),
+                true,
+            );
+            navigate_and_focus_main_window(app, target);
+        }
+        MENU_OPEN_SETTINGS_CENTER => {
+            let local_url = active_local_server_url(app);
+            let launcher_url = app.state::<AppState>().launcher_url();
+            let target = resolve_tray_target_url(
+                local_url.as_deref(),
+                launcher_url.as_ref(),
+                Some(SETTINGS_FRAGMENT),
+                true,
+            );
+            navigate_and_focus_main_window(app, target);
+        }
+        MENU_OPEN_WORKSPACE => {
+            let local_url = active_local_server_url(app);
+            let launcher_url = app.state::<AppState>().launcher_url();
+            let target =
+                resolve_tray_target_url(local_url.as_deref(), launcher_url.as_ref(), None, false);
+            navigate_and_focus_main_window(app, target);
+        }
+        MENU_RETURN_TO_LAUNCHER => {
+            let launcher_url = app.state::<AppState>().launcher_url();
+            navigate_and_focus_main_window(app, launcher_url);
+        }
+        MENU_STOP_LOCAL_SERVER => {
+            let state = app.state::<AppState>();
+            let previous_port = state.stop_managed_local_server_only();
+            if let Some(port) = previous_port {
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    if let Ok(current_url) = window.url() {
+                        if url_matches_loopback_port(&current_url, port) {
+                            if let Some(launcher_url) = state.launcher_url() {
+                                let _ = window.navigate(launcher_url);
+                            }
+                        }
+                    }
                 }
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
             }
+            let _ = app.emit(LOCAL_SERVER_STATUS_EVENT, LocalServerStatus::default());
         }
         MENU_QUIT => {
             app.state::<AppState>().stop_local_server();
@@ -1477,18 +1663,57 @@ fn handle_tray_menu_event(app: &AppHandle, item_id: &str) {
 }
 
 fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open_item =
-        MenuItem::with_id(app, MENU_OPEN_WORKDECK, "Open Workdeck", true, None::<&str>)?;
-    let switch_item = MenuItem::with_id(
+    let today_item = MenuItem::with_id(
         app,
-        MENU_SWITCH_LAUNCHER,
-        "Switch Server / Launcher",
+        MENU_OPEN_PERSONAL_ASSISTANT,
+        "Open Personal Assistant (#today)",
         true,
         None::<&str>,
     )?;
-    let separator = PredefinedMenuItem::separator(app)?;
+    let settings_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_SETTINGS_CENTER,
+        "Open Settings Center (#settings)",
+        true,
+        None::<&str>,
+    )?;
+    let workspace_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_WORKSPACE,
+        "Open Workspace",
+        true,
+        None::<&str>,
+    )?;
+    let nav_separator = PredefinedMenuItem::separator(app)?;
+    let launcher_item = MenuItem::with_id(
+        app,
+        MENU_RETURN_TO_LAUNCHER,
+        "Return to Launcher",
+        true,
+        None::<&str>,
+    )?;
+    let stop_item = MenuItem::with_id(
+        app,
+        MENU_STOP_LOCAL_SERVER,
+        "Stop Local Server",
+        true,
+        None::<&str>,
+    )?;
+    let quit_separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit Workdeck", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open_item, &switch_item, &separator, &quit_item])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &today_item,
+            &settings_item,
+            &workspace_item,
+            &nav_separator,
+            &launcher_item,
+            &stop_item,
+            &quit_separator,
+            &quit_item,
+        ],
+    )?;
 
     let mut tray_builder = TrayIconBuilder::with_id("workdeck-tray")
         .menu(&menu)
@@ -1531,6 +1756,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_launcher_info,
+            get_launcher_prefs,
+            set_launcher_prefs,
             start_local_server,
             stop_local_server,
             get_local_server_status,
@@ -1925,15 +2152,162 @@ mod tests {
         assert_eq!(personal.as_str(), "http://127.0.0.1:8787/#today");
         assert_eq!(personal.fragment(), Some("today"));
 
+        let settings = build_settings_workspace_url("http://127.0.0.1:8787")?;
+        assert_eq!(settings.as_str(), "http://127.0.0.1:8787/#settings");
+        assert_eq!(settings.fragment(), Some("settings"));
+
         let custom =
             build_workspace_url_with_fragment("https://workdeck.example.com", Some("#today"))?;
         assert_eq!(custom.as_str(), "https://workdeck.example.com/#today");
+
+        let custom_settings =
+            build_workspace_url_with_fragment("https://workdeck.example.com", Some("#settings"))?;
+        assert_eq!(
+            custom_settings.as_str(),
+            "https://workdeck.example.com/#settings"
+        );
 
         assert!(
             build_workspace_url_with_fragment("http://127.0.0.1:8787", Some("bad<script>"))
                 .is_err()
         );
         assert!(build_personal_workspace_url("http://workdeck.example.com").is_err());
+        assert!(build_settings_workspace_url("http://workdeck.example.com").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tray_target_url_resolution_and_port_matching() -> Result<(), String> {
+        let launcher = Url::parse("tauri://localhost/").map_err(|e| e.to_string())?;
+
+        // Active local server navigates to #today, #settings, or root /.
+        assert_eq!(
+            resolve_tray_target_url(
+                Some("http://127.0.0.1:8787"),
+                Some(&launcher),
+                Some(PERSONAL_TODAY_FRAGMENT),
+                true,
+            )
+            .map(|u| u.to_string()),
+            Some("http://127.0.0.1:8787/#today".to_string())
+        );
+        assert_eq!(
+            resolve_tray_target_url(
+                Some("http://127.0.0.1:8787"),
+                Some(&launcher),
+                Some(SETTINGS_FRAGMENT),
+                true,
+            )
+            .map(|u| u.to_string()),
+            Some("http://127.0.0.1:8787/#settings".to_string())
+        );
+        assert_eq!(
+            resolve_tray_target_url(Some("http://127.0.0.1:8787"), Some(&launcher), None, false)
+                .map(|u| u.to_string()),
+            Some("http://127.0.0.1:8787/".to_string())
+        );
+
+        // Stopped local server opens launcher for #today/#settings, and returns None for Open Workspace.
+        assert_eq!(
+            resolve_tray_target_url(None, Some(&launcher), Some(PERSONAL_TODAY_FRAGMENT), true),
+            Some(launcher.clone())
+        );
+        assert_eq!(
+            resolve_tray_target_url(None, Some(&launcher), Some(SETTINGS_FRAGMENT), true),
+            Some(launcher.clone())
+        );
+        assert_eq!(
+            resolve_tray_target_url(None, Some(&launcher), None, false),
+            None
+        );
+
+        // Port matching strictly matches loopback HTTP on the stopped port.
+        let matching = Url::parse("http://127.0.0.1:8787/#today").map_err(|e| e.to_string())?;
+        let other_port = Url::parse("http://127.0.0.1:9999/#today").map_err(|e| e.to_string())?;
+        let remote = Url::parse("https://workdeck.example.com:8787/").map_err(|e| e.to_string())?;
+        assert!(url_matches_loopback_port(&matching, 8787));
+        assert!(!url_matches_loopback_port(&other_port, 8787));
+        assert!(!url_matches_loopback_port(&remote, 8787));
+        Ok(())
+    }
+
+    #[test]
+    fn launcher_prefs_atomic_save_reload_and_default_fallback() -> Result<(), String> {
+        let dir = unique_temp_dir("launcher-prefs")?;
+        let path = dir.join(LAUNCHER_PREFS_FILENAME);
+
+        // Missing file falls back cleanly to default (`auto_open_today: false`).
+        assert_eq!(load_launcher_prefs(&path), LauncherPrefs::default());
+
+        // Empty or corrupt file falls back cleanly to default without panicking.
+        fs::write(&path, "   \n").map_err(|e| e.to_string())?;
+        assert_eq!(load_launcher_prefs(&path), LauncherPrefs::default());
+
+        fs::write(&path, "{not-valid-json").map_err(|e| e.to_string())?;
+        assert_eq!(load_launcher_prefs(&path), LauncherPrefs::default());
+
+        // Atomic save and reload with `auto_open_today: true`.
+        save_launcher_prefs(
+            &path,
+            &LauncherPrefs {
+                auto_open_today: true,
+            },
+        )?;
+        assert_eq!(
+            load_launcher_prefs(&path),
+            LauncherPrefs {
+                auto_open_today: true,
+            }
+        );
+
+        // Verify no leftover `.tmp.*` staging files remain in the config directory.
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "expected no temporary staging files, found {leftovers:?}"
+        );
+
+        // Atomic overwrite back to `false`.
+        save_launcher_prefs(
+            &path,
+            &LauncherPrefs {
+                auto_open_today: false,
+            },
+        )?;
+        assert_eq!(
+            load_launcher_prefs(&path),
+            LauncherPrefs {
+                auto_open_today: false,
+            }
+        );
+
+        // When target path is a directory, rename fails cleanly without leaving `.tmp` behind.
+        let dir_target = dir.join("not-a-file");
+        fs::create_dir_all(&dir_target).map_err(|e| e.to_string())?;
+        assert!(save_launcher_prefs(
+            &dir_target,
+            &LauncherPrefs {
+                auto_open_today: true,
+            }
+        )
+        .is_err());
+        let leftovers_after_err: Vec<String> = fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers_after_err.is_empty(),
+            "expected no temporary staging files after error, found {leftovers_after_err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }

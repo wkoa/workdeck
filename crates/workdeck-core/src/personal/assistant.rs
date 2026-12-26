@@ -859,8 +859,9 @@ pub struct AssistantContextRefs {
 /// Concrete follow-up side effect proposed by an assistant run.
 ///
 /// Proposals are never auto-executed: reminders are classified as `"L1"` and
-/// document saves, mail drafts, Kanban tasks, and OPC cashflow entries are
-/// classified as `"L2"` requiring explicit human approval.
+/// document saves, mail drafts, Kanban tasks, OPC cashflow entries, calendar
+/// event creation, and channel message posts are classified as `"L2"` requiring
+/// explicit human approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProposedActionKind {
@@ -902,6 +903,21 @@ pub enum ProposedActionKind {
         #[serde(default)]
         memo: String,
     },
+    CreateCalendarEvent {
+        title: String,
+        start_at: DateTime<Utc>,
+        end_at: DateTime<Utc>,
+        #[serde(default)]
+        location: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<String>,
+        #[serde(default)]
+        description: String,
+    },
+    PostChannelMessage {
+        channel_id: String,
+        content: String,
+    },
 }
 
 impl ProposedActionKind {
@@ -912,7 +928,9 @@ impl ProposedActionKind {
             Self::SaveDoc { .. }
             | Self::CreateMailDraft { .. }
             | Self::CreateKanbanTask { .. }
-            | Self::RecordOpcCashflow { .. } => "L2",
+            | Self::RecordOpcCashflow { .. }
+            | Self::CreateCalendarEvent { .. }
+            | Self::PostChannelMessage { .. } => "L2",
         }
     }
 
@@ -982,6 +1000,44 @@ impl ProposedActionKind {
                 }
                 validate_currency_code(currency)?;
                 optional_multiline_bounded(memo, 1000, "cashflow memo")
+            }
+            Self::CreateCalendarEvent {
+                title,
+                start_at,
+                end_at,
+                location,
+                room,
+                description,
+            } => {
+                plain_bounded(title, 240, "calendar event title")?;
+                if end_at <= start_at {
+                    return Err(invalid(
+                        "calendar event end_at must be strictly after start_at",
+                    ));
+                }
+                if location.chars().any(char::is_control) {
+                    return Err(invalid(
+                        "calendar event location must not contain control characters",
+                    ));
+                }
+                if !location.trim().is_empty() {
+                    plain_bounded(location, 240, "calendar event location")?;
+                }
+                if let Some(room_id) = room {
+                    plain_bounded(room_id, 120, "calendar event room")?;
+                }
+                optional_multiline_bounded(description, 8_000, "calendar event description")
+            }
+            Self::PostChannelMessage {
+                channel_id,
+                content,
+            } => {
+                plain_bounded(channel_id, 120, "channel_id")?;
+                optional_multiline_bounded(content, 8_000, "channel message content")?;
+                if content.trim().is_empty() {
+                    return Err(invalid("channel message content must not be empty"));
+                }
+                Ok(())
             }
         }
     }
@@ -2079,6 +2135,71 @@ mod tests {
         )?;
         assert_eq!(done.status, ReminderStatus::Done);
         assert!(!done.is_due_at(t0 + Duration::days(30)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn proposed_action_calendar_and_channel_message_are_l2_and_validated(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let t0 = DateTime::parse_from_rfc3339("2026-12-25T10:00:00Z")?.with_timezone(&Utc);
+        let cal = ProposedActionKind::CreateCalendarEvent {
+            title: "OPC Weekly Sync".into(),
+            start_at: t0,
+            end_at: t0 + Duration::hours(1),
+            location: "Conference Room 301".into(),
+            room: Some("panel-room-301".into()),
+            description: "Review deliverables".into(),
+        };
+        assert_eq!(cal.risk_tier(), "L2");
+        cal.validate()?;
+        let cal_json = serde_json::to_value(&cal)?;
+        assert_eq!(cal_json["kind"], "create_calendar_event");
+
+        // Invalid time range rejected.
+        let bad_cal = ProposedActionKind::CreateCalendarEvent {
+            title: "Invalid Range".into(),
+            start_at: t0,
+            end_at: t0,
+            location: String::new(),
+            room: None,
+            description: String::new(),
+        };
+        assert!(bad_cal.validate().is_err());
+
+        // Control char in location rejected.
+        let bad_loc = ProposedActionKind::CreateCalendarEvent {
+            title: "Bad Loc".into(),
+            start_at: t0,
+            end_at: t0 + Duration::minutes(30),
+            location: "Room\nInjected".into(),
+            room: None,
+            description: String::new(),
+        };
+        assert!(bad_loc.validate().is_err());
+
+        let post = ProposedActionKind::PostChannelMessage {
+            channel_id: "general".into(),
+            content: "Sprint milestone shipped.".into(),
+        };
+        assert_eq!(post.risk_tier(), "L2");
+        post.validate()?;
+        let post_json = serde_json::to_value(&post)?;
+        assert_eq!(post_json["kind"], "post_channel_message");
+
+        // Empty content or >8000 chars rejected.
+        assert!(ProposedActionKind::PostChannelMessage {
+            channel_id: "general".into(),
+            content: "   ".into(),
+        }
+        .validate()
+        .is_err());
+        assert!(ProposedActionKind::PostChannelMessage {
+            channel_id: "general".into(),
+            content: "x".repeat(8_001),
+        }
+        .validate()
+        .is_err());
 
         Ok(())
     }

@@ -385,8 +385,9 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/auth/totp/disable", post(api_totp_disable))
         .route("/api/auth/oidc/start", get(api_oidc_start))
         .route("/api/auth/oidc/callback", get(api_oidc_callback))
-        // Workspace Overview & Global Search
+        // Workspace Overview, Unified Notifications & Global Search
         .route("/api/workspace/summary", get(api_workspace_summary))
+        .route("/api/notifications", get(api_list_notifications))
         .route("/api/search", get(api_search))
         // Organization Directory, Admin Integrations, Backup/Restore & Storage Compaction
         .route(
@@ -492,7 +493,10 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/drive/folders",
             get(api_list_drive_folders).post(api_create_drive_folder),
         )
-        .route("/api/drive/folders/{id}", delete(api_delete_drive_folder))
+        .route(
+            "/api/drive/folders/{id}",
+            patch(api_rename_drive_folder).delete(api_delete_drive_folder),
+        )
         .route(
             "/api/drive/files",
             get(api_list_drive_files).post(api_add_drive_file),
@@ -513,6 +517,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/docs", get(api_list_docs))
         .route("/api/docs/import-markdown", post(api_import_markdown))
         .route("/api/docs/{id}", get(api_get_doc))
+        .route("/api/docs/{id}/export", get(api_export_doc_markdown))
         .route("/api/docs/{id}/patch", post(api_patch_doc))
         .route(
             "/api/docs/{id}/comments",
@@ -535,6 +540,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/approvals/{id}/decide", post(api_decide_approval))
         .route("/api/approvals/{id}/cancel", post(api_cancel_approval))
         // Calendar & Smart Room Booking
+        .route("/api/calendar/export.ics", get(api_export_calendar_ics))
         .route(
             "/api/calendar/events",
             get(api_list_calendar_events).post(api_create_calendar_event),
@@ -5073,6 +5079,63 @@ async fn api_create_drive_folder(
     }
 }
 
+fn with_private_no_store(mut resp: Response) -> Response {
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    resp
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameDriveFolderRequest {
+    name: String,
+}
+
+async fn api_rename_drive_folder(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return with_private_no_store(resp),
+    };
+    if let Err(resp) = require_scope(&auth, "office:write") {
+        return with_private_no_store(resp);
+    }
+
+    let req: RenameDriveFolderRequest = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return with_private_no_store(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                format!("invalid folder rename request body: {err}"),
+            ));
+        }
+    };
+
+    match state.core.rename_drive_folder(&auth.user.id, &id, req.name) {
+        Ok(folder) => {
+            if let Err(err) = state.persist_snapshot() {
+                return with_private_no_store(map_workdeck_error(err));
+            }
+            if folder.scope != DriveScope::Personal {
+                state.realtime.broadcast_event(&json!({
+                    "type": "drive_updated",
+                    "action": "folder_renamed",
+                    "folder": folder,
+                }));
+            }
+            with_private_no_store(Json(json!({ "folder": folder })).into_response())
+        }
+        Err(err) => with_private_no_store(map_workdeck_error(err)),
+    }
+}
+
 async fn api_delete_drive_folder(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -5715,6 +5778,229 @@ async fn api_list_docs(State(state): State<ServerState>, headers: HeaderMap) -> 
             Json(json!({ "documents": views })).into_response()
         }
         Err(err) => map_workdeck_error(err),
+    }
+}
+
+fn encode_rfc5987_attr_value(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len() * 3);
+    for &byte in input.as_bytes() {
+        let is_attr_char = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            );
+        if is_attr_char {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
+    }
+    out
+}
+
+const MAX_MARKDOWN_EXPORT_FILENAME_BYTES: usize = 120;
+const MAX_MARKDOWN_EXPORT_STEM_BYTES: usize = MAX_MARKDOWN_EXPORT_FILENAME_BYTES - 3; // ".md"
+
+fn is_bidi_formatting_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
+fn is_windows_invalid_or_header_sep(ch: char) -> bool {
+    matches!(
+        ch,
+        '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | ';'
+    )
+}
+
+fn is_windows_reserved_device_stem(stem: &str) -> bool {
+    let primary = stem
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let upper = primary.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn truncate_utf8_on_char_boundary(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+fn sanitize_non_reserved_stem(raw_stem: &str, fallback: &str) -> String {
+    let mut stem = truncate_utf8_on_char_boundary(raw_stem, MAX_MARKDOWN_EXPORT_STEM_BYTES)
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_owned();
+    while stem.contains("..") {
+        stem = stem.replace("..", "_");
+    }
+    stem = stem
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_owned();
+    if stem.is_empty() {
+        return fallback.to_owned();
+    }
+    if is_windows_reserved_device_stem(&stem) {
+        let prefixed = format!("doc-{stem}");
+        let capped = truncate_utf8_on_char_boundary(&prefixed, MAX_MARKDOWN_EXPORT_STEM_BYTES)
+            .trim_matches(|c: char| c.is_whitespace() || c == '.')
+            .to_owned();
+        if capped.is_empty() || is_windows_reserved_device_stem(&capped) {
+            return fallback.to_owned();
+        }
+        return capped;
+    }
+    stem
+}
+
+fn build_markdown_export_disposition(doc_id: &str, raw_title: &str) -> String {
+    let safe_id_raw: String = doc_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    let fallback_stem = sanitize_non_reserved_stem(&safe_id_raw, "document");
+
+    let mut clean_unicode_base: String = raw_title
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !is_bidi_formatting_control(c)
+                && !is_windows_invalid_or_header_sep(c)
+        })
+        .collect();
+    while clean_unicode_base.contains("..") {
+        clean_unicode_base = clean_unicode_base.replace("..", "_");
+    }
+    let clean_unicode_base = clean_unicode_base
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_owned();
+    let without_ext = clean_unicode_base
+        .strip_suffix(".md")
+        .or_else(|| clean_unicode_base.strip_suffix(".MD"))
+        .unwrap_or(&clean_unicode_base);
+
+    let unicode_stem = sanitize_non_reserved_stem(without_ext, &fallback_stem);
+    let unicode_filename = format!("{unicode_stem}.md");
+
+    let mut ascii_buf = String::with_capacity(unicode_stem.len());
+    let mut has_ascii_alnum = false;
+    for ch in unicode_stem.chars() {
+        if ch.is_ascii_alphanumeric() {
+            has_ascii_alnum = true;
+            ascii_buf.push(ch);
+        } else if matches!(ch, '-' | '_') {
+            ascii_buf.push(ch);
+        } else if ch == '.' {
+            if !ascii_buf.ends_with('.') && !ascii_buf.is_empty() {
+                ascii_buf.push('.');
+            }
+        } else if ch.is_ascii_whitespace() {
+            if !ascii_buf.ends_with('-') && !ascii_buf.is_empty() {
+                ascii_buf.push('-');
+            }
+        } else if !ascii_buf.ends_with('_') && !ascii_buf.is_empty() {
+            ascii_buf.push('_');
+        }
+    }
+    let trimmed_ascii = ascii_buf
+        .trim_matches(|c: char| matches!(c, '-' | '_' | '.'))
+        .to_owned();
+    let ascii_stem = if has_ascii_alnum && !trimmed_ascii.is_empty() {
+        sanitize_non_reserved_stem(&trimmed_ascii, &fallback_stem)
+    } else {
+        fallback_stem
+    };
+    let ascii_filename = format!("{ascii_stem}.md");
+
+    let encoded_utf8 = encode_rfc5987_attr_value(&unicode_filename);
+    format!("attachment; filename=\"{ascii_filename}\"; filename*=UTF-8''{encoded_utf8}")
+}
+
+async fn api_export_doc_markdown(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return with_private_no_store(resp),
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return with_private_no_store(resp);
+    }
+
+    let doc = match state.core.get_document(&id) {
+        Ok(d) => d,
+        Err(err) => return with_private_no_store(map_workdeck_error(err)),
+    };
+    let markdown = doc.render_markdown();
+    let disposition = build_markdown_export_disposition(&doc.doc_ref.id, &doc.title);
+    let disposition_val = HeaderValue::from_str(&disposition)
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment; filename=\"document.md\""));
+
+    let mut resp = (StatusCode::OK, markdown).into_response();
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/markdown; charset=utf-8"),
+    );
+    resp_headers.insert(header::CONTENT_DISPOSITION, disposition_val);
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    with_private_no_store(resp)
+}
+
+async fn api_list_notifications(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return with_private_no_store(resp),
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return with_private_no_store(resp);
+    }
+
+    match state.core.list_notifications(&auth.user.id, Utc::now()) {
+        Ok(feed) => with_private_no_store(Json(feed).into_response()),
+        Err(err) => with_private_no_store(map_workdeck_error(err)),
     }
 }
 
@@ -6562,6 +6848,37 @@ async fn api_create_calendar_event(
         }
         Err(err) => map_workdeck_error(err),
     }
+}
+
+async fn api_export_calendar_ics(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let auth = match require_auth(&state, &headers) {
+        Ok(a) => a,
+        Err(resp) => return with_private_no_store(resp),
+    };
+    if let Err(resp) = require_scope(&auth, "office:read") {
+        return with_private_no_store(resp);
+    }
+
+    let ics = match state.core.export_calendar_ics() {
+        Ok(payload) => payload,
+        Err(err) => return with_private_no_store(map_workdeck_error(err)),
+    };
+
+    let mut resp = (StatusCode::OK, ics).into_response();
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/calendar; charset=utf-8"),
+    );
+    resp_headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"workdeck-calendar.ics\""),
+    );
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    with_private_no_store(resp)
 }
 
 async fn api_calendar_event_ics(
@@ -9329,6 +9646,100 @@ mod tests {
         // Clean shutdown via watch channel completes promptly.
         let _ = tx.send(true);
         tokio::time::timeout(std::time::Duration::from_secs(2), handle).await??;
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_export_disposition_strips_bidi_windows_reserved_caps_utf8_bytes_and_blocks_injection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cases: &[(&str, &str, &str)] = &[
+            // 1. Unicode bidi override / isolate / mark controls
+            (
+                "doc-bidi",
+                "\u{202E}dm.exe\u{202C}\u{2066}plan\u{2069}\u{200E}\u{200F}\u{061C}",
+                "bidi controls",
+            ),
+            // 2. Reserved Windows device names (upper/lower/dotted/fallback id)
+            ("doc-1", "CON", "reserved CON"),
+            ("doc-2", "prn", "reserved prn"),
+            ("doc-3", "AUX.v1", "reserved AUX.v1"),
+            ("doc-4", "NUL.md", "reserved NUL.md"),
+            ("doc-5", "com1", "reserved com1"),
+            ("doc-6", "COM9", "reserved COM9"),
+            ("doc-7", "LPT1", "reserved LPT1"),
+            ("doc-8", "lpt9.draft", "reserved lpt9.draft"),
+            ("CON", "   ", "reserved doc_id fallback CON"),
+            // 3. Windows-invalid characters & HTTP header separators
+            (
+                "doc-win",
+                "Spec <2027>: \"Q1\" | Draft? *Final* \\ / ; end",
+                "windows-invalid chars",
+            ),
+            // 4. Multibyte UTF-8 exceeding 120 bytes (3-byte CJK + 4-byte emoji)
+            (
+                "doc-utf8-cap",
+                "季度架构与治理评审报告🚀🎯季度架构与治理评审报告🚀🎯季度架构与治理评审报告🚀🎯季度架构与治理评审报告🚀🎯",
+                "multibyte 120-byte cap",
+            ),
+            // 5. CRLF & path traversal injection
+            (
+                "doc-crlf",
+                "../etc/passwd\r\nContent-Type: text/html; evil=\"1\"",
+                "CRLF & traversal",
+            ),
+            // 6. Empty / punctuation-only titles
+            ("doc-empty", "", "empty title"),
+            ("///", "...   ...", "empty title & non-alnum doc_id"),
+        ];
+
+        for &(doc_id, raw_title, label) in cases {
+            let cd = build_markdown_export_disposition(doc_id, raw_title);
+            assert!(
+                HeaderValue::from_str(&cd).is_ok(),
+                "{label}: invalid HeaderValue: {cd}"
+            );
+            assert!(
+                !cd.contains('\r') && !cd.contains('\n'),
+                "{label}: CR/LF present in {cd}"
+            );
+            assert!(!cd.contains(".."), "{label}: '..' present in {cd}");
+            assert_eq!(cd.matches('"').count(), 2, "{label}: quotes in {cd}");
+            assert_eq!(cd.matches(';').count(), 2, "{label}: semicolons in {cd}");
+
+            let ascii_part = cd
+                .split("filename=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .ok_or("missing ascii filename")?;
+            let encoded_part = cd
+                .split("filename*=UTF-8''")
+                .nth(1)
+                .ok_or("missing rfc5987 filename*")?;
+            let decoded_utf8 = percent_decode_header_value(encoded_part);
+
+            for name in [ascii_part, decoded_utf8.as_str()] {
+                assert!(
+                    name.ends_with(".md"),
+                    "{label}: expected .md suffix in {name}"
+                );
+                assert!(
+                    name.len() <= MAX_MARKDOWN_EXPORT_FILENAME_BYTES,
+                    "{label}: UTF-8 byte length {} > 120 for {name}",
+                    name.len()
+                );
+                assert!(
+                    !name.chars().any(char::is_control)
+                        && !name.chars().any(is_bidi_formatting_control)
+                        && !name.chars().any(is_windows_invalid_or_header_sep),
+                    "{label}: forbidden char in {name}"
+                );
+                let stem = name.strip_suffix(".md").unwrap_or(name);
+                assert!(
+                    !is_windows_reserved_device_stem(stem),
+                    "{label}: Windows reserved stem leaked in {name}"
+                );
+            }
+        }
         Ok(())
     }
 }

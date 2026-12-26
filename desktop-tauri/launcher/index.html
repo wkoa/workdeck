@@ -31,6 +31,8 @@
             <h1 id="app-title">Workdeck</h1>
             <span id="version-badge" class="pill pill-primary">v1.0.0 GA</span>
             <span id="sidecar-badge" class="pill pill-info">Checking sidecar...</span>
+            <span id="local-health-badge" class="pill pill-neutral">/api/health: Stopped</span>
+            <span id="omlx-header-badge" class="pill pill-neutral">oMLX 127.0.0.1:8000: Checking...</span>
             <span id="remote-assist-badge" class="pill pill-neutral">Remote Assist: Checking...</span>
           </div>
           <p id="app-subtitle" class="brand-subtitle">
@@ -57,7 +59,8 @@
           <span class="status-dot" aria-hidden="true"></span>
           <h2 id="active-server-heading">Local Server Running</h2>
           <span id="active-server-mode-pill" class="pill pill-success">Persistent</span>
-          <span id="active-authority-pill" class="pill pill-info" hidden>Detached Authority Anchor</span>
+          <span id="active-health-pill" class="pill pill-neutral">/api/health: Checking...</span>
+          <span id="active-authority-pill" class="pill pill-info" hidden>Detached Anti-Rollback Anchor Active</span>
         </div>
         <p id="active-server-url-text" class="mono-line">http://127.0.0.1:8787</p>
         <p id="active-authority-dir-text" class="active-meta mono-line" hidden></p>
@@ -87,10 +90,14 @@
           <div class="storage-hints" id="local-storage-hints">
             <p id="data-dir-note" class="card-meta mono-line"></p>
             <div id="authority-dir-row" class="authority-hint-row" hidden>
-              <span id="authority-anchor-pill" class="pill pill-emerald">Anti-Rollback Anchor Active</span>
+              <span id="authority-anchor-pill" class="pill pill-emerald">Detached Authority Anchor</span>
               <span id="authority-dir-note" class="card-meta mono-line"></span>
             </div>
           </div>
+          <label class="prefs-toggle" for="pref-auto-open-today">
+            <input type="checkbox" id="pref-auto-open-today" name="auto_open_today">
+            <span id="pref-auto-open-today-label">Auto-open #today Personal Assistant when starting local server</span>
+          </label>
           <div class="card-actions card-actions-stack">
             <div class="card-actions-primary-row">
               <button type="button" id="btn-launch-personal" class="btn btn-emerald btn-grow">

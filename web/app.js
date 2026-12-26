@@ -6,6 +6,7 @@
 
 import { createPersonalDesk } from './personal.js';
 import { createSettingsCenter } from './settings.js';
+import { renderSafeMarkdownNodes } from './agent_thread.js';
 let personalDesk;
 let settingsCenter;
 
@@ -162,6 +163,15 @@ const I18N = {
     'docs.tabBlocks': 'Blocks',
     'docs.tabMarkdown': 'Markdown',
     'docs.tabHistory': 'History',
+    'docs.tabPreview': 'Preview',
+    'docs.tabSplit': 'Split',
+    'docs.exportMdBtn': '⬇ Export .md',
+    'notif.title': 'Notifications',
+    'search.hintNav': 'Navigate',
+    'search.hintOpen': 'Open / Run',
+    'search.hintClose': 'Close',
+    'drive.previewBtn': 'Preview',
+    'drive.renameFolderTitle': 'Rename Folder',
     'docs.toOmlxBtn': '✨ Ask Agent',
     'docs.blockType': 'Block Type',
     'docs.blockHeading': 'Heading',
@@ -232,6 +242,7 @@ const I18N = {
     'calendar.title': 'Calendar & Video Meetings',
     'calendar.subtitle': 'Schedule conflict-checked conference rooms, manage attendee RSVPs, and join live multi-party WebRTC video & screen-share rooms.',
     'calendar.instantMeeting': 'Start Instant Video Room',
+    'calendar.exportIcsBtn': '⬇ Export .ics',
     'calendar.scheduleTitle': 'Schedule Meeting & Room',
     'calendar.eventTitle': 'Meeting Title',
     'calendar.titlePlaceholder': 'Weekly Architecture & Panel Sync',
@@ -809,6 +820,15 @@ const I18N = {
     'docs.tabBlocks': '块编辑视图',
     'docs.tabMarkdown': 'Markdown 源码',
     'docs.tabHistory': '版本历史',
+    'docs.tabPreview': '预览',
+    'docs.tabSplit': '分屏',
+    'docs.exportMdBtn': '⬇ 导出 .md',
+    'notif.title': '通知中心',
+    'search.hintNav': '选择',
+    'search.hintOpen': '打开 / 执行',
+    'search.hintClose': '关闭',
+    'drive.previewBtn': '预览',
+    'drive.renameFolderTitle': '重命名文件夹',
     'docs.toOmlxBtn': '✨ 交给助理',
     'docs.blockType': '块类型',
     'docs.blockHeading': '标题',
@@ -879,6 +899,7 @@ const I18N = {
     'calendar.title': '日历与音视频会议',
     'calendar.subtitle': '会议室大屏冲突检测预约、参会人 RSVP 回执与内置 WebRTC 多人音视频及屏幕共享会议室。',
     'calendar.instantMeeting': '发起即时视频会议',
+    'calendar.exportIcsBtn': '⬇ 导出 .ics',
     'calendar.scheduleTitle': '预约会议与会议室',
     'calendar.eventTitle': '会议主题',
     'calendar.titlePlaceholder': '周度架构评审与会议室运维同步',
@@ -1770,8 +1791,21 @@ const state = {
   auditEntries: [],
   auditVerified: null,
 
-  // Global Search & Consent Dialog
+  // Global Search, Notifications & Consent Dialog
+  notifications: null,
+  notifOpen: false,
+  notifDebounceTimer: null,
+  notifFetchGen: 0,
+  notifAbortController: null,
+  paletteItems: [],
+  paletteActiveIndex: -1,
+  driveRenameFolderId: null,
+  driveRenameGen: 0,
+  drivePreviewGen: 0,
+  drivePreviewAbortController: null,
+  drivePreviewObjectUrl: null,
   searchDebounceTimer: null,
+  searchFetchGen: 0,
   searchHits: [],
   activeConsentPrompt: null,
   deferredToasts: [],
@@ -1820,6 +1854,8 @@ function applyI18n() {
   }
   renderOfflineBanner();
   renderNotifyToggle();
+  renderNotificationsCenter();
+  if (byId('search-dialog')?.open) renderSearchResults();
 
   renderHeaderAndRail();
   renderMessengerView();
@@ -1890,6 +1926,7 @@ async function apiRequest(path, options = {}) {
       state.auth.authenticated = false;
       state.landingAppliedForUser = null;
       disconnectWorkspaceWebSocket(true);
+      resetNotifications();
       personalDesk?.reset();
       settingsCenter?.reset();
       openAuthDialog();
@@ -1935,6 +1972,7 @@ async function streamUploadFile(file) {
       state.auth.authenticated = false;
       state.landingAppliedForUser = null;
       disconnectWorkspaceWebSocket(true);
+      resetNotifications();
       personalDesk?.reset();
       settingsCenter?.reset();
       openAuthDialog();
@@ -2898,6 +2936,7 @@ async function loadAuthStatus() {
     const data = await apiRequest('/api/auth/status');
     if (data.user?.id !== state.auth.user?.id || !data.authenticated) {
       state.landingAppliedForUser = null;
+      resetNotifications();
       personalDesk?.reset();
       settingsCenter?.reset();
     }
@@ -3181,6 +3220,7 @@ function initAuthHandlers() {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
       disconnectWorkspaceWebSocket();
+      resetNotifications();
       const status = await loadAuthStatus();
       if (!status.authenticated) {
         openAuthDialog('login');
@@ -3589,6 +3629,7 @@ function handleWorkspaceRealtimeEvent(ev) {
       if (state.activeThreadRootId) {
         loadThreadReplies(state.activeThreadRootId);
       }
+      scheduleNotificationsRefresh();
       const me = currentUser();
       const fromSelf = Boolean(me && (msg.author_id === me.id || msg.author === me.email));
       if (!fromSelf && msg.body) {
@@ -3702,12 +3743,19 @@ function handleWorkspaceRealtimeEvent(ev) {
     }
     case 'task_updated':
       loadTasks();
+      scheduleNotificationsRefresh();
       break;
     case 'approval_updated':
       loadApprovals();
+      scheduleNotificationsRefresh();
       break;
     case 'calendar_updated':
       loadCalendarEvents();
+      scheduleNotificationsRefresh();
+      break;
+    case 'mail_updated':
+      loadMail();
+      scheduleNotificationsRefresh();
       break;
     case 'assistant_reminder_due': {
       const me = currentUser();
@@ -3745,10 +3793,12 @@ function handleWorkspaceRealtimeEvent(ev) {
         }
       }
       personalDesk?.refreshIfActive?.();
+      scheduleNotificationsRefresh();
       break;
     }
     case 'consent_updated': {
       Promise.all([loadConsents(), loadSops(), loadAudit(), loadSummary()]);
+      scheduleNotificationsRefresh();
       if (ev.action === 'requested') {
         const prompt = ev.outcome && ev.outcome.prompt;
         const actionName = (prompt && prompt.action) || ev.panel_id || 'L2 action';
@@ -3777,13 +3827,437 @@ function handleWorkspaceRealtimeEvent(ev) {
 }
 
 // ============================================================================
-// Global Bilingual Search Dialog (#search-dialog, ⌘K / Ctrl+K)
+// Unified Owner-Scoped Notification Center (#notif-center-wrap)
 // ============================================================================
+
+function currentOwnerKey() {
+  return state.auth.user?.id || state.auth.user?.email || '';
+}
+
+function resetNotifications() {
+  state.notifFetchGen += 1;
+  if (state.notifAbortController) {
+    state.notifAbortController.abort();
+    state.notifAbortController = null;
+  }
+  if (state.notifDebounceTimer) {
+    window.clearTimeout(state.notifDebounceTimer);
+    state.notifDebounceTimer = null;
+  }
+  state.notifications = null;
+  state.notifOpen = false;
+  const badge = byId('notif-bell-badge');
+  if (badge) {
+    badge.hidden = true;
+    badge.textContent = '0';
+  }
+  const countPill = byId('notif-popover-count');
+  if (countPill) countPill.textContent = '0';
+  const chipsEl = byId('notif-summary-chips');
+  if (chipsEl) chipsEl.replaceChildren();
+  const listEl = byId('notif-popover-list');
+  if (listEl) listEl.replaceChildren();
+  const footerEl = byId('notif-popover-footer');
+  if (footerEl) {
+    footerEl.hidden = true;
+    footerEl.textContent = '';
+  }
+  const pop = byId('notif-popover');
+  if (pop) pop.hidden = true;
+  const btn = byId('notif-bell-btn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function scheduleNotificationsRefresh() {
+  if (!state.auth.authenticated) return;
+  if (state.notifDebounceTimer) window.clearTimeout(state.notifDebounceTimer);
+  state.notifDebounceTimer = window.setTimeout(() => {
+    state.notifDebounceTimer = null;
+    loadNotifications();
+  }, 350);
+}
+
+async function loadNotifications() {
+  if (!state.auth.authenticated) {
+    resetNotifications();
+    return;
+  }
+  const gen = ++state.notifFetchGen;
+  const ownerSnapshot = currentOwnerKey();
+  if (state.notifAbortController) {
+    state.notifAbortController.abort();
+  }
+  const controller = new AbortController();
+  state.notifAbortController = controller;
+  try {
+    const resp = await fetch(`${window.location.origin}/api/notifications`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (gen !== state.notifFetchGen || !state.auth.authenticated || currentOwnerKey() !== ownerSnapshot) {
+      return;
+    }
+    if (resp.status === 401) {
+      state.auth.authenticated = false;
+      state.landingAppliedForUser = null;
+      disconnectWorkspaceWebSocket(true);
+      resetNotifications();
+      personalDesk?.reset();
+      settingsCenter?.reset();
+      openAuthDialog();
+      return;
+    }
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (gen !== state.notifFetchGen || !state.auth.authenticated || currentOwnerKey() !== ownerSnapshot) {
+      return;
+    }
+    state.notifications = data && typeof data === 'object' ? data : null;
+    renderNotificationsCenter();
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    // Keep last known badge gracefully on transient errors
+  } finally {
+    if (state.notifAbortController === controller) {
+      state.notifAbortController = null;
+    }
+  }
+}
+
+function notificationKindMeta(kind) {
+  switch (kind) {
+    case 'approval':
+      return { label: state.lang === 'zh' ? 'OA 审批' : 'Approval', dot: 'is-approval' };
+    case 'agent_consent':
+      return { label: state.lang === 'zh' ? '助理审批' : 'Agent Consent', dot: 'is-agent_consent' };
+    case 'reminder':
+      return { label: state.lang === 'zh' ? '提醒' : 'Reminder', dot: 'is-reminder' };
+    case 'mail':
+      return { label: state.lang === 'zh' ? '未读邮件' : 'Mail', dot: 'is-mail' };
+    case 'mention':
+      return { label: state.lang === 'zh' ? '提及' : 'Mention', dot: 'is-mention' };
+    default:
+      return { label: String(kind || 'info'), dot: '' };
+  }
+}
+
+function navigateToNotification(item) {
+  closeNotifPopover();
+  const targetView = item?.target_view || '';
+  if (!targetView || !VALID_VIEWS.includes(targetView)) {
+    showToast(
+      state.lang === 'zh' ? '对应内容已不可用或已移至其他视图' : 'Notification target is no longer available.',
+      'info',
+    );
+    return;
+  }
+  if (targetView === 'approvals') {
+    selectApprovalTab(item.kind === 'agent_consent' ? 'cordon' : 'oa');
+    switchView('approvals');
+    loadApprovals();
+    return;
+  }
+  if (targetView === 'today') {
+    switchView('today');
+    if (item.kind === 'reminder') personalDesk?.openTab?.('briefing');
+    else personalDesk?.openTab?.('assistant');
+    return;
+  }
+  if (targetView === 'mail') {
+    if (item.target_id) state.selectedMailId = item.target_id;
+    state.mailFolder = 'inbox';
+    switchView('mail');
+    loadMail(item.target_id ? { searchAllForId: item.target_id } : undefined);
+    return;
+  }
+  if (targetView === 'messenger') {
+    const rawTarget = String(item.target_id || '').trim();
+    if (rawTarget) {
+      const channelToken = rawTarget.split(':')[0].trim();
+      const matched = (state.channels || []).find(
+        (ch) =>
+          ch.id === channelToken ||
+          ch.name === channelToken ||
+          normalizeChannelSlug(ch.slug || ch.name || '') === normalizeChannelSlug(channelToken),
+      );
+      if (!matched) {
+        showToast(
+          state.lang === 'zh'
+            ? '目标频道或提及消息已不可用'
+            : 'Mention target channel or message is no longer available.',
+          'info',
+        );
+        return;
+      }
+      state.selectedChannelKey = normalizeChannelSlug(matched.slug || matched.name || matched.id);
+      state.messagesNextCursor = null;
+    }
+    switchView('messenger');
+    loadMessages({ reset: true });
+    return;
+  }
+  switchView(targetView);
+}
+
+function renderNotificationsCenter() {
+  const feed = state.notifications;
+  const total = Number(feed?.total_unread ?? 0) || 0;
+  const badge = byId('notif-bell-badge');
+  if (badge) {
+    badge.hidden = total <= 0;
+    badge.textContent = total > 99 ? '99+' : String(total);
+  }
+  const countPill = byId('notif-popover-count');
+  if (countPill) countPill.textContent = String(total);
+
+  const chipsEl = byId('notif-summary-chips');
+  if (chipsEl) {
+    const c = feed?.counts || {};
+    const chipSpecs = [
+      [state.lang === 'zh' ? '审批' : 'Approvals', Number(c.approvals || 0)],
+      [state.lang === 'zh' ? '助理待审' : 'Consents', Number(c.agent_consents || 0)],
+      [state.lang === 'zh' ? '提醒' : 'Reminders', Number(c.reminders || 0)],
+      [state.lang === 'zh' ? '邮件' : 'Mail', Number(c.unread_mail || 0)],
+      [state.lang === 'zh' ? '提及' : 'Mentions', Number(c.mentions || 0)],
+    ].filter(([, n]) => n > 0);
+    chipsEl.replaceChildren(
+      ...chipSpecs.map(([lbl, n]) =>
+        el('span', { className: 'badge-neutral tabular', text: `${lbl} ${n}` }),
+      ),
+    );
+  }
+
+  const listEl = byId('notif-popover-list');
+  const footerEl = byId('notif-popover-footer');
+  if (!listEl) return;
+  const items = Array.isArray(feed?.items) ? feed.items : [];
+  if (items.length === 0) {
+    if (footerEl) {
+      footerEl.hidden = true;
+      footerEl.textContent = '';
+    }
+    listEl.replaceChildren(
+      el('p', {
+        className: 'notif-empty',
+        text: state.lang === 'zh' ? '暂无未读通知，一切已就绪。' : 'All caught up — no unread notifications.',
+      }),
+    );
+    return;
+  }
+
+  listEl.replaceChildren(
+    ...items.map((item) => {
+      const km = notificationKindMeta(item.kind);
+      const dotCls = item.severity === 'urgent' ? 'notif-dot is-urgent' : `notif-dot ${km.dot}`;
+      const timeStr = item.created_at
+        ? new Date(item.created_at).toLocaleTimeString(state.lang === 'zh' ? 'zh-CN' : undefined, {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
+      return el(
+        'button',
+        {
+          type: 'button',
+          className: 'notif-item',
+          onClick: () => navigateToNotification(item),
+        },
+        el('span', { className: dotCls, 'aria-hidden': 'true' }),
+        el(
+          'div',
+          { className: 'notif-item-body' },
+          el('span', { className: 'badge-neutral notif-item-chip', text: km.label }),
+          el('span', { className: 'notif-item-title', text: item.title || km.label }),
+          item.subtitle ? el('span', { className: 'notif-item-sub', text: item.subtitle }) : null,
+        ),
+        el('span', { className: 'notif-item-time tabular', text: timeStr || '' }),
+      );
+    }),
+  );
+
+  if (footerEl) {
+    footerEl.hidden = false;
+    footerEl.textContent =
+      state.lang === 'zh'
+        ? `共 ${total} 条未读 · 已显示 ${items.length} 条`
+        : `Showing ${items.length} of ${total} unread`;
+  }
+}
+
+function closeNotifPopover() {
+  state.notifOpen = false;
+  const pop = byId('notif-popover');
+  const btn = byId('notif-bell-btn');
+  if (pop) pop.hidden = true;
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function initNotificationsCenter() {
+  const bell = byId('notif-bell-btn');
+  const pop = byId('notif-popover');
+  if (!bell || !pop) return;
+
+  bell.addEventListener('click', () => {
+    const next = !state.notifOpen;
+    state.notifOpen = next;
+    pop.hidden = !next;
+    bell.setAttribute('aria-expanded', String(next));
+    if (next) {
+      loadNotifications();
+      renderNotificationsCenter();
+    }
+  });
+  byId('notif-close-btn')?.addEventListener('click', closeNotifPopover);
+  byId('notif-refresh-btn')?.addEventListener('click', () => loadNotifications());
+  document.addEventListener('click', (e) => {
+    if (!state.notifOpen) return;
+    const wrap = byId('notif-center-wrap');
+    if (wrap && !wrap.contains(e.target)) closeNotifPopover();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.notifOpen) closeNotifPopover();
+  });
+}
+
+// ============================================================================
+// Global Bilingual Search & Quick-Action Command Palette (#search-dialog, ⌘K)
+// ============================================================================
+
+function getPaletteQuickActions(query = '') {
+  const zh = state.lang === 'zh';
+  const q = String(query || '').trim();
+  const baseActions = [
+    {
+      id: 'act-today',
+      title: zh ? '前往 #today · 个人助理与 OPC' : 'Go to #today · Personal Assistant & OPC',
+      snippet: zh ? '流式多轮 AI 助理对话工作台' : 'Live streaming Agent Thread workbench',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'today assistant agent omlx 助理 今日 个人',
+      run: () => switchView('today'),
+    },
+    {
+      id: 'act-messenger',
+      title: zh ? '前往团队消息 · Messenger' : 'Go to Messenger · Channels & DMs',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'messenger chat channel 消息 频道',
+      run: () => switchView('messenger'),
+    },
+    {
+      id: 'act-mail',
+      title: zh ? '前往企业邮件 · Mail' : 'Go to Mail · Enterprise Inbox',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'mail email inbox 邮件 收件箱',
+      run: () => switchView('mail'),
+    },
+    {
+      id: 'act-docs',
+      title: zh ? '前往文档与维基 · Docs' : 'Go to Docs & Wiki',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'docs wiki markdown 文档',
+      run: () => switchView('docs'),
+    },
+    {
+      id: 'act-drive',
+      title: zh ? '前往团队云盘 · Drive' : 'Go to Team Drive',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'drive files folder 云盘 文件',
+      run: () => switchView('drive'),
+    },
+    {
+      id: 'act-tasks',
+      title: zh ? '前往任务看板 · Tasks' : 'Go to Tasks & Kanban',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'tasks kanban 任务 看板',
+      run: () => switchView('tasks'),
+    },
+    {
+      id: 'act-approvals',
+      title: zh ? '前往审批中心 · Approvals' : 'Go to Approvals & Cordon HITL',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'approvals oa cordon 审批 签批',
+      run: () => switchView('approvals'),
+    },
+    {
+      id: 'act-calendar',
+      title: zh ? '前往日程与会议 · Calendar' : 'Go to Calendar & Video Meetings',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'calendar meeting video 日程 会议',
+      run: () => switchView('calendar'),
+    },
+    {
+      id: 'act-panels',
+      title: zh ? '前往会议大屏与投屏 · Panels' : 'Go to Panels & Casting',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'panels cast 投屏 大屏',
+      run: () => switchView('panels'),
+    },
+    {
+      id: 'act-settings',
+      title: zh ? '前往统一设置中心 · Settings' : 'Go to Settings Center',
+      badge: zh ? '快捷跳转' : 'View',
+      keywords: 'settings model api key 设置 模型',
+      run: () => openSettings(),
+    },
+    {
+      id: 'act-export-ics',
+      title: zh ? '⬇ 导出全部日程 (.ics)' : '⬇ Export Calendar (.ics)',
+      snippet: zh ? 'RFC 5545 标准日历文件下载' : 'Download RFC 5545 calendar feed',
+      badge: zh ? '快捷操作' : 'Action',
+      keywords: 'export ics calendar 导出 日历 日程',
+      run: () => {
+        const link = el('a', { href: '/api/calendar/export.ics', download: 'workdeck-calendar.ics' });
+        link.click();
+      },
+    },
+    {
+      id: 'act-pilot-pack',
+      title: zh ? '📜 打开 V4.0 试点证据包' : '📜 Open V4.0 Pilot Evidence Pack',
+      snippet: zh ? '查看 Track B 0/217 状态并导出无密钥 JSON' : 'Inspect Track B 0/217 status & export zero-secret JSON',
+      badge: zh ? '快捷操作' : 'Action',
+      keywords: 'pilot evidence v4 track b 试点 证据包 宪章',
+      run: () => {
+        switchView('today');
+        personalDesk?.openPilotEvidencePack?.();
+      },
+    },
+  ];
+
+  const lower = q.toLowerCase();
+  const matched = q
+    ? baseActions.filter(
+        (a) =>
+          a.title.toLowerCase().includes(lower) ||
+          a.keywords.toLowerCase().includes(lower) ||
+          (a.snippet && a.snippet.toLowerCase().includes(lower)),
+      )
+    : baseActions;
+
+  if (q) {
+    matched.unshift({
+      id: 'act-ask-agent',
+      title: zh ? `✨ 问流式助理：「${q}」` : `✨ Ask Streaming Agent: "${q}"`,
+      snippet: zh
+        ? '直接进入 #today 实时多轮对话并预填指令（可调用 10 个 L0 只读工具）'
+        : 'Open #today live Agent Thread with this prompt ready (10 L0 tools)',
+      badge: zh ? 'AI 助理' : 'Agent',
+      isAgentAction: true,
+      run: () => {
+        switchView('today');
+        personalDesk?.prefillContext?.({ suggestedInstruction: q });
+      },
+    });
+  }
+
+  return matched;
+}
 
 function openSearchDialog() {
   const dialog = byId('search-dialog');
   if (!dialog) return;
   dialog.returnValue = '';
+  state.paletteActiveIndex = 0;
   if (!dialog.open) {
     dialog.showModal();
   }
@@ -3797,17 +4271,57 @@ function openSearchDialog() {
 
 async function runGlobalSearch(query) {
   const clean = query.trim();
+  const gen = ++state.searchFetchGen;
   if (!clean) {
     state.searchHits = [];
+    state.paletteActiveIndex = 0;
     renderSearchResults();
     return;
   }
   try {
     const res = await apiRequest(`/api/search?q=${encodeURIComponent(clean)}&limit=25`);
+    if (gen !== state.searchFetchGen) return;
+    if ((byId('global-search-input')?.value.trim() || '') !== clean) return;
     state.searchHits = Array.isArray(res.hits) ? res.hits : [];
+    state.paletteActiveIndex = 0;
     renderSearchResults(clean);
   } catch (err) {
+    if (gen !== state.searchFetchGen) return;
+    state.searchHits = [];
+    state.paletteActiveIndex = 0;
+    renderSearchResults(clean);
     byId('search-results-meta').textContent = `Search error: ${err.message}`;
+  }
+}
+
+function executePaletteItem(item) {
+  const dialog = byId('search-dialog');
+  if (dialog && dialog.open) dialog.close('selected');
+  if (item.kind === 'action') {
+    item.action.run();
+  } else if (item.kind === 'hit') {
+    jumpToSearchHit(item.hit);
+  }
+}
+
+function syncPaletteActiveHighlight() {
+  const list = byId('search-results-list');
+  const input = byId('global-search-input');
+  if (!list) return;
+  const btns = list.querySelectorAll('.search-hit-btn');
+  let activeId = '';
+  btns.forEach((btn, idx) => {
+    const active = idx === state.paletteActiveIndex;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    if (active) {
+      activeId = btn.id || '';
+      btn.scrollIntoView?.({ block: 'nearest' });
+    }
+  });
+  if (input) {
+    if (activeId) input.setAttribute('aria-activedescendant', activeId);
+    else input.removeAttribute('aria-activedescendant');
   }
 }
 
@@ -3879,22 +4393,48 @@ function renderSearchResults(query = '') {
   const list = byId('search-results-list');
   const q = query || byId('global-search-input').value.trim();
 
-  if (!q) {
-    meta.textContent = t('search.emptyPrompt');
-    list.replaceChildren();
-    return;
-  }
+  const quickActions = getPaletteQuickActions(q);
+  const hits = q ? state.searchHits : [];
+  const paletteItems = [];
+  const nodes = [];
 
-  if (state.searchHits.length === 0) {
-    meta.textContent = t('search.noHits');
-    list.replaceChildren();
-    return;
+  if (quickActions.length > 0) {
+    nodes.push(
+      el('li', {
+        className: 'palette-group-label',
+        role: 'presentation',
+        text: state.lang === 'zh' ? '快捷操作与助理' : 'Quick Actions & Agent',
+      }),
+    );
+    for (const act of quickActions) {
+      const idx = paletteItems.length;
+      paletteItems.push({ kind: 'action', action: act });
+      nodes.push(
+        el(
+          'li',
+          { role: 'none' },
+          el(
+            'button',
+            {
+              id: `palette-opt-${idx}`,
+              type: 'button',
+              role: 'option',
+              'aria-selected': 'false',
+              className: `search-hit-btn${act.isAgentAction ? ' is-agent-action' : ''}`,
+              onClick: () => executePaletteItem({ kind: 'action', action: act }),
+            },
+            el(
+              'div',
+              { className: 'search-hit-top' },
+              el('span', { className: 'search-hit-title', text: act.title }),
+              el('span', { className: 'badge-neutral', text: act.badge }),
+            ),
+            act.snippet ? el('span', { className: 'search-hit-snippet', text: act.snippet }) : null,
+          ),
+        ),
+      );
+    }
   }
-
-  meta.textContent =
-    state.lang === 'zh'
-      ? `找到 ${state.searchHits.length} 条相关结果`
-      : `${state.searchHits.length} result${state.searchHits.length === 1 ? '' : 's'}`;
 
   const kindLabels = {
     message: state.lang === 'zh' ? '💬 消息' : '💬 Message',
@@ -3907,29 +4447,67 @@ function renderSearchResults(query = '') {
     panel: state.lang === 'zh' ? '📺 大屏' : '📺 Panel',
   };
 
-  list.replaceChildren(
-    ...state.searchHits.map((hit) =>
-      el(
-        'li',
-        null,
+  if (hits.length > 0) {
+    nodes.push(
+      el('li', {
+        className: 'palette-group-label',
+        role: 'presentation',
+        text: state.lang === 'zh' ? '搜索结果' : 'Search Results',
+      }),
+    );
+    for (const hit of hits) {
+      const idx = paletteItems.length;
+      paletteItems.push({ kind: 'hit', hit });
+      nodes.push(
         el(
-          'button',
-          {
-            type: 'button',
-            className: 'search-hit-btn',
-            onClick: () => jumpToSearchHit(hit),
-          },
+          'li',
+          { role: 'none' },
           el(
-            'div',
-            { className: 'search-hit-top' },
-            el('span', { className: 'search-hit-title', text: hit.title || hit.id }),
-            el('span', { className: 'badge-neutral', text: kindLabels[hit.kind] || hit.kind }),
+            'button',
+            {
+              id: `palette-opt-${idx}`,
+              type: 'button',
+              role: 'option',
+              'aria-selected': 'false',
+              className: 'search-hit-btn',
+              onClick: () => executePaletteItem({ kind: 'hit', hit }),
+            },
+            el(
+              'div',
+              { className: 'search-hit-top' },
+              el('span', { className: 'search-hit-title', text: hit.title || hit.id }),
+              el('span', { className: 'badge-neutral', text: kindLabels[hit.kind] || hit.kind }),
+            ),
+            hit.snippet ? el('span', { className: 'search-hit-snippet', text: hit.snippet }) : null,
           ),
-          hit.snippet ? el('span', { className: 'search-hit-snippet', text: hit.snippet }) : null,
         ),
-      ),
-    ),
-  );
+      );
+    }
+  }
+
+  state.paletteItems = paletteItems;
+  if (paletteItems.length === 0) {
+    state.paletteActiveIndex = -1;
+  } else if (state.paletteActiveIndex < 0 || state.paletteActiveIndex >= paletteItems.length) {
+    state.paletteActiveIndex = 0;
+  }
+
+  if (!q) {
+    meta.textContent =
+      state.lang === 'zh'
+        ? `${quickActions.length} 个快捷操作 · 输入关键词检索全工作区或直接问助理`
+        : `${quickActions.length} quick actions · Type to search workspace or ask the agent`;
+  } else if (hits.length === 0) {
+    meta.textContent = t('search.noHits');
+  } else {
+    meta.textContent =
+      state.lang === 'zh'
+        ? `找到 ${hits.length} 条结果 · ${quickActions.length} 个快捷操作`
+        : `${hits.length} result${hits.length === 1 ? '' : 's'} · ${quickActions.length} quick action${quickActions.length === 1 ? '' : 's'}`;
+  }
+
+  list.replaceChildren(...nodes);
+  syncPaletteActiveHighlight();
 }
 
 function initSearchDialog() {
@@ -3947,16 +4525,41 @@ function initSearchDialog() {
 
   input.addEventListener('input', () => {
     if (state.searchDebounceTimer) window.clearTimeout(state.searchDebounceTimer);
+    state.searchFetchGen += 1;
+    state.searchHits = [];
+    state.paletteActiveIndex = 0;
+    renderSearchResults(input.value.trim());
     state.searchDebounceTimer = window.setTimeout(() => {
       runGlobalSearch(input.value);
     }, 150);
   });
 
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && state.searchHits.length > 0) {
-      if (e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
-      jumpToSearchHit(state.searchHits[0]);
+      if (state.paletteItems.length > 0) {
+        state.paletteActiveIndex = (state.paletteActiveIndex + 1) % state.paletteItems.length;
+        syncPaletteActiveHighlight();
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (state.paletteItems.length > 0) {
+        state.paletteActiveIndex =
+          (state.paletteActiveIndex - 1 + state.paletteItems.length) % state.paletteItems.length;
+        syncPaletteActiveHighlight();
+      }
+      return;
+    }
+    if (e.key === 'Enter' && state.paletteItems.length > 0) {
+      e.preventDefault();
+      const idx =
+        state.paletteActiveIndex >= 0 && state.paletteActiveIndex < state.paletteItems.length
+          ? state.paletteActiveIndex
+          : 0;
+      executePaletteItem(state.paletteItems[idx]);
     }
   });
 
@@ -5469,10 +6072,15 @@ function renderDocsView() {
 
   const activeDoc = state.docs.find((d) => docIdFromDoc(d) === state.selectedDocId);
   const blocksEl = byId('doc-blocks-container');
+  const previewEl = byId('doc-preview-container');
+  const splitEl = byId('doc-split-container');
+  const splitBlocksEl = byId('doc-split-blocks');
+  const splitPreviewEl = byId('doc-split-preview');
   const rawEl = byId('doc-raw-markdown');
   const histEl = byId('doc-history-container');
   const addForm = byId('doc-add-block-form');
   const docOmlxBtn = byId('doc-action-to-omlx-btn');
+  const docExportBtn = byId('doc-action-export-md-btn');
 
   for (const btn of document.querySelectorAll('[data-doc-tab]')) {
     btn.setAttribute('aria-pressed', btn.dataset.docTab === state.docViewTab ? 'true' : 'false');
@@ -5482,7 +6090,10 @@ function renderDocsView() {
     byId('doc-viewer-title').textContent = t('docs.selectDoc');
     byId('doc-viewer-meta').textContent = 'workgraph://document/...';
     if (docOmlxBtn) docOmlxBtn.hidden = true;
+    if (docExportBtn) docExportBtn.hidden = true;
     blocksEl.hidden = false;
+    if (previewEl) previewEl.hidden = true;
+    if (splitEl) splitEl.hidden = true;
     rawEl.hidden = true;
     histEl.hidden = true;
     addForm.hidden = true;
@@ -5490,17 +6101,43 @@ function renderDocsView() {
     return;
   }
 
-  byId('doc-viewer-title').textContent = activeDoc.title || docIdFromDoc(activeDoc);
+  const activeDocId = docIdFromDoc(activeDoc);
+  byId('doc-viewer-title').textContent = activeDoc.title || activeDocId;
   byId('doc-viewer-meta').textContent = `${docUriFromDoc(activeDoc)} · rev ${activeDoc.revision ?? 1}`;
   if (docOmlxBtn) docOmlxBtn.hidden = false;
-  addForm.hidden = state.docViewTab !== 'blocks';
+  if (docExportBtn) {
+    docExportBtn.hidden = false;
+    docExportBtn.href = `/api/docs/${encodeURIComponent(activeDocId)}/export`;
+    docExportBtn.download = `${activeDocId}.md`;
+  }
+  addForm.hidden = state.docViewTab !== 'blocks' && state.docViewTab !== 'split';
 
   blocksEl.hidden = state.docViewTab !== 'blocks';
+  if (previewEl) previewEl.hidden = state.docViewTab !== 'preview';
+  if (splitEl) splitEl.hidden = state.docViewTab !== 'split';
   rawEl.hidden = state.docViewTab !== 'raw';
   histEl.hidden = state.docViewTab !== 'history';
 
+  const mdText = renderDocToMarkdown(activeDoc);
+  const trFn = (zh, en) => (state.lang === 'zh' ? zh : en);
   if (state.docViewTab === 'raw') {
-    rawEl.textContent = renderDocToMarkdown(activeDoc);
+    rawEl.textContent = mdText;
+  } else if (state.docViewTab === 'preview' && previewEl) {
+    const nodes = renderSafeMarkdownNodes(mdText, { tr: trFn });
+    previewEl.replaceChildren(
+      ...(nodes.length > 0 ? nodes : [el('p', { className: 'muted-text', text: 'Empty document.' })]),
+    );
+  } else if (state.docViewTab === 'split' && splitBlocksEl && splitPreviewEl) {
+    const blocks = Array.isArray(activeDoc.blocks) ? activeDoc.blocks : [];
+    splitBlocksEl.replaceChildren(
+      ...(blocks.length > 0
+        ? blocks.map((b) => renderDocBlock(activeDoc, b))
+        : [el('p', { className: 'muted-text', text: 'Empty document.' })]),
+    );
+    const nodes = renderSafeMarkdownNodes(mdText, { tr: trFn });
+    splitPreviewEl.replaceChildren(
+      ...(nodes.length > 0 ? nodes : [el('p', { className: 'muted-text', text: 'Empty document.' })]),
+    );
   } else if (state.docViewTab === 'blocks') {
     const blocks = Array.isArray(activeDoc.blocks) ? activeDoc.blocks : [];
     blocksEl.replaceChildren(
@@ -11128,6 +11765,284 @@ function driveScopeLabel(scope) {
   return t('drive.scopeCompany');
 }
 
+const DRIVE_PREVIEW_TEXT_TYPES = new Set(['text/plain', 'text/markdown', 'application/json']);
+const DRIVE_PREVIEW_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const DRIVE_FORBIDDEN_INLINE_EXTS = /\.(html?|xhtml|svg|xml|m?js|cjs|css)$/i;
+const DRIVE_PREVIEW_MAX_TEXT_BYTES = 512 * 1024;
+const DRIVE_PREVIEW_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function classifyDrivePreviewKind(file) {
+  const filename = String(file?.filename || '');
+  if (DRIVE_FORBIDDEN_INLINE_EXTS.test(filename)) return 'blocked';
+  const rawMime = String(file?.content_type || '').split(';')[0].trim().toLowerCase();
+  if (DRIVE_PREVIEW_IMAGE_TYPES.has(rawMime)) return 'image';
+  if (rawMime === 'text/markdown') return 'markdown';
+  if (DRIVE_PREVIEW_TEXT_TYPES.has(rawMime)) return 'text';
+  return 'blocked';
+}
+
+function cleanupDrivePreviewResources() {
+  state.drivePreviewGen += 1;
+  if (state.drivePreviewAbortController) {
+    state.drivePreviewAbortController.abort();
+    state.drivePreviewAbortController = null;
+  }
+  if (state.drivePreviewObjectUrl) {
+    URL.revokeObjectURL(state.drivePreviewObjectUrl);
+    state.drivePreviewObjectUrl = null;
+  }
+}
+
+async function readResponseBytesBounded(resp, maxBytes) {
+  const clHeader = resp.headers?.get?.('content-length');
+  if (clHeader !== null && clHeader !== undefined && clHeader !== '') {
+    const parsedLen = Number(clHeader);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      return { tooLarge: true, bytes: null };
+    }
+  }
+  if (resp.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { tooLarge: true, bytes: null };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const ch of chunks) {
+      merged.set(ch, offset);
+      offset += ch.byteLength;
+    }
+    return { tooLarge: false, bytes: merged };
+  }
+  const buf = new Uint8Array(await resp.arrayBuffer());
+  if (buf.byteLength > maxBytes) {
+    return { tooLarge: true, bytes: null };
+  }
+  return { tooLarge: false, bytes: buf };
+}
+
+function renderDrivePreviewNotice(stage, message, fileUrl, filename) {
+  stage.replaceChildren(
+    el(
+      'div',
+      { className: 'drive-preview-blocked' },
+      el('p', { text: message }),
+      el('a', {
+        className: 'btn btn-primary btn-sm',
+        href: fileUrl,
+        download: filename || 'download',
+        text: `⬇ ${t('drive.downloadBtn')}`,
+      }),
+    ),
+  );
+}
+
+function openDriveRenameDialog(folder) {
+  const dialog = byId('drive-rename-dialog');
+  const input = byId('drive-rename-input');
+  const errEl = byId('drive-rename-error');
+  const submitBtn = byId('drive-rename-form')?.querySelector('button[type="submit"]');
+  if (!dialog || !input || !folder?.id) return;
+  state.driveRenameFolderId = folder.id;
+  state.driveRenameGen += 1;
+  input.value = folder.name || '';
+  if (submitBtn) submitBtn.disabled = false;
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = '';
+  }
+  dialog.returnValue = '';
+  if (!dialog.open) dialog.showModal();
+  input.focus();
+  input.select();
+}
+
+async function openDrivePreviewDialog(file) {
+  const dialog = byId('drive-preview-dialog');
+  const titleEl = byId('drive-preview-title');
+  const mimeEl = byId('drive-preview-mime');
+  const sizeEl = byId('drive-preview-size');
+  const dlLink = byId('drive-preview-download');
+  const stage = byId('drive-preview-stage');
+  if (!dialog || !stage || !file) return;
+
+  cleanupDrivePreviewResources();
+  const gen = state.drivePreviewGen;
+  const ownerSnapshot = currentOwnerKey();
+
+  const fileUrl = `/api/files/${encodeURIComponent(file.blob_id)}`;
+  const declaredMime = String(file.content_type || 'application/octet-stream')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  const maxSizeBytes = Number(file.size_bytes || 0);
+  titleEl.textContent = file.filename || file.id;
+  mimeEl.textContent = declaredMime;
+  sizeEl.textContent = formatBytes(file.size_bytes);
+  dlLink.href = fileUrl;
+  dlLink.download = file.filename || 'download';
+
+  const previewKind = classifyDrivePreviewKind(file);
+  stage.replaceChildren();
+  dialog.returnValue = '';
+  if (!dialog.open) dialog.showModal();
+
+  if (previewKind === 'blocked') {
+    renderDrivePreviewNotice(
+      stage,
+      state.lang === 'zh'
+        ? `为保障安全，不支持在线预览 ${declaredMime} 文件（严禁内联 SVG/HTML/脚本）。请下载后使用本地应用打开。`
+        : `Inline preview is disabled for ${declaredMime} for security (SVG/HTML/active content never rendered inline). Please download to view locally.`,
+      fileUrl,
+      file.filename,
+    );
+    return;
+  }
+
+  const maxAllowed = previewKind === 'image' ? DRIVE_PREVIEW_MAX_IMAGE_BYTES : DRIVE_PREVIEW_MAX_TEXT_BYTES;
+  if (maxSizeBytes > maxAllowed) {
+    renderDrivePreviewNotice(
+      stage,
+      state.lang === 'zh'
+        ? `文件过大（超过 ${formatBytes(maxAllowed)} 预览上限），请直接下载查看。`
+        : `File exceeds inline preview limit (${formatBytes(maxAllowed)}). Please download to view.`,
+      fileUrl,
+      file.filename,
+    );
+    return;
+  }
+
+  stage.replaceChildren(
+    el('p', {
+      className: 'muted-text',
+      text: state.lang === 'zh' ? '正在加载安全预览…' : 'Loading safe preview…',
+    }),
+  );
+
+  const controller = new AbortController();
+  state.drivePreviewAbortController = controller;
+  try {
+    const resp = await fetch(`${window.location.origin}${fileUrl}`, {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    });
+    if (gen !== state.drivePreviewGen || currentOwnerKey() !== ownerSnapshot) return;
+    if (resp.status === 401) {
+      dialog.close();
+      state.auth.authenticated = false;
+      state.landingAppliedForUser = null;
+      disconnectWorkspaceWebSocket(true);
+      resetNotifications();
+      personalDesk?.reset();
+      settingsCenter?.reset();
+      openAuthDialog();
+      return;
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+    const respMime = String(resp.headers.get('content-type') || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const expectedImage = previewKind === 'image' && DRIVE_PREVIEW_IMAGE_TYPES.has(respMime);
+    const expectedText =
+      (previewKind === 'text' || previewKind === 'markdown') && DRIVE_PREVIEW_TEXT_TYPES.has(respMime);
+    if (!expectedImage && !expectedText) {
+      mimeEl.textContent = respMime || declaredMime;
+      renderDrivePreviewNotice(
+        stage,
+        state.lang === 'zh'
+          ? `服务端返回类型 ${respMime || 'unknown'} 不在安全内联预览白名单内，已强制转为下载。`
+          : `Server returned Content-Type ${respMime || 'unknown'}, which is not allowed for inline preview. Download only.`,
+        fileUrl,
+        file.filename,
+      );
+      return;
+    }
+
+    const { tooLarge, bytes } = await readResponseBytesBounded(resp, maxAllowed);
+    if (gen !== state.drivePreviewGen || currentOwnerKey() !== ownerSnapshot) return;
+    if (tooLarge || !bytes) {
+      renderDrivePreviewNotice(
+        stage,
+        state.lang === 'zh'
+          ? `文件内容超过 ${formatBytes(maxAllowed)} 安全预览上限，请直接下载查看。`
+          : `Response exceeded inline preview limit (${formatBytes(maxAllowed)}). Please download to view.`,
+        fileUrl,
+        file.filename,
+      );
+      return;
+    }
+
+    mimeEl.textContent = respMime;
+    if (expectedImage) {
+      const blob = new Blob([bytes], { type: respMime });
+      const objectUrl = URL.createObjectURL(blob);
+      if (gen !== state.drivePreviewGen) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
+      state.drivePreviewObjectUrl = objectUrl;
+      stage.replaceChildren(
+        el('img', {
+          className: 'drive-preview-img',
+          src: objectUrl,
+          alt: file.filename || 'Image preview',
+        }),
+      );
+      return;
+    }
+
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    if (respMime === 'text/markdown' || previewKind === 'markdown') {
+      const mdWrap = el('div', { className: 'doc-md-preview pd-ag-md-body' });
+      const nodes = renderSafeMarkdownNodes(text, {
+        tr: (zh, en) => (state.lang === 'zh' ? zh : en),
+      });
+      mdWrap.replaceChildren(...nodes);
+      stage.replaceChildren(mdWrap);
+    } else {
+      let displayText = text;
+      if (respMime === 'application/json') {
+        try {
+          displayText = JSON.stringify(JSON.parse(text), null, 2);
+        } catch {
+          // Keep raw text if invalid JSON
+        }
+      }
+      stage.replaceChildren(el('pre', { className: 'code-block', text: displayText }));
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (gen !== state.drivePreviewGen) return;
+    if (state.drivePreviewObjectUrl) {
+      URL.revokeObjectURL(state.drivePreviewObjectUrl);
+      state.drivePreviewObjectUrl = null;
+    }
+    stage.replaceChildren(
+      el('p', { className: 'muted-text', text: `Preview failed: ${err.message}` }),
+    );
+  } finally {
+    if (state.drivePreviewAbortController === controller) {
+      state.drivePreviewAbortController = null;
+    }
+  }
+}
+
 function renderDriveView() {
   const folderListEl = byId('drive-folder-list');
   const allBtn = el(
@@ -11167,29 +12082,41 @@ function renderDriveView() {
         el('span', { text: `📁 ${folder.name}` }),
         el('span', { className: 'badge-neutral', text: driveScopeLabel(folder.scope) }),
       ),
-      el('button', {
-        type: 'button',
-        className: 'btn btn-danger-outline btn-xs',
-        'aria-label': `Delete folder ${folder.name}`,
-        text: '×',
-        onClick: async () => {
-          try {
-            await apiRequest(`/api/drive/folders/${encodeURIComponent(folder.id)}`, {
-              method: 'DELETE',
-            });
-            showToast(
-              state.lang === 'zh' ? `已删除文件夹「${folder.name}」` : `Deleted folder '${folder.name}'.`,
-              'info',
-            );
-            if (state.selectedDriveFolderId === folder.id) {
-              state.selectedDriveFolderId = '';
+      el(
+        'div',
+        { className: 'drive-folder-actions' },
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-xs',
+          'aria-label': `Rename folder ${folder.name}`,
+          title: state.lang === 'zh' ? '重命名文件夹' : 'Rename folder',
+          text: '✎',
+          onClick: () => openDriveRenameDialog(folder),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-danger-outline btn-xs',
+          'aria-label': `Delete folder ${folder.name}`,
+          text: '×',
+          onClick: async () => {
+            try {
+              await apiRequest(`/api/drive/folders/${encodeURIComponent(folder.id)}`, {
+                method: 'DELETE',
+              });
+              showToast(
+                state.lang === 'zh' ? `已删除文件夹「${folder.name}」` : `Deleted folder '${folder.name}'.`,
+                'info',
+              );
+              if (state.selectedDriveFolderId === folder.id) {
+                state.selectedDriveFolderId = '';
+              }
+              await loadDrive();
+            } catch (err) {
+              showToast(err.message, 'danger');
             }
-            await loadDrive();
-          } catch (err) {
-            showToast(err.message, 'danger');
-          }
-        },
-      }),
+          },
+        }),
+      ),
     );
   });
 
@@ -11277,9 +12204,16 @@ function renderDriveView() {
           el(
             'div',
             { className: 'btn-group' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-xs',
+              text: t('drive.previewBtn'),
+              onClick: () => openDrivePreviewDialog(file),
+            }),
             el('a', {
               className: 'btn btn-secondary btn-xs',
               href: `/api/files/${encodeURIComponent(file.blob_id)}`,
+              download: file.filename || 'download',
               target: '_blank',
               rel: 'noopener noreferrer',
               text: t('drive.downloadBtn'),
@@ -11312,6 +12246,59 @@ function renderDriveView() {
 
 function initDriveHandlers() {
   byId('drive-refresh-btn').addEventListener('click', () => loadDrive());
+  const previewDialog = byId('drive-preview-dialog');
+  previewDialog?.addEventListener('close', () => {
+    cleanupDrivePreviewResources();
+    const stage = byId('drive-preview-stage');
+    if (stage) stage.replaceChildren();
+    previewDialog.returnValue = '';
+  });
+  byId('drive-preview-close-btn')?.addEventListener('click', () => previewDialog?.close());
+
+  const renameDialog = byId('drive-rename-dialog');
+  const renameForm = byId('drive-rename-form');
+  const renameSubmitBtn = renameForm?.querySelector('button[type="submit"]');
+  renameDialog?.addEventListener('close', () => {
+    state.driveRenameGen += 1;
+    state.driveRenameFolderId = null;
+    if (renameSubmitBtn) renameSubmitBtn.disabled = false;
+    renameDialog.returnValue = '';
+  });
+  byId('drive-rename-cancel-btn')?.addEventListener('click', () => renameDialog?.close());
+  renameForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const folderId = state.driveRenameFolderId;
+    const nextName = byId('drive-rename-input')?.value.trim() || '';
+    const errEl = byId('drive-rename-error');
+    if (!folderId || !nextName) return;
+    if (renameSubmitBtn?.disabled) return;
+    const gen = ++state.driveRenameGen;
+    if (renameSubmitBtn) renameSubmitBtn.disabled = true;
+    try {
+      await apiRequest(`/api/drive/folders/${encodeURIComponent(folderId)}`, {
+        method: 'PATCH',
+        body: { name: nextName },
+      });
+      if (gen !== state.driveRenameGen) return;
+      renameDialog?.close();
+      state.driveRenameFolderId = null;
+      await loadDrive();
+      showToast(
+        state.lang === 'zh' ? `已重命名文件夹为「${nextName}」` : `Renamed folder to '${nextName}'.`,
+        'ok',
+      );
+    } catch (err) {
+      if (gen !== state.driveRenameGen) return;
+      if (errEl) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }
+    } finally {
+      if (gen === state.driveRenameGen && renameSubmitBtn) {
+        renameSubmitBtn.disabled = false;
+      }
+    }
+  });
 
   byId('toggle-new-drive-folder-btn').addEventListener('click', () => {
     const f = byId('new-drive-folder-form');
@@ -12321,6 +13308,7 @@ async function refreshAllData() {
     loadCopilotStatus(),
     loadSops(),
     loadAudit(),
+    loadNotifications(),
     isOperatorOrAdmin() ? loadInfraData(true) : Promise.resolve(),
   ]);
 }
@@ -12384,6 +13372,9 @@ function bootstrap() {
       if (actionKind === 'save_doc') loadDocs();
       else if (actionKind === 'create_mail_draft') loadMail();
       else if (actionKind === 'create_kanban_task') loadTasks();
+      else if (actionKind === 'create_calendar_event') loadCalendarEvents();
+      else if (actionKind === 'post_channel_message') loadMessages({ reset: true });
+      scheduleNotificationsRefresh();
     },
   });
   settingsCenter = createSettingsCenter({
@@ -12443,6 +13434,7 @@ function bootstrap() {
   initThemeSwitcher();
   initLanguageToggle();
   initDesktopNotifications();
+  initNotificationsCenter();
   initNavigation();
   initAuthHandlers();
   initTotpHandlers();

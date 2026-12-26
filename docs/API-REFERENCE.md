@@ -67,6 +67,7 @@ This document provides a concise, operator- and integrator-oriented reference fo
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
 | `GET /api/workspace/summary` | Session | Workspace overview counts, modules, and active user context. |
+| `GET /api/notifications` | Session | Returns the authenticated owner's unified `NotificationFeed` (`Cache-Control: private, no-store`; `total_unread`, per-category `counts` for `approvals`, `reminders`, `agent_consents`, `unread_mail`, `mentions`, and up to 50 newest-first `items`). Enforces strict owner & channel-membership isolation and never implicitly marks items read or approved. |
 | `GET /api/search` | Session | CJK + English full-text global search (`?q=`) across channels, messages, mail, drive, docs, tasks, and approvals. |
 | `GET /api/graph/backlinks` | Session | Queries `WorkspaceGraph` entity cross-references (`workgraph://...`). |
 | `GET /api/org/departments` · `POST /api/org/departments` | Session / Admin | Lists or creates organizational departments. |
@@ -109,6 +110,7 @@ This document provides a concise, operator- and integrator-oriented reference fo
 | Method & Path | Auth | Purpose |
 | --- | --- | --- |
 | `GET /api/drive/folders` · `POST /api/drive/folders` | Session | Lists or creates `Company`, `Department`, or `Personal` shared Drive folders. |
+| `PATCH /api/drive/folders/{id}` | Session | Renames a Drive folder (`{ "name": string }`, `1..=120` printable chars), enforcing active member/owner permissions and recording a Cordon audit entry. |
 | `DELETE /api/drive/folders/{id}` | Session | Deletes an empty or permitted Drive folder. |
 | `GET /api/drive/files` · `POST /api/drive/files` | Session | Lists Drive files or registers an uploaded blob in a Drive folder. |
 | `PATCH /api/drive/files/{id}` · `DELETE /api/drive/files/{id}` | Session | Moves/renames or removes a Drive file entry. |
@@ -124,6 +126,7 @@ This document provides a concise, operator- and integrator-oriented reference fo
 | `GET /api/docs` | Session | Lists documents across spaces. |
 | `POST /api/docs/import-markdown` | Session | Imports a Markdown document into structured Workdeck blocks. |
 | `GET /api/docs/{id}` | Session | Reads a document's structured blocks, metadata, and revision number. |
+| `GET /api/docs/{id}/export` | Session | Exports a document as Markdown (`Content-Type: text/markdown; charset=utf-8`, sanitized ASCII fallback + RFC 5987 `filename*` `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`). |
 | `POST /api/docs/{id}/patch` | Session | Applies atomic optimistic-concurrency block edits (`Heading`, `Paragraph`, `Checklist`, `CodeFence`, `Callout`, `EntityEmbed`). |
 | `GET /api/docs/{id}/comments` · `POST /api/docs/{id}/comments` | Session | Lists or adds document review comments. |
 | `GET /api/docs/{id}/history` | Session | Retrieves document revision history. |
@@ -154,6 +157,7 @@ This document provides a concise, operator- and integrator-oriented reference fo
 | `PATCH /api/calendar/events/{id}` · `DELETE /api/calendar/events/{id}` | Session | Reschedules (re-checking room conflicts) or cancels an event. |
 | `POST /api/calendar/events/{id}/rsvp` | Session | Records attendee RSVP (`accepted` / `tentative` / `declined`). |
 | `GET /api/calendar/events/{id}/ics` | Session | Exports an RFC 5545 `.ics` calendar invitation. |
+| `GET /api/calendar/export.ics` | Session | Exports all accessible workspace calendar events as a batch RFC 5545 `.ics` calendar (`text/calendar; charset=utf-8`, CRLF line endings, escaped fields, `Content-Disposition: attachment; filename="workdeck-calendar.ics"`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`). |
 
 ---
 
@@ -236,7 +240,7 @@ The owner-local Agent Thread runtime provides stateful multi-turn execution with
 
 #### Built-in `Cordon L0ReadOnly` Agent Tools
 
-During `POST /api/personal/agent/threads/{id}/turns`, the runtime exposes only these **9 owner-scoped `Cordon L0ReadOnly` tools** (bounded to max 20 secret-free records per call; canonical dot names and `__` OpenAI-function aliases are both accepted; `L3Forbidden` actions are never exposed and any mutating intent emits a suspended `L1/L2` `consent_required` event):
+During `POST /api/personal/agent/threads/{id}/turns`, the runtime exposes only these **10 owner-scoped `Cordon L0ReadOnly` tools** (bounded to max 20 secret-free records per call; canonical dot names and `__` OpenAI-function aliases are both accepted; `L3Forbidden` actions are never exposed and any mutating intent emits a suspended `L1/L2` `consent_required` event):
 
 | Tool Name (`OpenAI Alias`) | Risk Tier | Scope & Purpose |
 | --- | :---: | --- |
@@ -249,13 +253,28 @@ During `POST /api/personal/agent/threads/{id}/turns`, the runtime exposes only t
 | `workspace.search_docs` (`workspace__search_docs`) | `L0ReadOnly` | Searches collaborative workspace wiki documents visible to the signed-in user. |
 | `workspace.list_calendar` (`workspace__list_calendar`) | `L0ReadOnly` | Lists upcoming workspace calendar events (`days_ahead`, `limit`) visible to the signed-in owner. |
 | `workspace.list_approvals` (`workspace__list_approvals`) | `L0ReadOnly` | Lists multi-stage OA approval requests (`status`, `limit`) accessible to the signed-in owner. |
+| `workspace.list_channels` (`workspace__list_channels`) | `L0ReadOnly` | Lists workspace channels and DMs visible to the signed-in owner (public channels or channels/DMs where the owner is a member; never exposes private channels the owner does not belong to), with optional recent messages (`limit`, `include_recent_messages`). |
+
+#### Reviewable Proposed Assistant & Agent Actions (7 Total: `1 L1` + `6 L2`)
+
+Both `propose_action` in `POST /api/personal/agent/threads/{id}/turns` and `POST /api/personal/assistant/run` stage mutations for explicit owner approval (`awaiting_consent` / `ProposedAssistantAction`) and never execute automatically:
+
+| Action `kind` (`ProposedActionKind`) | Risk Tier | Scope & Guardrails |
+| --- | :---: | --- |
+| `create_reminder` (`CreateReminder`) | `L1` | Creates a personal reminder for the signed-in owner (`title`, `due_at`, optional recurrence). |
+| `save_doc` (`SaveDoc`) | `L2` | Saves a structured collaborative document (`title`, `body`, optional `space_id`). |
+| `create_mail_draft` (`CreateMailDraft`) | `L2` | Creates a draft in the signed-in owner's mailbox (`to`, `subject`, `body`). |
+| `create_kanban_task` (`CreateKanbanTask`) | `L2` | Creates a workspace Kanban task (`title`, `description`, `priority`). |
+| `record_opc_cashflow` (`RecordOpcCashflow`) | `L2` | Appends a SHA-256 hash-chained self-recorded internal OPC cashflow entry (`kind`, `amount_minor`, `currency`, `note`). |
+| `create_calendar_event` (`CreateCalendarEvent`) | `L2` | Schedules a workspace calendar event (`title`, `start_at`, `end_at` with `end_at > start_at`, optional `location`, `room`, `description`). |
+| `post_channel_message` (`PostChannelMessage`) | `L2` | Posts a message (`channel_id`, `content` <= 8000 chars) into a workspace channel after verifying owner channel visibility/membership and broadcasting over `/ws/workspace`. |
 
 ### Stage 5 Personal Assistant, Proactive Reminders, Briefings & OPC CRM / Self-Recorded Ledger
 
 | Method & Path | Auth / Risk | Purpose |
 | --- | --- | --- |
 | `POST /api/personal/assistant/run` | Session (`L1`) | Runs the Personal Assistant across 7 daily/OPC task kinds with bounded cross-module context (`notes`, `mail`, `docs`, `tasks`, `calendar`, `opc_deals`) and optional `goal_key` binding (`409 Conflict` fail-closed if bound `G0–G5` goal is unconfirmed, stale, withdrawn, or detached authority rollback is detected). Gracefully falls back offline and returns a persisted `AssistantRun` with pending reviewable action proposals (`ProposedAssistantAction`). |
-| `POST /api/personal/assistant/action` | Session (`L1` / `L2`) | Explicitly approves (executing the action with an audited `receipt_ref`: `CreateReminder`, `SaveDoc`, `CreateMailDraft`, `CreateKanbanTask`, `RecordOpcCashflow`) or rejects a pending proposed action (`404` if not found, `409` if already decided). |
+| `POST /api/personal/assistant/action` | Session (`L1` / `L2`) | Explicitly approves (executing any of the 7 reviewable actions with an audited `receipt_ref`: `CreateReminder` [`L1`] or `SaveDoc`, `CreateMailDraft`, `CreateKanbanTask`, `RecordOpcCashflow`, `CreateCalendarEvent`, `PostChannelMessage` [`L2`]) or rejects a pending proposed action (`404` if not found, `409` if already decided). |
 | `GET /api/personal/briefing` | Session (`L0`) | Returns live daily briefing overview: due/upcoming reminders, today's events, unread mail, open tasks, open OPC deals, self-recorded OPC summary, and recent generated briefings. |
 | `POST /api/personal/briefing/generate` | Session (`L1`) | Generates and persists a morning, evening, or ad-hoc `DailyBriefingRecord` via the resolved assistant model or deterministic offline fallback. |
 | `POST /api/personal/reminders` | Session (`L1`, `201`) | Creates a personal reminder monitored by the 30-second background scheduler (pushing `assistant_reminder_due` events over `/ws/workspace` for browser/native notifications). |

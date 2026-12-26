@@ -185,8 +185,30 @@
             <select id="demo-persona-select" class="select-compact" aria-label="Switch demo persona"></select>
           </div>
 
+          <div id="notif-center-wrap" class="notif-center-wrap">
+            <button type="button" id="notif-bell-btn" class="btn btn-secondary btn-sm notif-bell-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-popover" aria-label="Notifications" title="Notifications">
+              <span aria-hidden="true">&#128276;</span>
+              <span id="notif-bell-badge" class="notif-badge tabular" hidden>0</span>
+            </button>
+            <div id="notif-popover" class="notif-popover" role="dialog" aria-labelledby="notif-popover-title" hidden>
+              <div class="notif-popover-header">
+                <div class="title-row">
+                  <strong id="notif-popover-title" data-i18n="notif.title">Notifications</strong>
+                  <span id="notif-popover-count" class="badge-neutral tabular">0</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="notif-refresh-btn" class="btn btn-secondary btn-xs" data-i18n="common.refresh">Refresh</button>
+                  <button type="button" id="notif-close-btn" class="btn btn-secondary btn-xs" aria-label="Close notifications">&times;</button>
+                </div>
+              </div>
+              <div id="notif-summary-chips" class="notif-summary-chips"></div>
+              <div id="notif-popover-list" class="notif-list"></div>
+              <div id="notif-popover-footer" class="notif-popover-footer muted-text tabular" hidden></div>
+            </div>
+          </div>
+
           <button type="button" id="notify-toggle-btn" class="btn btn-secondary btn-sm" aria-pressed="false" title="Toggle browser notifications for background messages &amp; L2 approvals">
-            <span aria-hidden="true">&#128276;</span>
+            <span aria-hidden="true">&#128266;</span>
             <span id="notify-toggle-label" data-i18n="topbar.notifyOff">Alerts</span>
           </button>
 
@@ -623,8 +645,11 @@
                   </div>
                   <div class="btn-group">
                     <button type="button" id="doc-action-to-omlx-btn" class="btn btn-omlx btn-xs" hidden data-i18n="docs.toOmlxBtn">&#10024; Send to oMLX</button>
+                    <a id="doc-action-export-md-btn" class="btn btn-secondary btn-xs" href="#" hidden data-i18n="docs.exportMdBtn">&#11015; Export .md</a>
                     <div class="segmented-tabs" role="group" aria-label="Document view mode">
                       <button type="button" class="seg-btn" data-doc-tab="blocks" aria-pressed="true" data-i18n="docs.tabBlocks">Blocks</button>
+                      <button type="button" class="seg-btn" data-doc-tab="preview" aria-pressed="false" data-i18n="docs.tabPreview">Preview</button>
+                      <button type="button" class="seg-btn" data-doc-tab="split" aria-pressed="false" data-i18n="docs.tabSplit">Split</button>
                       <button type="button" class="seg-btn" data-doc-tab="raw" aria-pressed="false" data-i18n="docs.tabMarkdown">Markdown</button>
                       <button type="button" class="seg-btn" data-doc-tab="history" aria-pressed="false" data-i18n="docs.tabHistory">History</button>
                     </div>
@@ -634,6 +659,11 @@
                 <div id="doc-patch-banner" class="inline-banner" role="status" hidden></div>
 
                 <div id="doc-blocks-container" class="doc-blocks"></div>
+                <div id="doc-preview-container" class="doc-md-preview pd-ag-md-body" hidden></div>
+                <div id="doc-split-container" class="docs-split-pane" hidden>
+                  <div id="doc-split-blocks" class="doc-blocks"></div>
+                  <div id="doc-split-preview" class="doc-md-preview pd-ag-md-body"></div>
+                </div>
                 <pre id="doc-raw-markdown" class="code-block" hidden></pre>
                 <div id="doc-history-container" class="stack-sm" hidden></div>
 
@@ -987,6 +1017,7 @@
               <p class="view-subtitle" data-i18n="calendar.subtitle">Schedule conflict-checked conference rooms, manage attendee RSVPs, and join live multi-party WebRTC video &amp; screen-share rooms.</p>
             </div>
             <div class="view-actions">
+              <a id="calendar-export-ics-btn" class="btn btn-secondary btn-sm" href="/api/calendar/export.ics" download="workdeck-calendar.ics" data-i18n="calendar.exportIcsBtn">&#11015; Export .ics</a>
               <button type="button" id="instant-meeting-btn" class="btn btn-primary btn-sm" data-i18n="calendar.instantMeeting">Start Instant Video Room</button>
               <button type="button" id="calendar-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="common.refresh">Refresh</button>
             </div>
@@ -2334,14 +2365,58 @@
 
       <div class="field">
         <label class="visually-hidden" for="global-search-input" data-i18n="search.inputLabel">Search query</label>
-        <input id="global-search-input" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-i18n-placeholder="search.inputPlaceholder" placeholder="Type keywords in English or 中文 (e.g., 投屏, panel-room-301, roadmap)...">
+        <input id="global-search-input" type="search" role="combobox" aria-expanded="true" aria-controls="search-results-list" aria-autocomplete="list" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-i18n-placeholder="search.inputPlaceholder" placeholder="Type keywords in English or 中文 (e.g., 投屏, panel-room-301, roadmap)...">
+      </div>
+
+      <div class="palette-hints" aria-hidden="true">
+        <span><kbd class="kbd-hint">&#8593;&#8595;</kbd> <span data-i18n="search.hintNav">Navigate</span></span>
+        <span><kbd class="kbd-hint">&#8629;</kbd> <span data-i18n="search.hintOpen">Open / Run</span></span>
+        <span><kbd class="kbd-hint">Esc</kbd> <span data-i18n="search.hintClose">Close</span></span>
       </div>
 
       <div id="search-results-meta" class="muted-text tabular"></div>
-      <ul id="search-results-list" class="search-results-list"></ul>
+      <ul id="search-results-list" class="search-results-list" role="listbox" aria-label="Search results and quick actions"></ul>
 
       <form method="dialog" class="dialog-actions">
-        <button type="submit" value="close" class="btn btn-secondary" autofocus data-i18n="common.close">Close</button>
+        <button type="submit" value="close" class="btn btn-secondary" data-i18n="common.close">Close</button>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="drive-preview-dialog" class="drive-preview-dialog" closedby="any" aria-labelledby="drive-preview-title">
+    <div class="dialog-shell">
+      <header class="dialog-header drive-preview-header">
+        <div class="title-row drive-preview-title-row">
+          <div class="title-row">
+            <h1 id="drive-preview-title">File Preview</h1>
+            <span id="drive-preview-mime" class="badge-neutral mono"></span>
+            <span id="drive-preview-size" class="badge-neutral tabular"></span>
+          </div>
+          <div class="btn-group">
+            <a id="drive-preview-download" class="btn btn-primary btn-xs" href="#" target="_blank" rel="noopener noreferrer" data-i18n="drive.downloadBtn">Download</a>
+            <button type="button" id="drive-preview-close-btn" class="btn btn-secondary btn-xs" aria-label="Close preview">&times;</button>
+          </div>
+        </div>
+      </header>
+      <div id="drive-preview-stage" class="drive-preview-stage"></div>
+    </div>
+  </dialog>
+
+  <dialog id="drive-rename-dialog" class="drive-rename-dialog" closedby="any" aria-labelledby="drive-rename-title">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <h1 id="drive-rename-title" data-i18n="drive.renameFolderTitle">Rename Folder</h1>
+      </header>
+      <form id="drive-rename-form" class="stack-sm">
+        <div class="field">
+          <label for="drive-rename-input" data-i18n="drive.folderName">Folder Name</label>
+          <input id="drive-rename-input" type="text" required maxlength="120" autocomplete="off" autofocus>
+        </div>
+        <p id="drive-rename-error" class="inline-banner banner-danger" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" id="drive-rename-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="common.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="common.save">Save</button>
+        </div>
       </form>
     </div>
   </dialog>

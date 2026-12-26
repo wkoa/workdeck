@@ -30,6 +30,7 @@ pub mod integrations;
 pub mod lan_drop;
 pub mod mail;
 pub mod messenger;
+pub mod notifications;
 pub mod ops;
 pub mod org;
 pub mod ota;
@@ -79,8 +80,8 @@ pub use authority::{
     AuthorityScopeStatus,
 };
 pub use calendar::{
-    generate_meeting_room_code, AttendeeRsvp, CalendarEvent, CalendarEventUpdate,
-    CreateCalendarEventInput, RsvpStatus,
+    export_calendar_ics, generate_meeting_room_code, AttendeeRsvp, CalendarEvent,
+    CalendarEventUpdate, CreateCalendarEventInput, RsvpStatus,
 };
 pub use copilot::{
     decode_openai_tool_name, encode_openai_tool_name, CopilotReply, WorkdeckCopilot,
@@ -117,6 +118,10 @@ pub use messenger::{
     extract_mentions, mark_message_read_on, paginate_messages, AttachmentRef, BlobMetadata,
     Channel, ChannelKind, ChannelUpdate, ChatMessage, PostMessageInput,
     DEFAULT_ENGINEERING_CHANNEL, DEFAULT_GENERAL_CHANNEL, MAX_MESSAGE_PAGE_LIMIT,
+};
+pub use notifications::{
+    NotificationCounts, NotificationFeed, NotificationKind, NotificationSeverity,
+    UnifiedNotificationItem, MAX_NOTIFICATION_ITEMS,
 };
 pub use ops::{
     register_ops_actions, InventorySource, OpcOpsEngine, OperationsSnapshot, OpsOverview,
@@ -1823,6 +1828,31 @@ impl WorkdeckState {
         ws.cancel_calendar_event(event_id)
     }
 
+    /// Exports all scheduled workspace calendar events as an RFC 5545 `VCALENDAR` (`.ics`) payload.
+    pub fn export_calendar_ics(&self) -> Result<String, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let events = ws.list_calendar_events(None, None, None);
+        Ok(export_calendar_ics(&events))
+    }
+
+    /// Aggregates owner-scoped actionable unread notifications across OA approvals,
+    /// due personal reminders, pending `L1/L2` agent consents, unread owner mailbox
+    /// messages, and unread `@mentions` in channels visible to `owner`.
+    pub fn list_notifications(
+        &self,
+        owner: &str,
+        now: DateTime<Utc>,
+    ) -> Result<NotificationFeed, WorkdeckError> {
+        let ws = self
+            .workspace
+            .read()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        Ok(ws.list_notifications(owner, now))
+    }
+
     /// Checks whether conference room `panel_id` is currently occupied by a scheduled meeting at `now`.
     pub fn is_room_currently_in_meeting(
         &self,
@@ -2442,6 +2472,48 @@ impl WorkdeckState {
             .read()
             .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
         Ok(ws.list_drive_folders(scope, parent_id))
+    }
+
+    /// Renames a Shared Team Drive folder after validating `1..=120` printable characters
+    /// and enforcing active member/owner permissions, recording a Cordon SHA-256 audit entry
+    /// atomically (rolling back the rename if audit recording fails).
+    pub fn rename_drive_folder(
+        &self,
+        actor_id: &str,
+        folder_id: &str,
+        new_name: String,
+    ) -> Result<DriveFolder, WorkdeckError> {
+        let mut ws = self
+            .workspace
+            .write()
+            .map_err(|_| WorkdeckError::Internal("workspace lock poisoned".into()))?;
+        let (updated, previous_name, principal_id) =
+            ws.rename_drive_folder(actor_id, folder_id, new_name)?;
+        let params_digest = match canonical_json_digest(&serde_json::json!({
+            "folder_id": updated.id,
+            "previous_name": previous_name,
+            "new_name": updated.name,
+            "scope": updated.scope,
+        })) {
+            Ok(digest) => digest,
+            Err(err) => {
+                ws.rollback_drive_folder_name(&updated.id, previous_name);
+                return Err(err.into());
+            }
+        };
+        if let Err(err) = self.audit_log.record_event(AuditEvent {
+            principal_id,
+            agent_id: None,
+            action: "office.drive.folder.rename".into(),
+            risk_tier: Some(RiskTier::L1ReversibleDraft),
+            params_digest,
+            consent_nonce: None,
+            outcome: AuditOutcome::Allowed,
+        }) {
+            ws.rollback_drive_folder_name(&updated.id, previous_name);
+            return Err(err.into());
+        }
+        Ok(updated)
     }
 
     /// Deletes an empty Shared Team Drive folder.
@@ -5681,6 +5753,324 @@ mod tests {
 
         let restored_desk = restored.personal_desk("user-bob")?;
         assert_eq!(restored_desk.preferences, updated_prefs);
+        Ok(())
+    }
+
+    #[test]
+    fn notifications_feed_enforces_owner_and_private_channel_isolation_and_read_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let now = Utc::now();
+        let alice = "user-alice";
+        let bob = "user-bob";
+
+        // 1. Approval awaiting Alice.
+        let appr = state.submit_approval(SubmitApprovalInput {
+            template_id: "tpl-expense".into(),
+            category: ApprovalCategory::Expense,
+            title: "Server Rack PSU Reimbursement".into(),
+            requester_id: bob.into(),
+            fields: std::collections::BTreeMap::from([("amount".into(), "900".into())]),
+            attachments: Vec::new(),
+            stages: vec![ApprovalStageInput {
+                label: "Owner Sign-off".into(),
+                approver_id: alice.into(),
+            }],
+        })?;
+
+        // 2. Due personal reminder for Alice.
+        let rem = state.create_personal_reminder(
+            alice,
+            CreateReminderInput {
+                title: "Submit quarterly tax filing".into(),
+                notes: "Due today".into(),
+                due_at: now - chrono::Duration::hours(2),
+                recurrence: ReminderRecurrence::Once,
+                source_ref: None,
+            },
+            |_| Ok(()),
+        )?;
+
+        // 3. Pending L2 agent consent on Alice's thread.
+        let thread =
+            state.create_agent_thread(alice, "Daily Ops".into(), None, None, |_| Ok(()))?;
+        let _ = state.register_thread_proposed_action(
+            alice,
+            &thread.id,
+            "call-cal-1".into(),
+            "local_omlx".into(),
+            "Schedule review".into(),
+            "Create calendar event: Pilot Review".into(),
+            ProposedActionKind::CreateCalendarEvent {
+                title: "Pilot Review".into(),
+                start_at: now + chrono::Duration::hours(2),
+                end_at: now + chrono::Duration::hours(3),
+                location: "Room 301".into(),
+                room: None,
+                description: "Agenda".into(),
+            },
+            |_| Ok(()),
+        )?;
+
+        // 4. Unread mail delivered to Alice.
+        let _ = state.deliver_system_mail(
+            Some(alice),
+            "noreply@example.com",
+            "alice@example.com",
+            "Unread Invoice Notice",
+            "Please review your invoice.",
+            None,
+        )?;
+
+        // 5. Public mention for Alice, plus a private-channel mention targeting @bob where Bob is NOT a member.
+        let _ = state.post_message(
+            DEFAULT_GENERAL_CHANNEL.into(),
+            "bob@example.com".into(),
+            "Hey @alice please check the roadmap!".into(),
+            None,
+        )?;
+        let secret_ch = state.create_channel(
+            "secret-exec".into(),
+            "Alice only".into(),
+            ChannelKind::Private,
+            vec![alice.into()],
+            alice.into(),
+        )?;
+        let _ = state.post_message(
+            secret_ch.name.clone(),
+            "alice@example.com".into(),
+            "Discussing @bob confidentially without Bob".into(),
+            None,
+        )?;
+
+        let feed_a1 = state.list_notifications(alice, now)?;
+        assert!(feed_a1.counts.approvals >= 1);
+        assert_eq!(feed_a1.counts.reminders, 1);
+        assert_eq!(feed_a1.counts.agent_consents, 1);
+        assert!(feed_a1.counts.unread_mail >= 1);
+        assert!(feed_a1.counts.mentions >= 1);
+        assert_eq!(
+            feed_a1.total_unread,
+            feed_a1.counts.approvals
+                + feed_a1.counts.reminders
+                + feed_a1.counts.agent_consents
+                + feed_a1.counts.unread_mail
+                + feed_a1.counts.mentions
+        );
+        assert!(feed_a1.items.len() <= MAX_NOTIFICATION_ITEMS);
+        assert!(feed_a1
+            .items
+            .iter()
+            .any(|i| i.kind == NotificationKind::Approval && i.target_id == appr.id));
+        assert!(feed_a1
+            .items
+            .iter()
+            .any(|i| i.kind == NotificationKind::Reminder && i.target_id == rem.id.to_string()));
+        assert!(feed_a1
+            .items
+            .iter()
+            .any(|i| i.kind == NotificationKind::AgentConsent && i.target_id == thread.id));
+
+        // Reading notifications must NEVER implicitly mark anything read or approved.
+        let feed_a2 = state.list_notifications(alice, now)?;
+        assert_eq!(feed_a1, feed_a2);
+
+        // Bob must NEVER see Alice's reminder, agent consent, mail, or private-channel mention!
+        let feed_bob = state.list_notifications(bob, now)?;
+        assert_eq!(feed_bob.counts.reminders, 0);
+        assert_eq!(feed_bob.counts.agent_consents, 0);
+        let bob_json = serde_json::to_string(&feed_bob)?;
+        assert!(!bob_json.contains("Submit quarterly tax filing"));
+        assert!(!bob_json.contains("Create calendar event: Pilot Review"));
+        assert!(!bob_json.contains("Unread Invoice Notice"));
+        assert!(!bob_json.contains("Discussing @bob confidentially"));
+        assert!(!bob_json.contains(&secret_ch.id));
+        Ok(())
+    }
+
+    #[test]
+    fn calendar_ics_batch_export_and_drive_folder_rename_enforce_permissions_and_audit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let ics = state.export_calendar_ics()?;
+        assert!(ics.starts_with("BEGIN:VCALENDAR\r\n"));
+        assert!(ics.ends_with("END:VCALENDAR\r\n"));
+        assert!(ics.contains("BEGIN:VEVENT\r\n"));
+
+        // Active member/owner can rename a Company folder and emits a Cordon audit event.
+        let before_audit = state.audit_log().len()?;
+        let folder = state.create_drive_folder(
+            "Q1 Specs".into(),
+            None,
+            DriveScope::Company,
+            None,
+            "user-alice".into(),
+        )?;
+        let renamed =
+            state.rename_drive_folder("user-alice", &folder.id, "Q1 Final Specs".into())?;
+        assert_eq!(renamed.name, "Q1 Final Specs");
+        assert_eq!(state.audit_log().len()?, before_audit + 1);
+        assert!(state.audit_log().verify_chain()?);
+
+        // Validation: empty, control chars, >120 chars, and duplicate sibling rejected.
+        assert!(matches!(
+            state.rename_drive_folder("user-alice", &folder.id, "   ".into()),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            state.rename_drive_folder("user-alice", &folder.id, "Bad\nName".into()),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            state.rename_drive_folder("user-alice", &folder.id, "a".repeat(121)),
+            Err(WorkdeckError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            state.rename_drive_folder("user-alice", &folder.id, "Company Shared".into()),
+            Err(WorkdeckError::Conflict(_))
+        ));
+
+        // Personal folder isolation: neither a Member nor an Admin non-owner can rename another user's Personal folder.
+        let bob = state.create_user(
+            "carol-member@example.com".into(),
+            "Carol Member".into(),
+            "Engineer".into(),
+            None,
+            UserRole::Member,
+            "test-hash".into(),
+        )?;
+        let other_admin = state.create_user(
+            "dan-admin@example.com".into(),
+            "Dan Admin".into(),
+            "Administrator".into(),
+            None,
+            UserRole::Admin,
+            "test-hash".into(),
+        )?;
+        let guest = state.create_user(
+            "guest-user@example.com".into(),
+            "Guest User".into(),
+            "External Guest".into(),
+            None,
+            UserRole::Guest,
+            "test-hash".into(),
+        )?;
+        let alice_personal = state.create_drive_folder(
+            "Alice Private".into(),
+            None,
+            DriveScope::Personal,
+            None,
+            "user-alice".into(),
+        )?;
+        assert!(matches!(
+            state.rename_drive_folder(&bob.id, &alice_personal.id, "Hijacked".into()),
+            Err(WorkdeckError::Forbidden(_))
+        ));
+        assert!(matches!(
+            state.rename_drive_folder(&other_admin.id, &alice_personal.id, "Admin Hijack".into()),
+            Err(WorkdeckError::Forbidden(_))
+        ));
+        assert!(matches!(
+            state.rename_drive_folder(&guest.id, &folder.id, "Guest Rename".into()),
+            Err(WorkdeckError::Forbidden(_))
+        ));
+        let own_renamed = state.rename_drive_folder(
+            "user-alice",
+            &alice_personal.id,
+            "Alice Private 2026".into(),
+        )?;
+        assert_eq!(own_renamed.name, "Alice Private 2026");
+        Ok(())
+    }
+
+    #[test]
+    fn colliding_private_channel_id_never_leaks_mentions_or_recent_messages_into_visible_channel(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = WorkdeckState::with_demo_seed()?;
+        let alice = "user-alice";
+        let bob = "user-bob";
+
+        // Simulate a snapshot where a non-visible private channel has an exact `id` colliding
+        // with a visible public channel's normalized slug/name (`#collision-slug`).
+        let mut snap = state.export_snapshot()?;
+        let now = Utc::now();
+        snap.channels.push(Channel {
+            id: "pub-collision".into(),
+            name: "#collision-slug".into(),
+            topic: "Public channel".into(),
+            kind: ChannelKind::Public,
+            member_ids: vec![alice.into(), bob.into()],
+            created_by: alice.into(),
+            created_at: now,
+        });
+        snap.channels.push(Channel {
+            id: "collision-slug".into(),
+            name: "#private-collision-only".into(),
+            topic: "Private Alice-only channel".into(),
+            kind: ChannelKind::Private,
+            member_ids: vec![alice.into()],
+            created_by: alice.into(),
+            created_at: now,
+        });
+        snap.messages.push(ChannelMessage {
+            id: "msg-private-collision".into(),
+            channel: "collision-slug".into(),
+            author: "alice@example.com".into(),
+            body: "Secret @bob private collision payload".into(),
+            created_at: now,
+            card: None,
+            author_id: Some(alice.into()),
+            thread_root_id: None,
+            reply_count: 0,
+            reactions: std::collections::BTreeMap::new(),
+            attachments: Vec::new(),
+            mentions: vec!["bob".into()],
+            edited_at: None,
+            deleted: false,
+            read_by: std::collections::BTreeSet::from([alice.to_owned()]),
+        });
+        state.restore_from_snapshot(snap)?;
+
+        // Bob MUST NOT receive a notification for the private channel's @mention.
+        let bob_notifs = state.list_notifications(bob, now)?;
+        let bob_notifs_json = serde_json::to_string(&bob_notifs)?;
+        assert!(!bob_notifs_json.contains("Secret @bob private collision payload"));
+        assert!(!bob_notifs_json.contains("msg-private-collision"));
+
+        // Bob MUST NOT see the private channel's message inside `#collision-slug` via workspace.list_channels!
+        let bob_channels = state.execute_l0_agent_tool(
+            bob,
+            "workspace.list_channels",
+            &serde_json::json!({ "limit": 20, "include_recent_messages": true }),
+        )?;
+        let bob_ch_json = serde_json::to_string(&bob_channels.data)?;
+        assert!(!bob_ch_json.contains("Secret @bob private collision payload"));
+        assert!(!bob_ch_json.contains("msg-private-collision"));
+
+        // Alice (member of the private channel) still sees it strictly on the private channel.
+        let alice_channels = state.execute_l0_agent_tool(
+            alice,
+            "workspace.list_channels",
+            &serde_json::json!({ "limit": 20, "include_recent_messages": true }),
+        )?;
+        let priv_ch = alice_channels.data["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["id"] == "collision-slug");
+        assert_eq!(
+            priv_ch.and_then(|c| c["recent_messages"][0]["id"].as_str()),
+            Some("msg-private-collision")
+        );
+        let pub_ch = alice_channels.data["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["id"] == "pub-collision");
+        assert_eq!(
+            pub_ch.and_then(|c| c["recent_messages"].as_array().map(Vec::len)),
+            Some(0)
+        );
         Ok(())
     }
 }

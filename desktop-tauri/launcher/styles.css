@@ -588,6 +588,39 @@ code {
   gap: 0.45rem 0.6rem;
 }
 
+.prefs-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-block-size: 40px;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.prefs-toggle:hover {
+  border-color: var(--accent);
+}
+
+.prefs-toggle input[type="checkbox"] {
+  inline-size: 1.05rem;
+  block-size: 1.05rem;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.prefs-toggle input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+}
+
 /* Compact Local oMLX Agent Status card */
 .omlx-card {
   container-type: inline-size;

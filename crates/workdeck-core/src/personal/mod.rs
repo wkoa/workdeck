@@ -802,6 +802,10 @@ impl Desk {
 }
 
 impl PersonalState {
+    pub(crate) fn owner_desk(&self, owner: &str) -> Option<&Desk> {
+        self.owners.get(owner)
+    }
+
     pub(crate) fn redact_secrets(&mut self) {
         for desk in self.owners.values_mut() {
             desk.omlx.api_key = None;

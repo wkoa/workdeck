@@ -1615,6 +1615,12 @@ pub(super) async fn assistant_action(
         return resp;
     }
 
+    let _run_guard = state
+        .personal
+        .thread_lock(&auth.user.id, &format!("run:{}", req.run_id))
+        .lock_owned()
+        .await;
+
     let desk = match state.core.personal_desk(&auth.user.id) {
         Ok(d) => d,
         Err(err) => return map_workdeck_error(err),
@@ -1642,7 +1648,7 @@ pub(super) async fn assistant_action(
         );
     }
 
-    let risk_tier = if proposed.risk_tier == "L1" {
+    let risk_tier = if proposed.action.risk_tier() == "L1" {
         RiskTier::L1ReversibleDraft
     } else {
         RiskTier::L2HumanConsent
@@ -1676,6 +1682,31 @@ pub(super) async fn assistant_action(
             },
         );
         return private_json(json!(decided));
+    }
+
+    // Fail-closed detached `--authority-dir` + optional bound G0-G5 goal chain re-verification.
+    if let Err(err) = agent_runtime::verify_goal_and_anchor_fail_closed(
+        &state.core,
+        state.authority_anchor.as_ref(),
+        &auth.user.id,
+        run.goal_key,
+        true,
+    ) {
+        record_stage5_audit(
+            &state,
+            &auth.user.id,
+            "personal.assistant.action.approve",
+            risk_tier,
+            &json!({
+                "run_id": req.run_id,
+                "action_id": req.action_id,
+                "blocked": true,
+            }),
+            AuditOutcome::Denied {
+                reason: err.to_string(),
+            },
+        );
+        return map_workdeck_error(err);
     }
 
     let exec_result =
@@ -1713,7 +1744,7 @@ pub(super) async fn assistant_action(
             private_json(json!(decided))
         }
         Err(exec_err) => {
-            let err_msg: String = exec_err.to_string().chars().take(1_000).collect();
+            let err_msg: String = exec_err.public_message.chars().take(1_000).collect();
             let decided = match state.core.decide_personal_assistant_action(
                 &auth.user.id,
                 req.run_id,
@@ -1726,6 +1757,10 @@ pub(super) async fn assistant_action(
                 Ok(a) => a,
                 Err(err) => return map_workdeck_error(err),
             };
+            let audit_outcome = match exec_err.audit_denied_reason {
+                Some(reason) => AuditOutcome::Denied { reason },
+                None => AuditOutcome::Failed { error: err_msg },
+            };
             record_stage5_audit(
                 &state,
                 &auth.user.id,
@@ -1736,11 +1771,96 @@ pub(super) async fn assistant_action(
                     "action_id": req.action_id,
                     "risk_tier": decided.risk_tier,
                 }),
-                AuditOutcome::Failed { error: err_msg },
+                audit_outcome,
             );
             private_json(json!(decided))
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ApprovedActionFailure {
+    pub(super) public_message: String,
+    pub(super) audit_denied_reason: Option<String>,
+}
+
+impl From<WorkdeckError> for ApprovedActionFailure {
+    fn from(err: WorkdeckError) -> Self {
+        let audit_denied_reason = match &err {
+            WorkdeckError::Forbidden(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        Self {
+            public_message: err.to_string(),
+            audit_denied_reason,
+        }
+    }
+}
+
+fn resolve_visible_channel_for_post(
+    core: &WorkdeckState,
+    owner: &str,
+    raw_target: &str,
+) -> Result<workdeck_core::Channel, ApprovedActionFailure> {
+    let target = raw_target.trim();
+    if target.is_empty() {
+        return Err(WorkdeckError::InvalidInput("channel_id must not be empty".into()).into());
+    }
+    let all_channels = core.list_all_channels()?;
+    let visible = core.list_channels_for_user(owner)?;
+    let visible_ids: BTreeSet<&str> = visible.iter().map(|c| c.id.as_str()).collect();
+
+    // 1. Collision-safe exact ID check across all channels first.
+    if let Some(exact) = all_channels.iter().find(|c| c.id == target) {
+        if visible_ids.contains(exact.id.as_str()) {
+            return Ok(exact.clone());
+        }
+        return Err(ApprovedActionFailure {
+            public_message: "channel not found or inaccessible".to_owned(),
+            audit_denied_reason: Some("private_or_direct_channel_not_member".to_owned()),
+        });
+    }
+
+    // 2. Reject empty normalized slugs (e.g. "#" or "###").
+    let target_slug = normalize_channel_slug(target);
+    if target_slug.is_empty() {
+        return Err(WorkdeckError::InvalidInput(
+            "channel_id must contain a non-empty channel name or id".into(),
+        )
+        .into());
+    }
+
+    // 3. Collect ALL visible non-ID matches and reject ambiguous matches fail-closed.
+    let matches_slug = |c: &&workdeck_core::Channel| {
+        let name_slug = normalize_channel_slug(&c.name);
+        let id_slug = normalize_channel_slug(&c.id);
+        c.name.eq_ignore_ascii_case(target)
+            || (!name_slug.is_empty() && name_slug == target_slug)
+            || (!id_slug.is_empty() && id_slug == target_slug)
+    };
+    let visible_matches: Vec<&workdeck_core::Channel> =
+        visible.iter().filter(matches_slug).collect();
+    if visible_matches.len() > 1 {
+        return Err(WorkdeckError::InvalidInput(
+            "ambiguous channel target; specify exact channel id".into(),
+        )
+        .into());
+    }
+    if let Some(single) = visible_matches.first() {
+        return Ok((*single).clone());
+    }
+
+    // 4. Indistinguishable external error for nonexistent vs unjoined private/DM channels
+    //    (preventing existence probing while recording exact denial reason in server-side Cordon audit).
+    let hidden_matched = all_channels
+        .iter()
+        .filter(|c| !visible_ids.contains(c.id.as_str()))
+        .any(|c| matches_slug(&c));
+    Err(ApprovedActionFailure {
+        public_message: "channel not found or inaccessible".to_owned(),
+        audit_denied_reason: hidden_matched
+            .then(|| "private_or_direct_channel_not_member".to_owned()),
+    })
 }
 
 fn execute_approved_assistant_action(
@@ -1748,7 +1868,8 @@ fn execute_approved_assistant_action(
     auth: &AuthenticatedUser,
     run_id: Uuid,
     action: &ProposedActionKind,
-) -> Result<(String, Option<Value>), WorkdeckError> {
+) -> Result<(String, Option<Value>), ApprovedActionFailure> {
+    action.validate()?;
     match action {
         ProposedActionKind::CreateReminder {
             title,
@@ -1894,6 +2015,74 @@ fn execute_approved_assistant_action(
             Ok((
                 format!("opc_cashflow:{}#seq-{}", entry.id, entry.sequence),
                 None,
+            ))
+        }
+        ProposedActionKind::CreateCalendarEvent {
+            title,
+            start_at,
+            end_at,
+            location,
+            room,
+            description,
+        } => {
+            let loc_trimmed = location.trim();
+            let desc_trimmed = description.trim();
+            let full_description = if loc_trimmed.is_empty() || desc_trimmed.contains(loc_trimmed) {
+                desc_trimmed.to_owned()
+            } else if desc_trimmed.is_empty() {
+                format!("Location: {loc_trimmed}")
+            } else {
+                format!("Location: {loc_trimmed}\n\n{desc_trimmed}")
+            };
+            let room_panel_id = room
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+
+            let event = state.core.create_calendar_event(CreateCalendarEventInput {
+                title: title.clone(),
+                description: full_description,
+                organizer_id: auth.user.id.clone(),
+                attendee_ids: Vec::new(),
+                start_at: *start_at,
+                end_at: *end_at,
+                room_panel_id,
+                meeting_room_code: None,
+            })?;
+            let ws_event = json!({
+                "type": "calendar_updated",
+                "action": "created",
+                "event_id": event.id,
+                "event": event,
+            });
+            Ok((format!("calendar_event:{}", event.id), Some(ws_event)))
+        }
+        ProposedActionKind::PostChannelMessage {
+            channel_id,
+            content,
+        } => {
+            let visible_channel =
+                resolve_visible_channel_for_post(&state.core, &auth.user.id, channel_id)?;
+            let message = state.core.post_message_full(PostMessageInput {
+                channel: visible_channel.id.clone(),
+                author: auth.user.email.clone(),
+                author_id: Some(auth.user.id.clone()),
+                body: content.clone(),
+                thread_root_id: None,
+                attachments: Vec::new(),
+                card: None,
+            })?;
+            let ws_event = (visible_channel.kind == ChannelKind::Public).then(|| {
+                json!({
+                    "type": "message_created",
+                    "channel": message.channel,
+                    "message": message,
+                })
+            });
+            Ok((
+                format!("message:{}:{}", message.channel, message.id),
+                ws_event,
             ))
         }
     }

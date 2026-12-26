@@ -24,11 +24,14 @@ use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue as WsHeaderValue;
 use uuid::Uuid;
 use workdeck_server::app::{bind_and_prepare, ServerConfig};
 use workdeck_server::outbound::send_http_request_stream;
@@ -510,6 +513,112 @@ async fn spawn_streaming_agent_mock(
                             return;
                         }
 
+                        if !has_tool_msg && last_user.contains("CHECK_LIST_CHANNELS") {
+                            let _ = tx
+                                .send(Ok(Event::default().data(
+                                    json!({
+                                        "model": "qwen3-35b-a3b-local",
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {
+                                                "tool_calls": [{
+                                                    "index": 0,
+                                                    "id": "call_channels_1",
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": "workspace__list_channels",
+                                                        "arguments": "{\"include_recent_messages\":true}"
+                                                    }
+                                                }]
+                                            }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )))
+                                .await;
+                            let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                            return;
+                        }
+
+                        if last_user.contains("PROPOSE_CALENDAR_EVENT") {
+                            let start_at = (Utc::now() + chrono::Duration::hours(5)).to_rfc3339();
+                            let end_at = (Utc::now() + chrono::Duration::hours(6)).to_rfc3339();
+                            let args = json!({
+                                "summary": "Schedule V4.0 Architecture Review",
+                                "action": {
+                                    "kind": "create_calendar_event",
+                                    "title": "V4.0 Architecture Review",
+                                    "start_at": start_at,
+                                    "end_at": end_at,
+                                    "location": "Boardroom East",
+                                    "room": "panel-room-301",
+                                    "description": "Review 10 L0 tools and 7 governed actions"
+                                }
+                            })
+                            .to_string();
+                            let _ = tx
+                                .send(Ok(Event::default().data(
+                                    json!({
+                                        "model": "qwen3-35b-a3b-local",
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {
+                                                "tool_calls": [{
+                                                    "index": 0,
+                                                    "id": "call_cal_prop_1",
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": "propose_action",
+                                                        "arguments": args
+                                                    }
+                                                }]
+                                            }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )))
+                                .await;
+                            let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                            return;
+                        }
+
+                        if let Some(rest) = last_user.split("PROPOSE_CHANNEL_MSG:").nth(1) {
+                            let target_ch = rest.split_whitespace().next().unwrap_or("general");
+                            let args = json!({
+                                "summary": format!("Post status update to {target_ch}"),
+                                "action": {
+                                    "kind": "post_channel_message",
+                                    "channel_id": target_ch,
+                                    "content": "Approved L2 status update from Agent Thread."
+                                }
+                            })
+                            .to_string();
+                            let _ = tx
+                                .send(Ok(Event::default().data(
+                                    json!({
+                                        "model": "qwen3-35b-a3b-local",
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {
+                                                "tool_calls": [{
+                                                    "index": 0,
+                                                    "id": "call_ch_post_1",
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": "propose_action",
+                                                        "arguments": args
+                                                    }
+                                                }]
+                                            }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )))
+                                .await;
+                            let _ = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                            return;
+                        }
+
                         if !has_tool_msg && last_user.contains("CHECK_NINE_TOOLS") {
                             let _ = tx
                                 .send(Ok(Event::default().data(
@@ -690,6 +799,10 @@ async fn streaming_agent_thread_executes_iterative_l0_tools_and_omits_default_pa
     assert!(openapi["paths"]["/api/personal/agent/threads/{id}/receipt"].is_object());
     assert!(openapi["paths"]["/api/personal/agent/threads/{id}/replay"].is_object());
     assert!(openapi["paths"]["/api/personal/pilot/evidence-pack"]["get"].is_object());
+    assert!(openapi["paths"]["/api/notifications"]["get"].is_object());
+    assert!(openapi["paths"]["/api/docs/{id}/export"]["get"].is_object());
+    assert!(openapi["paths"]["/api/calendar/export.ics"]["get"].is_object());
+    assert!(openapi["paths"]["/api/drive/folders/{id}"]["patch"].is_object());
 
     // Start streaming mock oMLX server & configure owner model with follow_provider_defaults = true.
     let recorder = Arc::new(Mutex::new(StreamMockRecorder::default()));
@@ -755,7 +868,7 @@ async fn streaming_agent_thread_executes_iterative_l0_tools_and_omits_default_pa
     )
     .await?;
 
-    // List threads -> confirms all 9 L0 tools advertised.
+    // List threads -> confirms all 10 L0 tools advertised.
     let list_resp = http_req(
         server.addr,
         "GET",
@@ -769,7 +882,7 @@ async fn streaming_agent_thread_executes_iterative_l0_tools_and_omits_default_pa
         .as_array()
         .ok_or("missing tools")?
         .clone();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     for expected_tool in [
         "personal.search_notes",
         "personal.list_tasks",
@@ -780,6 +893,7 @@ async fn streaming_agent_thread_executes_iterative_l0_tools_and_omits_default_pa
         "workspace.list_calendar",
         "workspace.list_approvals",
         "personal.pilot_status",
+        "workspace.list_channels",
     ] {
         assert!(
             tools.iter().any(|t| t["name"] == expected_tool),
@@ -2123,8 +2237,8 @@ async fn nine_l0_tools_formatted_opc_currency_calendar_approvals_and_pilot_statu
             .ok_or("missing tools schema")?;
         assert_eq!(
             tools_sent.len(),
-            10,
-            "expected 9 L0 tools + 1 propose_action"
+            11,
+            "expected 10 L0 tools + 1 propose_action"
         );
         let sys_prompt = first_req["messages"][0]["content"]
             .as_str()
@@ -2134,6 +2248,7 @@ async fn nine_l0_tools_formatted_opc_currency_calendar_approvals_and_pilot_statu
         assert!(sys_prompt.contains("workspace__list_calendar"));
         assert!(sys_prompt.contains("workspace__list_approvals"));
         assert!(sys_prompt.contains("personal__pilot_status"));
+        assert!(sys_prompt.contains("workspace__list_channels"));
     }
 
     // Offline deterministic fallback keyword routing for the 3 new tools (ZH + EN keywords).
@@ -2677,6 +2792,1266 @@ async fn guided_v4_pilot_evidence_pack_verifies_digest_live_authority_anchor_zer
         Some("attachment; filename=\"workdeck-pilot-evidence-pack.json\"")
     );
     assert_eq!(dl_resp.json()?["pack_digest"], digest);
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn tenth_l0_channels_tool_and_l2_calendar_event_and_channel_message_actions_enforce_private_channel_isolation(
+) -> TestResult {
+    let server = spawn_server(None, None).await?;
+    let alice_cookie = setup_owner(server.addr).await?;
+    let alice_hdr = [("Cookie", alice_cookie.as_str())];
+
+    let recorder = Arc::new(Mutex::new(StreamMockRecorder::default()));
+    let (mock_addr, mock_task) = spawn_streaming_agent_mock(Arc::clone(&recorder)).await?;
+
+    // Configure company-default model (locking personal overrides for members and opting Alice into company_default)
+    // so both Alice (Owner) and Bob (Member) deterministically hit `mock_addr` rather than host port 8000.
+    let org_cfg = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/org-defaults",
+        &alice_hdr,
+        Some(&json!({
+            "allow_personal_model_override": false,
+            "default_model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "base_url": format!("http://{mock_addr}"),
+                "model": "qwen3-35b-a3b-local"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(org_cfg.status, 200);
+
+    let alice_model_cfg = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &alice_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "company_default",
+                "enabled": true
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(alice_model_cfg.status, 200);
+
+    // Invite Member Bob.
+    let bob_inv = http_req(
+        server.addr,
+        "POST",
+        "/api/org/invites",
+        &alice_hdr,
+        Some(&json!({ "email": "bob@example.com", "role": "member" })),
+    )
+    .await?;
+    assert_eq!(bob_inv.status, 201);
+    let bob_code = bob_inv.json()?["invite"]["code"]
+        .as_str()
+        .ok_or("bob invite code")?
+        .to_owned();
+    let bob_reg = http_req(
+        server.addr,
+        "POST",
+        "/api/auth/register",
+        &[],
+        Some(&json!({
+            "invite_code": bob_code,
+            "display_name": "Bob Member",
+            "email": "bob@example.com",
+            "password": format!("pw-bob-{}", Uuid::new_v4())
+        })),
+    )
+    .await?;
+    assert_eq!(bob_reg.status, 201);
+    let bob_cookie = extract_cookie(&bob_reg)?;
+    let bob_hdr = [("Cookie", bob_cookie.as_str())];
+
+    // Alice creates an Alice-only private channel and posts a confidential message,
+    // plus posts a visible message in #general.
+    let priv_ch_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/channels",
+        &alice_hdr,
+        Some(&json!({
+            "name": "exec-confidential",
+            "topic": "Board-only strategy",
+            "kind": "private"
+        })),
+    )
+    .await?;
+    assert_eq!(priv_ch_resp.status, 201);
+    let priv_ch_id = priv_ch_resp.json()?["channel"]["id"]
+        .as_str()
+        .ok_or("priv channel id")?
+        .to_owned();
+
+    let priv_msg = http_req(
+        server.addr,
+        "POST",
+        "/api/messages",
+        &alice_hdr,
+        Some(&json!({
+            "channel": priv_ch_id,
+            "body": "TOP_SECRET_EXEC_MEMO_DO_NOT_LEAK"
+        })),
+    )
+    .await?;
+    assert_eq!(priv_msg.status, 201);
+
+    let pub_msg = http_req(
+        server.addr,
+        "POST",
+        "/api/messages",
+        &alice_hdr,
+        Some(&json!({
+            "channel": "general",
+            "body": "Welcome team to the Q2 sprint!"
+        })),
+    )
+    .await?;
+    assert_eq!(pub_msg.status, 201);
+
+    // 1. Alice runs `workspace.list_channels` -> sees BOTH #general and private #exec-confidential.
+    let alice_thread = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/agent/threads",
+        &alice_hdr,
+        Some(&json!({ "title": "Alice Channels & Actions" })),
+    )
+    .await?
+    .json()?["thread"]["id"]
+        .as_str()
+        .ok_or("alice thread id")?
+        .to_owned();
+
+    let (st_a_ch, _, raw_a_ch, ev_a_ch) = post_sse_turn(
+        server.addr,
+        &alice_cookie,
+        &alice_thread,
+        &json!({ "message": "CHECK_LIST_CHANNELS" }),
+    )
+    .await?;
+    assert_eq!(st_a_ch, 200);
+    assert!(raw_a_ch.contains("exec-confidential"));
+    assert!(raw_a_ch.contains("TOP_SECRET_EXEC_MEMO_DO_NOT_LEAK"));
+    assert!(ev_a_ch
+        .iter()
+        .any(|e| e.event == "tool_result" && e.data["tool_name"] == "workspace.list_channels"));
+
+    // 2. Bob runs `workspace.list_channels` -> sees #general, ZERO leakage of #exec-confidential!
+    let bob_thread = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/agent/threads",
+        &bob_hdr,
+        Some(&json!({ "title": "Bob Channel Isolation Thread" })),
+    )
+    .await?
+    .json()?["thread"]["id"]
+        .as_str()
+        .ok_or("bob thread id")?
+        .to_owned();
+
+    let (st_b_ch, _, raw_b_ch, ev_b_ch) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": "CHECK_LIST_CHANNELS" }),
+    )
+    .await?;
+    assert_eq!(st_b_ch, 200);
+    let bob_ch_res = &ev_b_ch
+        .iter()
+        .find(|e| e.event == "tool_result" && e.data["tool_name"] == "workspace.list_channels")
+        .ok_or("missing bob workspace.list_channels")?
+        .data;
+    assert_eq!(bob_ch_res["ok"], true);
+    assert!(raw_b_ch.contains("Welcome team to the Q2 sprint!"));
+    assert!(
+        !raw_b_ch.contains("exec-confidential")
+            && !raw_b_ch.contains(&priv_ch_id)
+            && !raw_b_ch.contains("TOP_SECRET_EXEC_MEMO_DO_NOT_LEAK"),
+        "private channel leaked into Bob's workspace.list_channels: {raw_b_ch}"
+    );
+
+    // 3. `CreateCalendarEvent` (`L2`) staging + owner approval + single-use replay protection.
+    let (st_cal_prop, _, _, ev_cal_prop) = post_sse_turn(
+        server.addr,
+        &alice_cookie,
+        &alice_thread,
+        &json!({ "message": "Please PROPOSE_CALENDAR_EVENT" }),
+    )
+    .await?;
+    assert_eq!(st_cal_prop, 200);
+    let cal_consent = ev_cal_prop
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing calendar consent_required")?;
+    assert_eq!(cal_consent.data["risk_tier"], "L2");
+    let cal_action_id = cal_consent.data["action_id"]
+        .as_str()
+        .ok_or("cal action_id")?
+        .to_owned();
+
+    // Verify event does NOT exist before explicit owner approval.
+    let events_before =
+        http_req(server.addr, "GET", "/api/calendar/events", &alice_hdr, None).await?;
+    assert!(!events_before.text()?.contains("V4.0 Architecture Review"));
+
+    let approve_cal = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{alice_thread}/actions/{cal_action_id}/decision"),
+        &alice_hdr,
+        Some(&json!({ "decision": "approve", "note": "Approved L2 calendar booking" })),
+    )
+    .await?;
+    assert_eq!(approve_cal.status, 200, "{}", approve_cal.text()?);
+    let approve_cal_json = approve_cal.json()?;
+    assert_eq!(approve_cal_json["action"]["status"], "approved");
+    assert!(approve_cal_json["action"]["receipt_ref"]
+        .as_str()
+        .is_some_and(|r| r.starts_with("calendar_event:")));
+
+    // Re-approving the consumed single-use proposal returns 409 Conflict.
+    let replay_cal = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{alice_thread}/actions/{cal_action_id}/decision"),
+        &alice_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?;
+    assert_eq!(replay_cal.status, 409);
+
+    let events_after = http_req(server.addr, "GET", "/api/calendar/events", &alice_hdr, None)
+        .await?
+        .text()?;
+    assert!(events_after.contains("V4.0 Architecture Review"));
+    assert!(events_after.contains("Boardroom East"));
+
+    // 4. `PostChannelMessage` (`L2`): allowed on visible #general, DENIED on non-member private channel!
+    let (st_pub_post, _, _, ev_pub_post) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": "PROPOSE_CHANNEL_MSG:general" }),
+    )
+    .await?;
+    assert_eq!(st_pub_post, 200);
+    let pub_post_consent = ev_pub_post
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing post_channel_message consent")?;
+    assert_eq!(pub_post_consent.data["risk_tier"], "L2");
+    let pub_post_id = pub_post_consent.data["action_id"]
+        .as_str()
+        .ok_or("pub_post_id")?
+        .to_owned();
+
+    // Not posted prior to approval.
+    let gen_before = http_req(
+        server.addr,
+        "GET",
+        "/api/messages?channel=general",
+        &bob_hdr,
+        None,
+    )
+    .await?;
+    assert!(!gen_before
+        .text()?
+        .contains("Approved L2 status update from Agent Thread."));
+
+    let approve_pub_post = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{bob_thread}/actions/{pub_post_id}/decision"),
+        &bob_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?;
+    assert_eq!(approve_pub_post.status, 200, "{}", approve_pub_post.text()?);
+    assert_eq!(approve_pub_post.json()?["action"]["status"], "approved");
+
+    let gen_after = http_req(
+        server.addr,
+        "GET",
+        "/api/messages?channel=general",
+        &bob_hdr,
+        None,
+    )
+    .await?;
+    assert!(gen_after
+        .text()?
+        .contains("Approved L2 status update from Agent Thread."));
+
+    // Now Bob attempts `PostChannelMessage` into Alice's private channel `priv_ch_id` -> DENIED!
+    let (st_priv_post, _, _, ev_priv_post) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": format!("PROPOSE_CHANNEL_MSG:{priv_ch_id}") }),
+    )
+    .await?;
+    assert_eq!(st_priv_post, 200);
+    let priv_post_id = ev_priv_post
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing priv post consent")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("priv_post_id")?
+        .to_owned();
+
+    let denied_priv_post = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{bob_thread}/actions/{priv_post_id}/decision"),
+        &bob_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?;
+    assert_eq!(denied_priv_post.status, 200);
+    let denied_json = denied_priv_post.json()?;
+    assert_eq!(denied_json["action"]["status"], "failed");
+    assert_eq!(
+        denied_json["action"]["error"],
+        "channel not found or inaccessible"
+    );
+
+    // P1-02 Anti-Oracle check (both by slug and against nonexistent channels):
+    // 1) Attempting to post to Alice's unjoined private channel by name/slug (`#exec-confidential`)
+    //    and 2) attempting to post to a completely nonexistent channel MUST BOTH return the exact
+    //    same external error string ("channel not found or inaccessible") as exact-ID `priv_ch_id`!
+    let (st_priv_slug, _, _, ev_priv_slug) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": "PROPOSE_CHANNEL_MSG:#exec-confidential" }),
+    )
+    .await?;
+    assert_eq!(st_priv_slug, 200);
+    let priv_slug_id = ev_priv_slug
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing priv slug post consent")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("priv_slug_id")?
+        .to_owned();
+    let priv_slug_decision = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{bob_thread}/actions/{priv_slug_id}/decision"),
+        &bob_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?
+    .json()?;
+    assert_eq!(priv_slug_decision["action"]["status"], "failed");
+    assert_eq!(
+        priv_slug_decision["action"]["error"],
+        denied_json["action"]["error"]
+    );
+
+    let (st_ghost_post, _, _, ev_ghost_post) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": "PROPOSE_CHANNEL_MSG:nonexistent-phantom-channel-999" }),
+    )
+    .await?;
+    assert_eq!(st_ghost_post, 200);
+    let ghost_post_id = ev_ghost_post
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing ghost post consent")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("ghost_post_id")?
+        .to_owned();
+    let ghost_decision = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{bob_thread}/actions/{ghost_post_id}/decision"),
+        &bob_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?
+    .json()?;
+    assert_eq!(ghost_decision["action"]["status"], "failed");
+    assert_eq!(
+        ghost_decision["action"]["error"], denied_json["action"]["error"],
+        "external error must be indistinguishable between unknown and unjoined private channels"
+    );
+
+    // P1-01 Empty normalized slug (`###`) & ambiguous non-ID channel target checks:
+    let (st_empty_slug, _, _, ev_empty_slug) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": "PROPOSE_CHANNEL_MSG:###" }),
+    )
+    .await?;
+    assert_eq!(st_empty_slug, 200);
+    let empty_slug_act_id = ev_empty_slug
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing empty slug post consent")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("empty_slug_act_id")?
+        .to_owned();
+    let empty_slug_decision = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{bob_thread}/actions/{empty_slug_act_id}/decision"),
+        &bob_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?
+    .json()?;
+    assert_eq!(empty_slug_decision["action"]["status"], "failed");
+    assert!(
+        empty_slug_decision["action"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("non-empty channel name or id")),
+        "expected empty normalized slug rejection, got: {empty_slug_decision}"
+    );
+
+    // Create a DM visible to Bob and rename its display name to `#general`, creating two visible
+    // channels matching non-ID `#general`; posting to `#general` MUST fail closed as ambiguous!
+    let alice_id = http_req(server.addr, "GET", "/api/auth/status", &alice_hdr, None)
+        .await?
+        .json()?["user"]["id"]
+        .as_str()
+        .ok_or("alice id")?
+        .to_owned();
+    let dm_resp = http_req(
+        server.addr,
+        "POST",
+        "/api/channels/dm",
+        &bob_hdr,
+        Some(&json!({ "target_user_id": alice_id })),
+    )
+    .await?;
+    assert_eq!(dm_resp.status, 200);
+    let dm_id = dm_resp.json()?["channel"]["id"]
+        .as_str()
+        .ok_or("dm_id")?
+        .to_owned();
+    let rename_dm = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/channels/{dm_id}"),
+        &bob_hdr,
+        Some(&json!({ "name": "#general" })),
+    )
+    .await?;
+    assert_eq!(rename_dm.status, 200);
+
+    let (st_ambig, _, _, ev_ambig) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": "PROPOSE_CHANNEL_MSG:#general" }),
+    )
+    .await?;
+    assert_eq!(st_ambig, 200);
+    let ambig_post_id = ev_ambig
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing ambiguous post consent")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("ambig_post_id")?
+        .to_owned();
+    let ambig_decision = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{bob_thread}/actions/{ambig_post_id}/decision"),
+        &bob_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?
+    .json()?;
+    assert_eq!(ambig_decision["action"]["status"], "failed");
+    assert!(
+        ambig_decision["action"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("ambiguous channel target")),
+        "expected ambiguous channel target rejection, got: {ambig_decision}"
+    );
+    // Restore DM name so `#general` is unique again for step 5 below.
+    let _ = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/channels/{dm_id}"),
+        &bob_hdr,
+        Some(&json!({ "name": "DM: Alice & Bob" })),
+    )
+    .await?;
+
+    // Private channel remains untouched (only Alice's original 1 message exists).
+    let priv_msgs = http_req(
+        server.addr,
+        "GET",
+        &format!("/api/messages?channel={priv_ch_id}"),
+        &alice_hdr,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(priv_msgs["messages"].as_array().map(Vec::len), Some(1));
+
+    // Verify Cordon SHA-256 audit chain recorded `AuditOutcome::Denied` with exact server-side
+    // reason `private_or_direct_channel_not_member` strictly twice (exact-ID `priv_ch_id` and
+    // slug `#exec-confidential`) and NOT for `nonexistent-phantom-channel-999`!
+    let audit_entries = http_req(server.addr, "GET", "/api/audit", &alice_hdr, None)
+        .await?
+        .json()?;
+    let entries_arr = audit_entries["entries"]
+        .as_array()
+        .cloned()
+        .or_else(|| audit_entries.as_array().cloned())
+        .unwrap_or_default();
+    let denied_priv_audit_count = entries_arr
+        .iter()
+        .filter(|entry| {
+            entry["action"] == "personal.agent.action.approve"
+                && entry["outcome"]["denied"]["reason"] == "private_or_direct_channel_not_member"
+        })
+        .count();
+    assert_eq!(
+        denied_priv_audit_count, 2,
+        "expected exactly 2 AuditOutcome::Denied(private_or_direct_channel_not_member) entries in Cordon audit: {entries_arr:?}"
+    );
+    let audit_verify_resp =
+        http_req(server.addr, "GET", "/api/audit/verify", &alice_hdr, None).await?;
+    assert_eq!(audit_verify_resp.json()?["valid"], true);
+
+    // 5. WebSocket broadcast suppression test:
+    //    Connect non-member Bob to `/ws/workspace`. When Alice approves `PostChannelMessage`
+    //    into her private channel `priv_ch_id`, Bob's WS MUST NOT receive a `message_created`
+    //    broadcast; when Alice approves `PostChannelMessage` into public `#general`, Bob's WS
+    //    DOES receive the `message_created` broadcast!
+    let ws_url = format!("ws://{}/ws/workspace", server.addr);
+    let mut bob_ws_req = ws_url.as_str().into_client_request()?;
+    bob_ws_req.headers_mut().insert(
+        "Origin",
+        WsHeaderValue::from_str(&format!("http://{}", server.addr))?,
+    );
+    bob_ws_req
+        .headers_mut()
+        .insert("Cookie", WsHeaderValue::from_str(&bob_cookie)?);
+    let (mut bob_ws, _) = tokio_tungstenite::connect_async(bob_ws_req).await?;
+
+    // Drain initial presence/hello frames briefly.
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(60), bob_ws.next()).await {}
+
+    // Alice stages & approves `PostChannelMessage` into her private channel `priv_ch_id`.
+    let (st_a_priv, _, _, ev_a_priv) = post_sse_turn(
+        server.addr,
+        &alice_cookie,
+        &alice_thread,
+        &json!({ "message": format!("PROPOSE_CHANNEL_MSG:{priv_ch_id}") }),
+    )
+    .await?;
+    assert_eq!(st_a_priv, 200);
+    let a_priv_act_id = ev_a_priv
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing alice priv post consent")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("a_priv_act_id")?
+        .to_owned();
+    let app_a_priv = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{alice_thread}/actions/{a_priv_act_id}/decision"),
+        &alice_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?;
+    assert_eq!(app_a_priv.status, 200);
+    assert_eq!(app_a_priv.json()?["action"]["status"], "approved");
+
+    // Then Alice stages & approves `PostChannelMessage` into public `#general`.
+    let (st_a_pub, _, _, ev_a_pub) = post_sse_turn(
+        server.addr,
+        &alice_cookie,
+        &alice_thread,
+        &json!({ "message": "PROPOSE_CHANNEL_MSG:general" }),
+    )
+    .await?;
+    assert_eq!(st_a_pub, 200);
+    let a_pub_act_id = ev_a_pub
+        .iter()
+        .find(|e| e.event == "consent_required")
+        .ok_or("missing alice pub post consent")?
+        .data["action_id"]
+        .as_str()
+        .ok_or("a_pub_act_id")?
+        .to_owned();
+    let app_a_pub = http_req(
+        server.addr,
+        "POST",
+        &format!("/api/personal/agent/threads/{alice_thread}/actions/{a_pub_act_id}/decision"),
+        &alice_hdr,
+        Some(&json!({ "decision": "approve" })),
+    )
+    .await?;
+    assert_eq!(app_a_pub.status, 200);
+    assert_eq!(app_a_pub.json()?["action"]["status"], "approved");
+
+    // Collect WS frames received by Bob: Bob MUST receive the public `#general` `message_created`
+    // and ZERO `message_created` frames referencing `priv_ch_id` or `exec-confidential`!
+    let mut saw_public_ws_broadcast = false;
+    while let Ok(Some(Ok(frame))) =
+        tokio::time::timeout(Duration::from_millis(250), bob_ws.next()).await
+    {
+        if let Ok(txt) = frame.into_text() {
+            let parsed: Value = serde_json::from_str(txt.as_str()).unwrap_or(Value::Null);
+            if parsed["type"] == "message_created" {
+                let ch = parsed["channel"].as_str().unwrap_or("");
+                assert_ne!(
+                    ch, priv_ch_id,
+                    "private channel message leaked over global WS broadcast: {parsed}"
+                );
+                assert!(
+                    !txt.contains("exec-confidential") && !txt.contains(&priv_ch_id),
+                    "private channel metadata leaked over WS: {txt}"
+                );
+                if ch.contains("general") {
+                    saw_public_ws_broadcast = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_public_ws_broadcast,
+        "expected public channel message_created broadcast over /ws/workspace"
+    );
+
+    // Offline deterministic fallback dispatches `workspace.list_channels` on channel/频道 keywords.
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/org-defaults",
+        &alice_hdr,
+        Some(&json!({ "default_model": { "enabled": false } })),
+    )
+    .await?;
+    let (st_off, _, raw_off, ev_off) = post_sse_turn(
+        server.addr,
+        &bob_cookie,
+        &bob_thread,
+        &json!({ "message": "查看我的团队频道与最新消息" }),
+    )
+    .await?;
+    assert_eq!(st_off, 200);
+    assert!(ev_off
+        .iter()
+        .any(|e| e.event == "tool_result" && e.data["tool_name"] == "workspace.list_channels"));
+    assert!(!raw_off.contains("exec-confidential"));
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn office_endpoints_notifications_isolation_doc_markdown_export_calendar_ics_and_drive_folder_rename(
+) -> TestResult {
+    let server = spawn_server(None, None).await?;
+    let alice_cookie = setup_owner(server.addr).await?;
+    let alice_hdr = [("Cookie", alice_cookie.as_str())];
+
+    let alice_id = http_req(server.addr, "GET", "/api/auth/status", &alice_hdr, None)
+        .await?
+        .json()?["user"]["id"]
+        .as_str()
+        .ok_or("alice id")?
+        .to_owned();
+
+    // Register Member Bob and Admin Carol.
+    let bob_code = http_req(
+        server.addr,
+        "POST",
+        "/api/org/invites",
+        &alice_hdr,
+        Some(&json!({ "email": "bob@example.com", "role": "member" })),
+    )
+    .await?
+    .json()?["invite"]["code"]
+        .as_str()
+        .ok_or("bob code")?
+        .to_owned();
+    let bob_reg = http_req(
+        server.addr,
+        "POST",
+        "/api/auth/register",
+        &[],
+        Some(&json!({
+            "invite_code": bob_code,
+            "display_name": "Bob Member",
+            "email": "bob@example.com",
+            "password": format!("pw-bob-{}", Uuid::new_v4())
+        })),
+    )
+    .await?;
+    let bob_cookie = extract_cookie(&bob_reg)?;
+    let bob_hdr = [("Cookie", bob_cookie.as_str())];
+
+    let carol_code = http_req(
+        server.addr,
+        "POST",
+        "/api/org/invites",
+        &alice_hdr,
+        Some(&json!({ "email": "carol@example.com", "role": "admin" })),
+    )
+    .await?
+    .json()?["invite"]["code"]
+        .as_str()
+        .ok_or("carol code")?
+        .to_owned();
+    let carol_reg = http_req(
+        server.addr,
+        "POST",
+        "/api/auth/register",
+        &[],
+        Some(&json!({
+            "invite_code": carol_code,
+            "display_name": "Carol Admin",
+            "email": "carol@example.com",
+            "password": format!("pw-carol-{}", Uuid::new_v4())
+        })),
+    )
+    .await?;
+    let carol_cookie = extract_cookie(&carol_reg)?;
+    let carol_hdr = [("Cookie", carol_cookie.as_str())];
+
+    // --- 1. Unified Notifications (`GET /api/notifications`) & strict owner/channel isolation ---
+    let recorder = Arc::new(Mutex::new(StreamMockRecorder::default()));
+    let (mock_addr, mock_task) = spawn_streaming_agent_mock(Arc::clone(&recorder)).await?;
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/settings/personal",
+        &alice_hdr,
+        Some(&json!({
+            "model": {
+                "provider_mode": "local_omlx",
+                "enabled": true,
+                "base_url": format!("http://{mock_addr}"),
+                "model": "qwen3-35b-a3b-local"
+            }
+        })),
+    )
+    .await?;
+
+    // (a) OA approval awaiting Alice
+    let tpl_id = http_req(
+        server.addr,
+        "GET",
+        "/api/approvals/templates",
+        &alice_hdr,
+        None,
+    )
+    .await?
+    .json()?["templates"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|t| t["id"].as_str())
+        .unwrap_or("tpl-expense")
+        .to_owned();
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/approvals",
+        &bob_hdr,
+        Some(&json!({
+            "template_id": tpl_id,
+            "category": "expense",
+            "title": "Oscilloscope Probe Reimbursement",
+            "stages": [{ "label": "Owner Approval", "approver_id": alice_id }]
+        })),
+    )
+    .await?;
+
+    // (b) Due personal reminder for Alice
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/reminders",
+        &alice_hdr,
+        Some(&json!({
+            "title": "Alice Private Tax Filing Reminder",
+            "due_at": (Utc::now() - chrono::Duration::minutes(15)).to_rfc3339(),
+            "recurrence": "once"
+        })),
+    )
+    .await?;
+
+    // (c) Pending L2 agent consent on Alice's thread
+    let alice_tid = http_req(
+        server.addr,
+        "POST",
+        "/api/personal/agent/threads",
+        &alice_hdr,
+        Some(&json!({ "title": "Alice Notification Consent Thread" })),
+    )
+    .await?
+    .json()?["thread"]["id"]
+        .as_str()
+        .ok_or("alice tid")?
+        .to_owned();
+    let _ = post_sse_turn(
+        server.addr,
+        &alice_cookie,
+        &alice_tid,
+        &json!({ "message": "PROPOSE_CALENDAR_EVENT" }),
+    )
+    .await?;
+
+    // (d) Unread mail sent from Bob to Alice
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/mail/send",
+        &bob_hdr,
+        Some(&json!({
+            "to": ["alice@example.com"],
+            "subject": "Confidential Vendor Quote For Alice",
+            "body": "Please review attached BOM pricing."
+        })),
+    )
+    .await?;
+
+    // (e) Public @alice mention in #general + private @bob mention in Alice-only private channel
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/messages",
+        &bob_hdr,
+        Some(&json!({
+            "channel": "general",
+            "body": "Hi @alice ready for deployment review!"
+        })),
+    )
+    .await?;
+    let secret_ch_id = http_req(
+        server.addr,
+        "POST",
+        "/api/channels",
+        &alice_hdr,
+        Some(&json!({
+            "name": "board-only-room",
+            "kind": "private"
+        })),
+    )
+    .await?
+    .json()?["channel"]["id"]
+        .as_str()
+        .ok_or("secret_ch_id")?
+        .to_owned();
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/messages",
+        &alice_hdr,
+        Some(&json!({
+            "channel": secret_ch_id,
+            "body": "Private review mentioning @bob that Bob must NEVER see"
+        })),
+    )
+    .await?;
+
+    let alice_notif_1 =
+        http_req(server.addr, "GET", "/api/notifications", &alice_hdr, None).await?;
+    assert_eq!(alice_notif_1.status, 200);
+    assert_eq!(
+        alice_notif_1
+            .headers
+            .get("cache-control")
+            .map(String::as_str),
+        Some("private, no-store")
+    );
+    let feed_a1 = alice_notif_1.json()?;
+    assert!(feed_a1["counts"]["approvals"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(feed_a1["counts"]["reminders"], 1);
+    assert_eq!(feed_a1["counts"]["agent_consents"], 1);
+    assert!(feed_a1["counts"]["unread_mail"].as_u64().unwrap_or(0) >= 1);
+    assert!(feed_a1["counts"]["mentions"].as_u64().unwrap_or(0) >= 1);
+
+    // Read-only guarantee: fetching `/api/notifications` again does NOT consume or mark read!
+    let feed_a2 = http_req(server.addr, "GET", "/api/notifications", &alice_hdr, None)
+        .await?
+        .json()?;
+    assert_eq!(feed_a1["total_unread"], feed_a2["total_unread"]);
+    assert_eq!(feed_a1["counts"], feed_a2["counts"]);
+
+    // Bob's notification feed contains ZERO Alice private data and ZERO private-channel @bob mentions!
+    let bob_notif_resp = http_req(server.addr, "GET", "/api/notifications", &bob_hdr, None).await?;
+    assert_eq!(bob_notif_resp.status, 200);
+    let bob_notif_raw = bob_notif_resp.text()?;
+    assert!(!bob_notif_raw.contains("Alice Private Tax Filing Reminder"));
+    assert!(!bob_notif_raw.contains("Schedule V4.0 Architecture Review"));
+    assert!(!bob_notif_raw.contains("Confidential Vendor Quote For Alice"));
+    assert!(!bob_notif_raw.contains("Private review mentioning @bob"));
+    assert!(!bob_notif_raw.contains(&secret_ch_id));
+
+    // --- 2. Markdown Document Export (`GET /api/docs/{id}/export`) ---
+    let import_doc = http_req(
+        server.addr,
+        "POST",
+        "/api/docs/import-markdown",
+        &alice_hdr,
+        Some(&json!({
+            "id": "doc-q2-plan",
+            "markdown": "# 2027 季度规划 / Architecture; \"Draft\"\n\n- Clean-room Agent Thread\n- Zero innerHTML\n"
+        })),
+    )
+    .await?;
+    assert_eq!(import_doc.status, 201, "{}", import_doc.text()?);
+
+    let doc_export = http_req(
+        server.addr,
+        "GET",
+        "/api/docs/doc-q2-plan/export",
+        &alice_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(doc_export.status, 200);
+    assert_eq!(
+        doc_export.headers.get("content-type").map(String::as_str),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert_eq!(
+        doc_export
+            .headers
+            .get("x-content-type-options")
+            .map(String::as_str),
+        Some("nosniff")
+    );
+    assert_eq!(
+        doc_export.headers.get("cache-control").map(String::as_str),
+        Some("private, no-store")
+    );
+    let doc_cd = doc_export
+        .headers
+        .get("content-disposition")
+        .ok_or("missing doc Content-Disposition")?;
+    assert!(
+        doc_cd.starts_with("attachment; filename=\"") && doc_cd.contains("filename*=UTF-8''"),
+        "unexpected Content-Disposition: {doc_cd}"
+    );
+    assert!(
+        doc_cd.contains("%E5%AD%A3%E5%BA%A6%E8%A7%84%E5%88%92"),
+        "expected RFC 5987 UTF-8 encoded CJK title in Content-Disposition: {doc_cd}"
+    );
+    assert!(doc_export.text()?.contains("Clean-room Agent Thread"));
+
+    // Workspace member Bob can export shared workspace doc (200 + private, no-store);
+    // unauthenticated caller gets 401 + private, no-store; missing doc gets 404 + private, no-store.
+    let bob_doc_export = http_req(
+        server.addr,
+        "GET",
+        "/api/docs/doc-q2-plan/export",
+        &bob_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(bob_doc_export.status, 200);
+    assert_eq!(
+        bob_doc_export
+            .headers
+            .get("cache-control")
+            .map(String::as_str),
+        Some("private, no-store")
+    );
+
+    for (method, err_path, body_opt, expected_unauth) in [
+        ("GET", "/api/notifications", None, 401_u16),
+        ("GET", "/api/docs/doc-q2-plan/export", None, 401_u16),
+        ("GET", "/api/calendar/export.ics", None, 401_u16),
+        (
+            "PATCH",
+            "/api/drive/folders/nonexistent",
+            Some(json!({ "name": "X" })),
+            401_u16,
+        ),
+    ] {
+        let unauth_resp = http_req(server.addr, method, err_path, &[], body_opt.as_ref()).await?;
+        assert_eq!(unauth_resp.status, expected_unauth, "{method} {err_path}");
+        assert_eq!(
+            unauth_resp.headers.get("cache-control").map(String::as_str),
+            Some("private, no-store"),
+            "missing private, no-store on 401 for {method} {err_path}"
+        );
+    }
+
+    let missing_doc_export = http_req(
+        server.addr,
+        "GET",
+        "/api/docs/does-not-exist/export",
+        &alice_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(missing_doc_export.status, 404);
+    assert_eq!(
+        missing_doc_export
+            .headers
+            .get("cache-control")
+            .map(String::as_str),
+        Some("private, no-store")
+    );
+
+    // Hostile document title with `../`, `\"`, `;`, `\\`, and `\r\n` injection attempt via patch
+    // MUST produce a clean single-line injection-free Content-Disposition header!
+    let hostile_import = http_req(
+        server.addr,
+        "POST",
+        "/api/docs/import-markdown",
+        &alice_hdr,
+        Some(&json!({
+            "id": "doc-hostile-title",
+            "markdown": "# ../etc/passwd; \"evil\" \\backslash\n\nBody text\n"
+        })),
+    )
+    .await?;
+    assert_eq!(hostile_import.status, 201);
+    let hostile_doc = hostile_import.json()?;
+    let h1_block_id = hostile_doc["blocks"][0]["id"]
+        .as_str()
+        .ok_or("missing h1 block id")?
+        .to_owned();
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/docs/doc-hostile-title/patch",
+        &alice_hdr,
+        Some(&json!({
+            "expected_revision": hostile_doc["revision"],
+            "author": "alice@example.com",
+            "summary": "Test hostile heading characters",
+            "ops": [{
+                "op": "replace_block",
+                "block_id": h1_block_id,
+                "block": {
+                    "id": h1_block_id,
+                    "kind": {
+                        "type": "heading",
+                        "level": 1,
+                        "text": "../etc/passwd\r\nX-Injected: pwn; \"quoted\" \\slash"
+                    }
+                }
+            }]
+        })),
+    )
+    .await?;
+
+    let hostile_export = http_req(
+        server.addr,
+        "GET",
+        "/api/docs/doc-hostile-title/export",
+        &alice_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(hostile_export.status, 200);
+    assert!(
+        !hostile_export.headers.contains_key("x-injected"),
+        "CRLF header injection occurred!"
+    );
+    let hostile_cd = hostile_export
+        .headers
+        .get("content-disposition")
+        .ok_or("missing hostile Content-Disposition")?;
+    assert!(!hostile_cd.contains('\r') && !hostile_cd.contains('\n'));
+    assert!(!hostile_cd.contains(".."));
+    assert!(!hostile_cd.contains('\\'));
+    assert!(!hostile_cd.contains('/'));
+    assert_eq!(
+        hostile_cd.matches('"').count(),
+        2,
+        "only the two filename=\"...\" delimiter quotes may appear: {hostile_cd}"
+    );
+    assert_eq!(
+        hostile_cd.matches(';').count(),
+        2,
+        "only the two Content-Disposition parameter semicolons may appear: {hostile_cd}"
+    );
+
+    // --- 3. Batch Calendar RFC 5545 Export (`GET /api/calendar/export.ics`) ---
+    let start_ics = (Utc::now() + chrono::Duration::hours(10)).to_rfc3339();
+    let end_ics = (Utc::now() + chrono::Duration::hours(11)).to_rfc3339();
+    let _ = http_req(
+        server.addr,
+        "POST",
+        "/api/calendar/events",
+        &alice_hdr,
+        Some(&json!({
+            "title": "季度评审, Phase 2; Hardware\\Firmware",
+            "description": "Line 1 agenda\nLine 2 checklist, items; notes",
+            "start_at": start_ics,
+            "end_at": end_ics
+        })),
+    )
+    .await?;
+
+    let ics_export = http_req(
+        server.addr,
+        "GET",
+        "/api/calendar/export.ics",
+        &alice_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(ics_export.status, 200);
+    assert_eq!(
+        ics_export.headers.get("content-type").map(String::as_str),
+        Some("text/calendar; charset=utf-8")
+    );
+    assert_eq!(
+        ics_export
+            .headers
+            .get("content-disposition")
+            .map(String::as_str),
+        Some("attachment; filename=\"workdeck-calendar.ics\"")
+    );
+    assert_eq!(
+        ics_export
+            .headers
+            .get("x-content-type-options")
+            .map(String::as_str),
+        Some("nosniff")
+    );
+    assert_eq!(
+        ics_export.headers.get("cache-control").map(String::as_str),
+        Some("private, no-store")
+    );
+    let ics_text = ics_export.text()?;
+    assert!(ics_text.starts_with("BEGIN:VCALENDAR\r\n"));
+    assert!(ics_text.ends_with("END:VCALENDAR\r\n"));
+    assert!(ics_text.contains("BEGIN:VEVENT\r\n"));
+    for physical_line in ics_text.split("\r\n") {
+        assert!(
+            physical_line.len() <= 75,
+            "RFC 5545 line exceeded 75 UTF-8 octets ({}): {physical_line}",
+            physical_line.len()
+        );
+    }
+
+    // --- 4. Drive Folder Rename (`PATCH /api/drive/folders/{id}`) & Personal Folder Isolation ---
+    let company_folder = http_req(
+        server.addr,
+        "POST",
+        "/api/drive/folders",
+        &alice_hdr,
+        Some(&json!({
+            "name": "Initial Hardware Specs",
+            "scope": "company"
+        })),
+    )
+    .await?;
+    assert_eq!(company_folder.status, 201);
+    let company_fid = company_folder.json()?["folder"]["id"]
+        .as_str()
+        .ok_or("company folder id")?
+        .to_owned();
+
+    let renamed_company = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/drive/folders/{company_fid}"),
+        &bob_hdr,
+        Some(&json!({ "name": "Renamed Hardware Specs 2027" })),
+    )
+    .await?;
+    assert_eq!(renamed_company.status, 200, "{}", renamed_company.text()?);
+    assert_eq!(
+        renamed_company.json()?["folder"]["name"],
+        "Renamed Hardware Specs 2027"
+    );
+
+    // Invalid empty/control-char name -> 400.
+    let bad_rename = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/drive/folders/{company_fid}"),
+        &alice_hdr,
+        Some(&json!({ "name": "   " })),
+    )
+    .await?;
+    assert_eq!(bad_rename.status, 400);
+
+    // Personal folder owner boundary: neither Member Bob nor Admin Carol can rename Alice's Personal folder.
+    let alice_personal_folder = http_req(
+        server.addr,
+        "POST",
+        "/api/drive/folders",
+        &alice_hdr,
+        Some(&json!({
+            "name": "Alice Private Vault",
+            "scope": "personal"
+        })),
+    )
+    .await?;
+    assert_eq!(alice_personal_folder.status, 201);
+    let personal_fid = alice_personal_folder.json()?["folder"]["id"]
+        .as_str()
+        .ok_or("personal folder id")?
+        .to_owned();
+
+    let bob_hijack = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/drive/folders/{personal_fid}"),
+        &bob_hdr,
+        Some(&json!({ "name": "Bob Hijack" })),
+    )
+    .await?;
+    assert_eq!(bob_hijack.status, 403);
+
+    let carol_hijack = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/drive/folders/{personal_fid}"),
+        &carol_hdr,
+        Some(&json!({ "name": "Admin Hijack" })),
+    )
+    .await?;
+    assert_eq!(carol_hijack.status, 403);
+
+    let alice_own_rename = http_req(
+        server.addr,
+        "PATCH",
+        &format!("/api/drive/folders/{personal_fid}"),
+        &alice_hdr,
+        Some(&json!({ "name": "Alice Private Vault V4" })),
+    )
+    .await?;
+    assert_eq!(alice_own_rename.status, 200);
+    assert_eq!(
+        alice_own_rename.json()?["folder"]["name"],
+        "Alice Private Vault V4"
+    );
+
+    let audit_verify = http_req(server.addr, "GET", "/api/audit/verify", &alice_hdr, None).await?;
+    assert_eq!(audit_verify.status, 200);
+    assert_eq!(audit_verify.json()?["valid"], true);
 
     mock_task.abort();
     Ok(())
